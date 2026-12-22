@@ -1,0 +1,16 @@
+# Specifications
+
+The documents that trompa implements, unmodified. `SHA256SUMS` shows that they stay so:
+
+```sh
+shasum -a 256 -c SHA256SUMS
+```
+
+| File | Source | Read for |
+| --- | --- | --- |
+| `protocol.sgml` | `doc/src/sgml/protocol.sgml` of PostgreSQL's source, branch `REL_18_STABLE`, commit `aafb084b93aa5ac3b866ad75082be60bff79e40e` | the messages, and the order in which they can come |
+| `POSTGRESQL_COPYRIGHT` | `COPYRIGHT` of the same commit | the licence of `protocol.sgml` |
+
+Where the documentation and the server's source differ, the code says so at the line that depends on
+it. One such place is known: `NegotiateProtocolVersion` carries the major version and the minor version,
+and the documentation names the minor version alone.
