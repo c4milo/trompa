@@ -1,4 +1,4 @@
-//! `zig build fuzz`: the fuzzer of `wire` (tools/fuzz.zig). `zig build test` runs its first seeds.
+//! `zig build fuzz`: the fuzzer of `wire` and `value` (tools/fuzz.zig). `zig build test` runs its first seeds.
 const std = @import("std");
 const modules = @import("modules.zig");
 
@@ -11,7 +11,11 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Buil
         .root_source_file = b.path("tools/fuzz.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{ .{ .name = "core", .module = graph.core }, .{ .name = "wire", .module = graph.wire } },
+        .imports = &.{
+            .{ .name = "core", .module = graph.core },
+            .{ .name = "value", .module = graph.value },
+            .{ .name = "wire", .module = graph.wire },
+        },
     });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "fuzz", .root_module = module })).step);
     const run = b.addRunArtifact(b.addExecutable(.{ .name = "fuzz", .root_module = module }));

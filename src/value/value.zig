@@ -1,0 +1,42 @@
+//! value: the types of docs/design.md §11 in PostgreSQL's binary form, and the statements that use them.
+//! It imports `core` for the reader and the writer, and stdx for UTF-8. It knows no message.
+pub const constants = @import("constants.zig");
+pub const limits = @import("limits.zig");
+
+const stdx = @import("stdx");
+const array = @import("array.zig");
+const scalar = @import("scalar.zig");
+const statement = @import("statement.zig");
+
+pub const Array = array.Array;
+pub const Bytes = scalar.Bytes;
+pub const Jsonb = scalar.Jsonb;
+pub const Timestamp = @import("timestamp.zig").Timestamp;
+pub const Uuid = @import("uuid.zig").Uuid;
+
+pub const Statement = statement.Statement;
+pub const Description = statement.Description;
+pub const Field = @import("field.zig").Field;
+pub const TypeId = @import("type_id.zig").TypeId;
+pub const controls_transaction = @import("transaction_control.zig").controls_transaction;
+pub const Value = @import("dynamic_value.zig").Value;
+pub const ReadError = scalar.ReadError;
+pub const WriteError = scalar.WriteError;
+
+comptime {
+    // The build links the C of stdx's TLS into each program that has stdx. Zig compiles the hook that the
+    // C calls only when a file names stdx. So this module names it, whatever the program uses.
+    _ = stdx;
+}
+
+test {
+    _ = array;
+    _ = scalar;
+    _ = statement;
+    _ = @import("dynamic_value.zig");
+    _ = @import("field.zig");
+    _ = @import("timestamp.zig");
+    _ = @import("transaction_control.zig");
+    _ = @import("type_id.zig");
+    _ = @import("uuid.zig");
+}

@@ -17,6 +17,7 @@ const modules = @import("build/modules.zig");
 const lint = @import("build/lint.zig");
 const commits = @import("build/commits.zig");
 const fuzz = @import("build/fuzz.zig");
+const refused_statements = @import("build/refused_statements.zig");
 const verify = @import("build/verify.zig");
 
 /// Each directory that the complexity score reads and `zig build fmt` checks, beside build.zig.
@@ -54,6 +55,9 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run the lint, then every check and every unit test");
     test_step.dependOn(add_lint_step(b, pepegrillo));
     add_module_tests(b, graph, test_step);
+    const refused_step = add_narrow_test_step(b, "refused-statements");
+    refused_statements.add(b, graph.value, refused_step);
+    test_step.dependOn(refused_step);
     add_tool_tests(b, pepegrillo, test_step);
     fuzz.add(b, target, test_step);
     test_step.dependOn(commits.add_hook_check(b, pepegrillo_dependency));

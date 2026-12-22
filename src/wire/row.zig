@@ -2,7 +2,6 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const core = @import("core");
-const constants = @import("constants.zig");
 
 pub const Error = core.Reader.Error;
 
@@ -34,7 +33,7 @@ pub const Columns = struct {
     pub fn take(self: *Columns) ?[]const u8 {
         assert(self.left > 0);
         self.left -= 1;
-        return take_value(&self.reader) catch unreachable;
+        return self.reader.value() catch unreachable;
     }
 };
 
@@ -43,17 +42,9 @@ pub fn values_are_whole(bytes: []const u8, count: u16) bool {
     var reader = core.Reader.init(bytes);
     var left = count;
     while (left > 0) : (left -= 1) {
-        _ = take_value(&reader) catch return false;
+        _ = reader.value() catch return false;
     }
     return reader.index == bytes.len;
-}
-
-/// The next value: its length, then its bytes. The length -1 is NULL, and has no bytes.
-fn take_value(reader: *core.Reader) Error!?[]const u8 {
-    const length = try reader.int(i32);
-    if (length == constants.null_length) return null;
-    if (length < 0) return error.Malformed;
-    return try reader.take(@intCast(length));
 }
 
 // Tests.

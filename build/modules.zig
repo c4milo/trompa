@@ -6,6 +6,7 @@ const std = @import("std");
 pub const Graph = struct {
     core: *std.Build.Module,
     wire: *std.Build.Module,
+    value: *std.Build.Module,
     trompa: *std.Build.Module,
 };
 
@@ -21,9 +22,20 @@ pub fn create(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     const core = create_module(b, target, optimize, "src/core/core.zig");
     const wire = create_module(b, target, optimize, "src/wire/wire.zig");
     wire.addImport("core", core);
+    const value = create_module(b, target, optimize, "src/value/value.zig");
+    value.addImport("core", core);
+    value.addImport("stdx", stdx(b, target, optimize));
     const trompa = create_module(b, target, optimize, "src/trompa.zig");
     trompa.addImport("core", core);
-    return .{ .core = core, .wire = wire, .trompa = trompa };
+    trompa.addImport("value", value);
+    return .{ .core = core, .wire = wire, .value = value, .trompa = trompa };
+}
+
+/// The one module of stdx. The options are those that colibri passes. Zig then builds one stdx for a
+/// program that links both libraries (docs/design.md §2).
+fn stdx(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    const release = optimize == .ReleaseSafe;
+    return b.dependency("stdx", .{ .target = target, .release = release, .crypto = true }).module("stdx");
 }
 
 fn create_module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, root: []const u8) *std.Build.Module {

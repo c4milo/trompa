@@ -1,12 +1,15 @@
 //! `zig build fuzz -- [<count> [<first seed>]]`: gives the decoder of `wire` broken messages, one stream
-//! for each seed (docs/design.md §13). A seed gives the same stream on each machine, so a seed that
-//! fails is a test. `zig build test` runs the first seeds, and an hour of seeds is the gate of step 2.
+//! for each seed, and the arrays of `value` one broken array (docs/design.md §13). A seed gives the same
+//! bytes on each machine, so a seed that fails is a test. `zig build test` runs the first seeds, and an
+//! hour of seeds is the gate of step 2.
 //!
 //! A stream is a few of the messages that PostgreSQL sent (`fixtures.zig`), with some bytes changed. The
 //! check reads it whole and in random parts. Both must give the same messages, no slice may leave the
-//! stream, and no assertion or safety check may fail.
+//! stream, and no assertion or safety check may fail. An array that reads must write again and read back
+//! as the same elements.
 const std = @import("std");
 const core = @import("core");
+const value = @import("value");
 const wire = @import("wire");
 
 const count_default: u64 = 20_000;
@@ -160,6 +163,64 @@ fn run_seed(seed: u64) Outcome {
     return whole;
 }
 
+/// One array of random elements, with some bytes changed.
+fn run_array_seed(seed: u64) bool {
+    var generator = std.Random.DefaultPrng.init(seed);
+    const random = generator.random();
+    return switch (random.uintLessThan(u8, 4)) {
+        0 => check_array(?i32, random),
+        1 => check_array(?[]const u8, random),
+        2 => check_array(value.Timestamp, random),
+        else => check_array(?value.Jsonb, random),
+    };
+}
+
+const array_elements_max: usize = 6;
+
+/// Returns whether the broken array still read.
+fn check_array(comptime Element: type, random: std.Random) bool {
+    const statement = value.Statement("SELECT $1", struct { array: []const Element }, struct { array: value.Array(Element) });
+    var elements: [array_elements_max]Element = undefined;
+    const count = random.uintAtMost(usize, elements.len);
+    for (elements[0..count]) |*element| element.* = random_element(Element, random);
+    var stream: Stream = .{};
+    var writer = core.Writer.init(&stream.bytes);
+    statement.write_parameters(&writer, &.{ .array = elements[0..count] }) catch unreachable;
+    stream.len = writer.index;
+    for (0..random.uintAtMost(usize, changes_max)) |_| stream.change(random);
+
+    const row = statement.read_row(stream.bytes[0..stream.len]) catch return false;
+    var found: [stream_bytes_max / @sizeOf(i32)]Element = undefined;
+    var found_count: usize = 0;
+    var iterator = row.array.iterator();
+    while (iterator.next()) |element| : (found_count += 1) found[found_count] = element;
+    std.debug.assert(found_count == row.array.count);
+
+    var again_bytes: [stream_bytes_max]u8 = undefined;
+    var again = core.Writer.init(&again_bytes);
+    // A moment that PostgreSQL's count can hold and that has passed the read can always be written.
+    statement.write_parameters(&again, &.{ .array = found[0..found_count] }) catch unreachable;
+    const back = statement.read_row(again.written()) catch unreachable;
+    std.debug.assert(back.array.count == row.array.count);
+    std.debug.assert(std.mem.eql(u8, back.array.elements, row.array.elements));
+    return true;
+}
+
+fn random_element(comptime Element: type, random: std.Random) Element {
+    if (@typeInfo(Element) == .optional) {
+        return if (random.boolean()) random_element(@typeInfo(Element).optional.child, random) else null;
+    }
+    return switch (Element) {
+        i32 => random.int(i32),
+        []const u8 => texts[random.uintLessThan(usize, texts.len)],
+        value.Timestamp => .{ .unix_microseconds = random.int(i48) },
+        value.Jsonb => .{ .text = texts[random.uintLessThan(usize, texts.len)] },
+        else => comptime unreachable,
+    };
+}
+
+const texts = [_][]const u8{ "", "a", "caf\u{e9}", "\u{1f418}", "a text of more than thirty-two bytes \u{e9}\u{e9}" };
+
 /// The seed that runs now, which the panic handler prints.
 threadlocal var current_seed: u64 = 0;
 
@@ -176,14 +237,16 @@ pub fn main(init: std.process.Init) !void {
     const first = if (arguments.len > 2) try std.fmt.parseInt(u64, arguments[2], 10) else 0;
     var ends = std.EnumArray(@FieldType(Outcome, "end"), u64).initFill(0);
     var message_count: u64 = 0;
+    var array_count: u64 = 0;
     for (first..first + count) |seed| {
         current_seed = seed;
         const outcome = run_seed(seed);
         ends.getPtr(outcome.end).* += 1;
         message_count += outcome.message_count;
+        array_count += @intFromBool(run_array_seed(seed));
     }
-    std.debug.print("fuzz: {d} seeds from {d}: {d} messages read; {d} streams ended whole, {d} malformed, {d} too long\n", .{
-        count, first, message_count, ends.get(.incomplete), ends.get(.malformed), ends.get(.too_long),
+    std.debug.print("fuzz: {d} seeds from {d}: {d} messages read; {d} streams ended whole, {d} malformed, {d} too long; {d} arrays read\n", .{
+        count, first, message_count, ends.get(.incomplete), ends.get(.malformed), ends.get(.too_long), array_count,
     });
 }
 
@@ -200,4 +263,13 @@ test "the first seeds find no fault, and reach each end of a stream" {
     }
     try std.testing.expectEqual(std.EnumSet(@FieldType(Outcome, "end")).initFull(), ends);
     try std.testing.expect(message_count > count_default);
+}
+
+test "the first seeds find no fault in an array, and some of them still read" {
+    var array_count: usize = 0;
+    for (0..count_default) |seed| {
+        current_seed = seed;
+        array_count += @intFromBool(run_array_seed(seed));
+    }
+    try std.testing.expect(array_count > count_default / 10 and array_count < count_default);
 }

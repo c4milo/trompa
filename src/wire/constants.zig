@@ -27,9 +27,6 @@ pub const authentication_sasl_final: u32 = 12;
 pub const mechanism_scram_sha_256 = "SCRAM-SHA-256";
 pub const mechanism_scram_sha_256_plus = "SCRAM-SHA-256-PLUS";
 
-/// The length that stands for NULL in place of a value ("Bind" and "DataRow").
-pub const null_length: i32 = -1;
-
 /// The bytes of a type's id, and of a format code.
 pub const type_id_bytes: usize = @sizeOf(u32);
 pub const format_bytes: usize = @sizeOf(u16);

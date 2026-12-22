@@ -115,7 +115,7 @@ The build declares each module with its imports, so the build enforces the direc
 | --- | --- | --- |
 | `core` | nothing | limits, `Handle`, `Outcome`, `SqlState`, errors, the bounds-checked reader and writer |
 | `wire` | `core` | the codec: build a client's message, parse a server's message |
-| `value` | `core` | the binary form of each type of §11, and `Statement` |
+| `value` | `core`, `stdx` | the binary form of each type of §11, and `Statement`; stdx checks UTF-8 |
 | `scram` | `core`, `stdx` | SCRAM's client, which derives its key in steps |
 | `tls` | `core`, `stdx` | one TLS session over the connection's buffers, and the certificate's binding |
 | `connection` | `core`, `wire`, `value`, `scram`, `tls` | the state machine of §6 |
@@ -124,7 +124,7 @@ The build declares each module with its imports, so the build enforces the direc
 
 - `src/trompa.zig` is the root. It exports names and no files, and a test lists each name.
 - `io/` holds `trompa_rotor`, the driver on a rotor loop. It is the one place that opens a socket.
-- `wire` imports no `stdx`, so the decoder is fuzzed with no TLS in the build.
+- `wire` imports no `stdx`, so the decoder of the protocol builds with no TLS.
 - Each module has its own `limits.zig` and `constants.zig`.
 
 **TigerStyle.** The code follows it, as colibri's does:
@@ -898,8 +898,16 @@ Rules:
 | any, as NULL | `?T` | NULL into a field that is not optional is `error.UnexpectedNull` |
 
 - `client_encoding` is set to UTF-8 at the start, and a server that reports another one is refused.
-- A domain reads as its base type. An enum is not in the first version.
-- An array is read in place by an iterator, so its length needs no limit of its own.
+- A column of a domain reads as its base type. An enum is not in the first version.
+- The server chooses the type of each parameter, and trompa checks it. PostgreSQL gives a parameter of a
+  domain the type of the domain, and an array the exact type of its column. So such a parameter needs a
+  cast in the SQL, as `$1::text` or `$1::text[]`. A `[]const u8` goes to each of the four text types.
+- `$1 IS NULL` alone gives the server no type to choose, and it answers with an error. A cast helps here
+  too.
+- A `timestamptz` later than January 294247 reads as `error.TimestampOutOfRange`. PostgreSQL can hold
+  almost 30 years more, and an `i64` that counts from 1970 cannot.
+- An array is read in place by an iterator, so its length needs no limit of its own. The read of the row
+  checks each element first, so no step of the iterator can fail.
 
 ## 12. Named limits and memory
 
@@ -978,7 +986,7 @@ of the message before it. That is one copy for each byte, and rows are read in p
 sapo proves the decoder, for a body of up to 64 bytes:
 
 - A frame lies in its input and in its limit. A cut at any byte gives the same frame or none.
-- Each reader of a body reads each byte once, and none past the end.
+- Each reader of a body, or of an array in it, reads each byte once, and none past the end.
 - Each value that is written reads back as itself.
 - No input makes a safety check or an assertion fail.
 
@@ -1018,8 +1026,10 @@ Each step ends when its gate passes. `zig build test` runs the lint first in eve
    of the tools, and `zig build verify`. Gate: the lint passes, and each rule fails on a planted fault.
    Done on 2026-12-22. stdx, rotor and cocuyo are pinned in the step that first uses each.
 2. **`core` and `wire`.** Gate: golden bytes for each message, sapo's proofs of the decoder, and the
-   fuzzer finds nothing in an hour.
+   fuzzer finds nothing in an hour. Done on 2026-12-22. `Handle` and `Outcome` join `core` in the steps
+   that use them, 8 and 5.
 3. **`value` and `Statement`.** Gate: golden bytes for each type, with NULL, the limits and arrays.
+   Done on 2026-12-22, with bytes from PostgreSQL 16.
 4. **`sim`, in cleartext.** The scripted server and the virtual clock, before the code that they test.
    Gate: one seed replays the same bytes.
 5. **`connection`, in cleartext.** Start, simple requests, errors, batches and transactions. Gate: the

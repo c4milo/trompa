@@ -21,6 +21,10 @@ Run on 2026-12-22, with `zig build test-core`. Each one was caught.
 | C8 | `sql_state.zig` | `from_text` takes any character | "a text that is no code is refused" |
 | C9 | `sql_state.zig` | `from_text` takes a text of six characters | "a text that is no code is refused" |
 | C10 | `writer.zig` | `int` writes the least significant byte first | "a writer writes each field in order" |
+| C11 | `reader.zig` | `value` takes the length -2 | "a value that is cut or has a negative length fails and takes nothing" |
+| C12 | `reader.zig` | `value` gives NULL as an empty value | "a value is its length and its bytes, and NULL is apart from an empty value" |
+| C13 | `reader.zig` | a `value` that fails keeps its length | "a value that is cut or has a negative length fails and takes nothing" |
+| C14 | `writer.zig` | a `value` with no room leaves its length | "a value has its length before it, and one with no room writes nothing" |
 
 ## wire
 
@@ -40,9 +44,9 @@ Run on 2026-12-22, with `zig build test-wire`. Each one was caught.
 | W10 | `session.zig` | bytes can follow a setting | "a message with a byte after its fields is malformed" |
 | W11 | `session.zig` | bytes can follow a notification | "a message with a byte after its fields is malformed" |
 | W12 | `session.zig` | bytes can follow a transaction status | "a message with a byte after its fields is malformed" |
-| W13 | `row.zig` | the length -2 is taken | "a row whose values are not exactly its bytes is malformed" |
+| W13 | `core/reader.zig` | the length -2 is taken | "a row whose values are not exactly its bytes is malformed" |
 | W14 | `row.zig` | bytes can follow the values of a row | "a row whose values are not exactly its bytes is malformed" |
-| W15 | `row.zig` | NULL reads as an empty value | "a row gives each value in order, with NULL apart from an empty value" |
+| W15 | `core/reader.zig` | NULL reads as an empty value | "a row gives each value in order, with NULL apart from an empty value" |
 | W16 | `description.zig` | bytes can follow the parameter types | "a description of parameters gives each type by its index" |
 | W17 | `description.zig` | bytes can follow the columns | "a description that is not exactly its columns is malformed" |
 | W18 | `description.zig` | an unknown format reads as text | "a description that is not exactly its columns is malformed" |
@@ -63,6 +67,65 @@ Run on 2026-12-22, with `zig build test-wire`. Each one was caught.
 | W33 | `bind.zig` | NULL is written as an empty value | "a bind holds each parameter, with NULL apart from an empty value" |
 | W34 | `bind.zig` | the format of the results is missing | "a bind holds each parameter, with NULL apart from an empty value" |
 
+## value
+
+Run on 2026-12-22, with `zig build test-value`, and V38, V39 and V48 with
+`zig build test-refused-statements`. V23 was not caught at first, and its test was then added. Each one is
+caught now.
+
+| Id | File | Change | What fails |
+| --- | --- | --- | --- |
+| V1 | `scalar.zig` | each byte but 0 is true | "a value of the wrong size or the wrong bytes is malformed" |
+| V2 | `scalar.zig` | bytes can follow a number | "a value of the wrong size or the wrong bytes is malformed" |
+| V3 | `scalar.zig` | a text that is not UTF-8 is read | "a text and a jsonb are UTF-8 in both directions" |
+| V4 | `scalar.zig` | bytes can follow a UUID | "a value of the wrong size or the wrong bytes is malformed" |
+| V5 | `scalar.zig` | each version of a `jsonb` but 0 is read | "a value of the wrong size or the wrong bytes is malformed" |
+| V6 | `scalar.zig` | a `jsonb` that is not UTF-8 is read | "a text and a jsonb are UTF-8 in both directions" |
+| V7 | `scalar.zig` | a number is written with its least significant byte first | "each number has the bytes that PostgreSQL gives it" |
+| V8 | `scalar.zig` | a text that is not UTF-8 is written | "a text and a jsonb are UTF-8 in both directions" |
+| V9 | `scalar.zig` | a `jsonb` that is not UTF-8 is written | "a text and a jsonb are UTF-8 in both directions" |
+| V10 | `scalar.zig` | a `jsonb` with no room leaves its length | "each value of bytes has the bytes that PostgreSQL gives it" |
+| V11 | `scalar.zig` | the length of a `jsonb` does not count its version | "each value of bytes has the bytes that PostgreSQL gives it" |
+| V12 | `timestamp.zig` | a moment is read as `infinity` | "a moment that only one of the two counts can hold is refused" |
+| V13 | `timestamp.zig` | a moment is written as `-infinity` | "a moment that only one of the two counts can hold is refused" |
+| V14 | `timestamp.zig` | `infinity` is read as a time | "a moment counts from 1970, and PostgreSQL's number counts from 2000" |
+| V15 | `timestamp.zig` | `infinity` is written as a time | "a moment counts from 1970, and PostgreSQL's number counts from 2000" |
+| V16 | `constants.zig` | PostgreSQL's count starts one day later | "a moment counts from 1970, and PostgreSQL's number counts from 2000" |
+| V17 | `timestamp.zig` | `infinity` is finite | "the infinities are no times" |
+| V18 | `uuid.zig` | a UUID needs no hyphens in their places | "a text that is no UUID is refused" |
+| V19 | `uuid.zig` | a text can follow a UUID | "a text that is no UUID is refused" |
+| V20 | `uuid.zig` | a UUID is written in uppercase | "a UUID reads from its text and writes it in lowercase" |
+| V21 | `array.zig` | an array can have any flags | "a broken array is malformed" |
+| V22 | `array.zig` | an array can have two dimensions | "an array that this library does not hold is refused by name" |
+| V23 | `array.zig` | an array can hold elements of any type | "an array whose elements have another type is malformed, even where their bytes could be read" |
+| V24 | `array.zig` | bytes can follow the elements | "a broken array is malformed" |
+| V25 | `array.zig` | NULL is read as an empty value | "an array that this library does not hold is refused by name" |
+| V26 | `array.zig` | an array with no room leaves its start | "an array writes the bytes that PostgreSQL gives it" |
+| V27 | `array.zig` | an array with NULL does not say so | "an array writes the bytes that PostgreSQL gives it" |
+| V28 | `array.zig` | an empty array has a dimension | "an array writes the bytes that PostgreSQL gives it" |
+| V29 | `array.zig` | `parse` does not read the elements | "a broken array is malformed" |
+| V30 | `field.zig` | an array of texts goes to a `varchar[]` | "a type has the ids of its parameter and of its column" |
+| V31 | `field.zig` | an array that is NULL is malformed | "a column that is NULL reads into an optional field alone" |
+| V32 | `field.zig` | a slice that can change is an array | "a type that is not in the list has no id" |
+| V33 | `field.zig` | a struct with a declaration `Element` is an array | "a type that is not in the list has no id" |
+| V34 | `statement.zig` | a row can have more columns | "a statement reads each column of a row, and no other count of them" |
+| V35 | `statement.zig` | a statement with no room leaves its first parameters | "a statement writes its parameters in order, or none of them" |
+| V36 | `scalar.zig` | a text is no `varchar` | "a type has the ids of its parameter and of its column" |
+| V37 | `type_id.zig` | one id is wrong | "each id is the one that the catalog of PostgreSQL holds" |
+| V38 | `statement.zig` | a statement can have one parameter more | the statement `too_many_parameters` of build/refused_statements.zig |
+| V39 | `statement.zig` | the SQL can hold a zero byte | the statement `zero_byte_in_sql` of build/refused_statements.zig |
+| V40 | `dynamic_value.zig` | NULL has the type `text` | "each field of a value has the type of its name" |
+| V41 | `scalar.zig` | an `i16` is an `int4` | "each field of a value has the type of its name" |
+| V42 | `transaction_control.zig` | `PREPARE TRANSACTION` is no such command | "a command that starts or ends a transaction is found, whatever comes before it" |
+| V43 | `transaction_control.zig` | a semicolon is no blank | "a command that starts or ends a transaction is found, whatever comes before it" |
+| V44 | `transaction_control.zig` | a comment ends where a comment in it ends | "a command that starts or ends a transaction is found, whatever comes before it" |
+| V45 | `transaction_control.zig` | `ROLLBACK TO` a savepoint ends a transaction | "other SQL is left alone" |
+| V46 | `transaction_control.zig` | `WORK` is no word of `ROLLBACK` | "other SQL is left alone" |
+| V47 | `transaction_control.zig` | a carriage return does not end a comment | "a command that starts or ends a transaction is found, whatever comes before it" |
+| V48 | `statement.zig` | a statement can end a transaction | the statement `transaction_control` of build/refused_statements.zig |
+| V49 | `transaction_control.zig` | a letter outside ASCII ends a word | "other SQL is left alone" |
+| V50 | `transaction_control.zig` | an underscore ends a word | "other SQL is left alone" |
+
 ## The proofs
 
 Run on 2026-12-22, with `zig build verify -- <proof>`. Each one was caught.
@@ -72,9 +135,14 @@ Run on 2026-12-22, with `zig build verify -- <proof>`. Each one was caught.
 | P1 | `core/reader.zig` | `take` lets a field end one byte past the input | `proof_take_gives_the_next_bytes_or_takes_nothing` |
 | P2 | `wire/frame.zig` | `next` gives a frame one byte before its end | `proof_a_frame_lies_in_its_input_and_its_limit` |
 | P3 | `wire/command_tag.zig` | the count of rows multiplies with no check | `proof_the_count_of_a_tag_never_overflows` |
-| P4 | `wire/row.zig` | a negative length is taken | `proof_a_row_of_any_count_is_read_in_its_body` |
+| P4 | `core/reader.zig` | a negative length is taken | `proof_a_row_of_any_count_is_read_in_its_body` |
 | P5 | `wire/report.zig` | the loop over the fields does not count | `proof_an_error_is_read_in_its_body` |
 | P6 | `wire/frame.zig` | `next` takes a length under 4 | `proof_a_cut_changes_no_frame` |
+| P7 | `value/array.zig` | the loop over the elements does not count | `proof_an_array_of_any_count_is_read_in_its_value` |
+| P8 | `value/array.zig` | `parse` does not read the last element | `proof_each_element_of_an_array_reads_again` |
+| P9 | `value/scalar.zig` | a number is written with its least significant byte first | `proof_each_value_of_one_size_reads_back` |
+| P10 | `value/timestamp.zig` | a moment is read as `infinity` | `proof_a_moment_keeps_its_count_in_both_directions` |
+| P11 | `value/uuid.zig` | a UUID needs no hyphens in their places | `proof_a_uuid_reads_from_any_text` |
 
 Run them in the tree itself. In a copy of the tree with its `.zig-cache`, Zig can find the first tree's
 files, and the proof then passes.

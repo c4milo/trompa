@@ -5,7 +5,6 @@ const assert = std.debug.assert;
 const core = @import("core");
 const Writer = core.Writer;
 const client = @import("client.zig");
-const constants = @import("constants.zig");
 const Format = @import("description.zig").Format;
 
 /// A Bind that waits for its parameters. After a write that fails, the caller calls `discard`.
@@ -26,14 +25,14 @@ pub const Bind = struct {
     /// The next parameter, as the bytes of its binary form.
     pub fn value(self: *Bind, bytes: []const u8) Writer.Error!void {
         assert(self.parameters_left > 0);
-        try client.value(self.message.writer, bytes);
+        try self.message.writer.value(bytes);
         self.parameters_left -= 1;
     }
 
     /// The next parameter is NULL.
     pub fn null_value(self: *Bind) Writer.Error!void {
         assert(self.parameters_left > 0);
-        try self.message.writer.int(i32, constants.null_length);
+        try self.message.writer.null_value();
         self.parameters_left -= 1;
     }
 

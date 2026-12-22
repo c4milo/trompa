@@ -47,6 +47,17 @@ pub const Reader = struct {
         return left[0..len];
     }
 
+    /// The next value: its length, then its bytes (protocol.sgml, "DataRow"). Null is NULL, which has no
+    /// bytes.
+    pub fn value(self: *Reader) Error!?[]const u8 {
+        const start = self.index;
+        errdefer self.index = start;
+        const length = try self.int(i32);
+        if (length == constants.null_length) return null;
+        if (length < 0) return error.Malformed;
+        return try self.take(@intCast(length));
+    }
+
     /// Fails when a byte is left: a message holds its fields and no more.
     pub fn finish(self: *const Reader) Error!void {
         if (self.rest().len != 0) return error.Malformed;
@@ -92,4 +103,21 @@ test "a string can be empty, and its end is the first zero byte" {
     try testing.expectEqualStrings("x", try reader.string());
     try testing.expectEqualStrings("", try reader.string());
     try reader.finish();
+}
+
+test "a value is its length and its bytes, and NULL is apart from an empty value" {
+    var reader = Reader.init("\x00\x00\x00\x02ab\xff\xff\xff\xff\x00\x00\x00\x00");
+    try testing.expectEqualStrings("ab", (try reader.value()).?);
+    try testing.expectEqual(@as(?[]const u8, null), try reader.value());
+    try testing.expectEqualStrings("", (try reader.value()).?);
+    try reader.finish();
+}
+
+test "a value that is cut or has a negative length fails and takes nothing" {
+    const inputs = [_][]const u8{ "", "\x00\x00\x00", "\x00\x00\x00\x02a", "\xff\xff\xff\xfeab", "\x80\x00\x00\x00" };
+    for (inputs) |input| {
+        var reader = Reader.init(input);
+        try testing.expectError(error.Malformed, reader.value());
+        try testing.expectEqual(@as(usize, 0), reader.index);
+    }
 }

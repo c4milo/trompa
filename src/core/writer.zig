@@ -3,6 +3,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const constants = @import("constants.zig");
+const limits = @import("limits.zig");
 const string_len = @import("reader.zig").string_len;
 
 pub const Writer = struct {
@@ -39,10 +40,10 @@ pub const Writer = struct {
     }
 
     /// Writes an integer, its most significant byte first.
-    pub fn int(self: *Writer, comptime Int: type, value: Int) Error!void {
+    pub fn int(self: *Writer, comptime Int: type, number: Int) Error!void {
         const width = @divExact(@bitSizeOf(Int), @bitSizeOf(u8));
         const room = try self.reserve(width);
-        std.mem.writeInt(Int, room[0..width], value, .big);
+        std.mem.writeInt(Int, room[0..width], number, .big);
     }
 
     /// Writes a text and the zero byte that ends it.
@@ -53,12 +54,26 @@ pub const Writer = struct {
         room[text.len] = constants.string_end;
     }
 
+    /// Writes a value: its length, then its bytes.
+    pub fn value(self: *Writer, bytes: []const u8) Error!void {
+        if (bytes.len > limits.value_bytes_max) return error.NoSpaceLeft;
+        const start = self.index;
+        errdefer self.index = start;
+        try self.int(i32, @intCast(bytes.len));
+        try self.put(bytes);
+    }
+
+    /// Writes NULL in place of a value.
+    pub fn null_value(self: *Writer) Error!void {
+        try self.int(i32, constants.null_length);
+    }
+
     /// Writes an integer over bytes that the writer has written, such as a length that comes before
     /// what it counts.
-    pub fn overwrite_int(self: *Writer, comptime Int: type, index: usize, value: Int) void {
+    pub fn overwrite_int(self: *Writer, comptime Int: type, index: usize, number: Int) void {
         const width = @divExact(@bitSizeOf(Int), @bitSizeOf(u8));
         assert(index <= self.index and width <= self.index - index);
-        std.mem.writeInt(Int, self.buffer[index..][0..width], value, .big);
+        std.mem.writeInt(Int, self.buffer[index..][0..width], number, .big);
     }
 };
 
@@ -94,4 +109,18 @@ test "a text with a zero byte is refused" {
     var writer = Writer.init(&buffer);
     try testing.expectError(error.ZeroByteInText, writer.string("a\x00b"));
     try testing.expectEqual(@as(usize, 0), writer.written().len);
+}
+
+test "a value has its length before it, and one with no room writes nothing" {
+    const expected = "\x00\x00\x00\x02ab\xff\xff\xff\xff";
+    var buffer: [expected.len]u8 = undefined;
+    var writer = Writer.init(&buffer);
+    try writer.value("ab");
+    try writer.null_value();
+    try testing.expectEqualSlices(u8, expected, writer.written());
+    for (0..expected.len - 4) |room| {
+        var short = Writer.init(buffer[0..room]);
+        try testing.expectError(error.NoSpaceLeft, short.value("ab"));
+        try testing.expectEqual(@as(usize, 0), short.written().len);
+    }
 }

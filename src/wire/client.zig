@@ -95,7 +95,7 @@ pub fn sasl_initial_response(writer: *Writer, mechanism: []const u8, data: []con
     const message = try Open.begin(writer, .sasl_response);
     errdefer message.discard();
     try writer.string(mechanism);
-    try value(writer, data);
+    try writer.value(data);
     message.end();
 }
 
@@ -177,13 +177,6 @@ pub fn copy_fail(writer: *Writer, reason: []const u8) Writer.StringError!void {
     errdefer message.discard();
     try writer.string(reason);
     message.end();
-}
-
-/// A value: its length, then its bytes.
-pub fn value(writer: *Writer, bytes: []const u8) Writer.Error!void {
-    if (bytes.len > limits.message_length_max) return error.NoSpaceLeft;
-    try writer.int(i32, @intCast(bytes.len));
-    try writer.put(bytes);
 }
 
 // Tests. The bytes are written by hand from protocol.sgml.
