@@ -107,4 +107,6 @@ consumer alone.
   an hour after a change to `wire`. `zig build test` runs the first 20,000 seeds.
 - `python3 tools/record_messages.py <PostgreSQL's bin directory> > src/wire/fixtures.zig`: records one of
   each message from a real server. Run it as a user that is not root.
+- `python3 tools/record_conversations.py <PostgreSQL's bin directory> <directory>`: records the
+  conversations that `sim` must answer as a real server does. The files go in `src/sim/`.
 - `-Drelease` builds ReleaseSafe. The build offers no other release mode, because assertions stay on.

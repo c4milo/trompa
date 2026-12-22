@@ -1,0 +1,300 @@
+//! How a session of the simulated server runs a command, and when a transaction commits. Each rule is
+//! from PostgreSQL's source, src/backend/tcop/postgres.c, unless it says otherwise.
+const std = @import("std");
+const assert = std.debug.assert;
+const limits = @import("limits.zig");
+const script_module = @import("script.zig");
+const server_message = @import("server_message.zig");
+const Answer = script_module.Answer;
+const Report = script_module.Report;
+const Server = @import("server.zig").Server;
+
+/// What one SQL text does: a command of a transaction, or an answer of the script by its place.
+pub const Command = union(enum) {
+    empty,
+    begin,
+    commit,
+    rollback,
+    scripted: usize,
+
+    /// The command of `sql`, or null when the script has no answer to it.
+    pub fn of(script: []const Answer, sql: []const u8) ?Command {
+        if (script_module.find(script, sql)) |index| return .{ .scripted = index };
+        if (sql.len == 0) return .empty;
+        if (std.mem.startsWith(u8, sql, "BEGIN")) return .begin;
+        if (std.mem.eql(u8, sql, "COMMIT")) return .commit;
+        if (std.mem.eql(u8, sql, "ROLLBACK")) return .rollback;
+        return null;
+    }
+
+    pub fn answer(self: *const Command, script: []const Answer) ?*const Answer {
+        return switch (self.*) {
+            .scripted => |index| &script[index],
+            else => null,
+        };
+    }
+
+    pub fn columns(self: *const Command, script: []const Answer) []const script_module.Column {
+        const found = self.answer(script) orelse return &.{};
+        return found.columns;
+    }
+
+    pub fn parameter_type_ids(self: *const Command, script: []const Answer) []const u32 {
+        const found = self.answer(script) orelse return &.{};
+        return found.parameter_type_ids;
+    }
+
+    pub fn failure_at(self: *const Command, script: []const Answer, stage: script_module.Stage) ?*const Report {
+        const found = self.answer(script) orelse return null;
+        return failure_of(found, stage);
+    }
+
+    pub fn ends_transaction(self: *const Command) bool {
+        return self.* == .commit or self.* == .rollback;
+    }
+};
+
+/// Where a command is in the request that asked for it.
+pub const Place = enum {
+    /// An Execute. Its transaction commits at the Sync.
+    extended,
+    /// In a "Query", with other commands after it.
+    middle,
+    /// The last one of a "Query". Its transaction commits before the server says that it is complete.
+    last,
+};
+
+/// What the server sends once a transaction has committed.
+const Reply = struct { tag: ?[]const u8, is_ready: bool };
+
+const Wait = struct {
+    until_ns: u64,
+    is_canceled: bool = false,
+    is_timeout: bool = false,
+    then: union(enum) {
+        execute: struct { index: usize, place: Place },
+        commit: Reply,
+    },
+};
+
+/// What a session has done and not finished.
+pub const Work = struct {
+    transaction: enum { idle, implicit, block, failed } = .idle,
+    /// The kind of the message that runs. It says what follows an error.
+    request: enum { extended, query, sync } = .extended,
+    /// The changes of each answer that have not committed.
+    pending: [limits.answers_max]u32 = @splat(0),
+    commit_failure: ?*const Report = null,
+    committed_failure: ?*const Report = null,
+    standby_ns: u64 = 0,
+    wait: ?Wait = null,
+    /// The commands of a "Query" that have not run, and the bytes of its message.
+    query: ?[]const u8 = null,
+    query_bytes: usize = 0,
+
+    /// A command outside a transaction starts one, which the end of the request commits.
+    pub fn begin(self: *Work) void {
+        if (self.transaction == .idle) self.transaction = .implicit;
+    }
+
+    /// Drops what has not committed.
+    pub fn abort(self: *Work) void {
+        const query_bytes = self.query_bytes;
+        self.* = .{ .request = self.request, .query = self.query, .query_bytes = query_bytes };
+    }
+
+    pub fn status(self: *const Work) server_message.Status {
+        return switch (self.transaction) {
+            .idle, .implicit => .idle,
+            .block => .in_transaction,
+            .failed => .failed,
+        };
+    }
+};
+
+pub const failed_transaction: Report = .{
+    .code = "25P02",
+    .message = "current transaction is aborted, commands ignored until end of transaction block",
+};
+const user_cancel: Report = .{ .code = "57014", .message = "canceling statement due to user request" };
+const timeout: Report = .{ .code = "57014", .message = "canceling statement due to statement timeout" };
+/// The commit is local when this arrives (src/backend/replication/syncrep.c, `SyncRepWaitForLSN`).
+const standby_cancel: Report = .{
+    .severity = .warning,
+    .code = "01000",
+    .message = "canceling wait for synchronous replication due to user request",
+    .detail = "The transaction has already committed locally, but might not have been replicated to the standby.",
+};
+const already_in_transaction: Report = .{ .severity = .warning, .code = "25001", .message = "there is already a transaction in progress" };
+const no_transaction: Report = .{ .severity = .warning, .code = "25P01", .message = "there is no transaction in progress" };
+
+fn failure_of(answer: *const Answer, stage: script_module.Stage) ?*const Report {
+    const failure = if (answer.failure) |*failure| failure else return null;
+    return if (failure.stage == stage) &failure.report else null;
+}
+
+/// Starts a "Query", whose commands a semicolon ends. A script holds no semicolon in a command.
+pub fn start_query(server: *Server, sql: []const u8) void {
+    server.work.request = .query;
+    server.work.query = std.mem.trimEnd(u8, sql, "; \n");
+}
+
+/// Runs the next command of a "Query".
+pub fn next_piece(server: *Server, now_ns: u64) void {
+    const rest = server.work.query.?;
+    const end = std.mem.indexOfScalar(u8, rest, ';');
+    const piece = std.mem.trim(u8, rest[0 .. end orelse rest.len], " \n");
+    const command = Command.of(server.script, piece) orelse return server.fault("the script has no answer to the SQL");
+    if (end) |at| server.work.query = rest[at + 1 ..] else end_query(server);
+    server.work.begin();
+    if (server.refuses_in_failed(&command)) return;
+    if (command.failure_at(server.script, .parse)) |report| return fail(server, report);
+    execute(server, command, if (end == null) .last else .middle, now_ns);
+}
+
+/// Drops the text of the "Query" once no command of it is left.
+fn end_query(server: *Server) void {
+    if (server.work.query == null) return;
+    server.work.query = null;
+    server.drop_input(server.work.query_bytes);
+}
+
+pub fn sync(server: *Server, now_ns: u64) void {
+    server.work.request = .sync;
+    if (server.work.transaction == .implicit) return commit(server, .{ .tag = null, .is_ready = true }, now_ns);
+    server.send_ready();
+}
+
+pub fn execute(server: *Server, command: Command, place: Place, now_ns: u64) void {
+    server.work.begin();
+    if (server.refuses_in_failed(&command)) return;
+    switch (command) {
+        .empty => {
+            server.send(server_message.empty, .{'I'});
+            if (place == .last) commit(server, .{ .tag = null, .is_ready = true }, now_ns);
+        },
+        .begin => {
+            if (server.work.transaction == .block) server.send(server_message.report, .{&already_in_transaction});
+            server.work.transaction = .block;
+            complete(server, "BEGIN", place, now_ns);
+        },
+        .commit => end_transaction(server, true, place, now_ns),
+        .rollback => end_transaction(server, false, place, now_ns),
+        .scripted => |index| start_scripted(server, index, place, now_ns),
+    }
+}
+
+/// COMMIT and ROLLBACK end the transaction at once, and not at the Sync. A COMMIT of a transaction that
+/// has failed rolls it back, and the server says so in the tag alone.
+fn end_transaction(server: *Server, is_commit: bool, place: Place, now_ns: u64) void {
+    const work = &server.work;
+    if (work.transaction == .implicit) server.send(server_message.report, .{&no_transaction});
+    if (is_commit and work.transaction != .failed) {
+        return commit(server, .{ .tag = "COMMIT", .is_ready = place == .last }, now_ns);
+    }
+    work.abort();
+    complete(server, "ROLLBACK", place, now_ns);
+}
+
+fn start_scripted(server: *Server, index: usize, place: Place, now_ns: u64) void {
+    const delay_ns = server.script[index].delay_ns;
+    if (delay_ns == 0) return finish_scripted(server, index, place, now_ns);
+    const timeout_ns = server.statement_timeout_ns orelse std.math.maxInt(u64);
+    server.work.wait = .{
+        .until_ns = now_ns + @min(delay_ns, timeout_ns),
+        .is_timeout = timeout_ns < delay_ns,
+        .then = .{ .execute = .{ .index = index, .place = place } },
+    };
+}
+
+fn finish_scripted(server: *Server, index: usize, place: Place, now_ns: u64) void {
+    const answer = &server.script[index];
+    if (answer.warning) |*warning| server.send(server_message.report, .{warning});
+    if (failure_of(answer, .execute)) |report| return fail(server, report);
+    if (place != .extended and answer.columns.len > 0) server.send(server_message.row_description, .{answer.columns});
+    switch (answer.copy) {
+        .none => {},
+        .from_client => {
+            server.send(server_message.copy_response, .{'G'});
+            server.phase = .copying;
+            return;
+        },
+        .to_client => server.send(server_message.copy_response, .{'H'}),
+    }
+    for (answer.rows) |row| {
+        if (answer.copy == .none) server.send(server_message.data_row, .{row}) else server.send(server_message.copy_data, .{row[0].?});
+    }
+    if (failure_of(answer, .after_rows)) |report| return fail(server, report);
+    if (answer.copy == .to_client) server.send(server_message.empty, .{'c'});
+    server.work.pending[index] += @intFromBool(answer.writes);
+    if (failure_of(answer, .commit)) |report| server.work.commit_failure = report;
+    if (failure_of(answer, .committed)) |report| server.work.committed_failure = report;
+    server.work.standby_ns = @max(server.work.standby_ns, answer.standby_ns);
+    complete(server, answer.tag, place, now_ns);
+}
+
+fn complete(server: *Server, tag: []const u8, place: Place, now_ns: u64) void {
+    if (place == .last and server.work.transaction == .implicit) {
+        return commit(server, .{ .tag = tag, .is_ready = true }, now_ns);
+    }
+    server.send(server_message.command_complete, .{tag});
+    if (place == .last) server.send_ready();
+}
+
+/// Commits, or rolls back when a check that waited for the commit fails. The change is in the database
+/// before the wait for a standby.
+fn commit(server: *Server, reply: Reply, now_ns: u64) void {
+    const work = &server.work;
+    if (work.commit_failure) |report| {
+        work.transaction = .idle;
+        return fail(server, report);
+    }
+    for (&server.database.committed, &work.pending) |*committed, *pending| {
+        committed.* += pending.*;
+        pending.* = 0;
+    }
+    if (work.standby_ns == 0) return finish_commit(server, reply);
+    work.wait = .{ .until_ns = now_ns + work.standby_ns, .then = .{ .commit = reply } };
+}
+
+fn finish_commit(server: *Server, reply: Reply) void {
+    const committed_failure = server.work.committed_failure;
+    server.work.abort();
+    if (committed_failure) |report| return fail(server, report);
+    if (reply.tag) |tag| server.send(server_message.command_complete, .{tag});
+    if (reply.is_ready) server.send_ready();
+}
+
+/// Goes on after a wait that ended, or that a cancel ended.
+pub fn end_wait(server: *Server, now_ns: u64) void {
+    const wait = server.work.wait.?;
+    server.work.wait = null;
+    switch (wait.then) {
+        .execute => |then| {
+            if (wait.is_canceled) return fail(server, &user_cancel);
+            if (wait.is_timeout) return fail(server, &timeout);
+            finish_scripted(server, then.index, then.place, now_ns);
+        },
+        .commit => |reply| {
+            if (wait.is_canceled) server.send(server_message.report, .{&standby_cancel});
+            finish_commit(server, reply);
+        },
+    }
+}
+
+/// Sends an error and drops what has not committed. After an error in the extended protocol, the server
+/// drops each message until a Sync.
+pub fn fail(server: *Server, report: *const Report) void {
+    const work = &server.work;
+    assert(report.severity != .warning);
+    server.send(server_message.report, .{report});
+    const is_in_block = work.transaction == .block or work.transaction == .failed;
+    end_query(server);
+    work.abort();
+    if (report.severity == .fatal) return server.end_session();
+    if (is_in_block) work.transaction = .failed;
+    switch (work.request) {
+        .extended => server.is_skipping = true,
+        .query, .sync => server.send_ready(),
+    }
+}

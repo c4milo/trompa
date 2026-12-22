@@ -7,6 +7,8 @@ pub const Graph = struct {
     core: *std.Build.Module,
     wire: *std.Build.Module,
     value: *std.Build.Module,
+    /// The simulated server, for tests alone. No other module imports it.
+    sim: *std.Build.Module,
     trompa: *std.Build.Module,
 };
 
@@ -25,10 +27,13 @@ pub fn create(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     const value = create_module(b, target, optimize, "src/value/value.zig");
     value.addImport("core", core);
     value.addImport("stdx", stdx(b, target, optimize));
+    const sim = create_module(b, target, optimize, "src/sim/sim.zig");
+    sim.addImport("core", core);
+    sim.addImport("wire", wire);
     const trompa = create_module(b, target, optimize, "src/trompa.zig");
     trompa.addImport("core", core);
     trompa.addImport("value", value);
-    return .{ .core = core, .wire = wire, .value = value, .trompa = trompa };
+    return .{ .core = core, .wire = wire, .value = value, .sim = sim, .trompa = trompa };
 }
 
 /// The one module of stdx. The options are those that colibri passes. Zig then builds one stdx for a

@@ -126,6 +126,37 @@ caught now.
 | V49 | `transaction_control.zig` | a letter outside ASCII ends a word | "other SQL is left alone" |
 | V50 | `transaction_control.zig` | an underscore ends a word | "other SQL is left alone" |
 
+## sim
+
+Run on 2026-12-22, with `zig build test-sim`. Each one was caught.
+
+| Id | File | Change | What fails |
+| --- | --- | --- | --- |
+| S1 | `server_run.zig` | an error does not drop the messages up to the Sync | "the simulated server answers as PostgreSQL does" |
+| S2 | `server_run.zig` | a commit that fails at a Sync drops messages up to the next one | "the simulated server answers as PostgreSQL does" |
+| S3 | `server_run.zig` | an error ends the transaction block | "the simulated server answers as PostgreSQL does" |
+| S4 | `server_run.zig` | a Sync commits nothing | "the simulated server answers as PostgreSQL does" |
+| S5 | `server_run.zig` | a COMMIT of a failed transaction says `COMMIT` | "the simulated server answers as PostgreSQL does" |
+| S6 | `server_run.zig` | a commit whose deferred check fails keeps the changes | "the simulated server answers as PostgreSQL does" |
+| S7 | `server_run.zig` | the last command of a query says that it is complete before the commit | "the simulated server answers as PostgreSQL does" |
+| S8 | `server_run.zig` | a cancel of the wait for a standby gives no warning | "the simulated server answers as PostgreSQL does" |
+| S9 | `server_run.zig` | a statement that takes too long succeeds | "the simulated server answers as PostgreSQL does" |
+| S10 | `server_run.zig` | a second BEGIN gives no warning | "the simulated server answers as PostgreSQL does" |
+| S11 | `server_run.zig` | a COMMIT outside a transaction gives no warning | "the simulated server answers as PostgreSQL does" |
+| S12 | `server.zig` | a Parse with no name does not replace the statement | "the simulated server answers as PostgreSQL does" |
+| S13 | `server.zig` | a failed transaction refuses its ROLLBACK | "the simulated server answers as PostgreSQL does" |
+| S14 | `server.zig` | a failed transaction describes no statement at all | "the simulated server answers as PostgreSQL does" |
+| S15 | `server.zig` | a COPY from the client answers a Sync | "the simulated server answers as PostgreSQL does" |
+| S16 | `server.zig` | a Sync does not end the skipping | "the simulated server answers as PostgreSQL does" |
+| S17 | `server.zig` | a session whose client is gone never ends | "a statement whose client is gone still commits, and one that the server's end cuts does not" |
+| S18 | `server.zig` | a statement stops when its client is gone | "a statement whose client is gone still commits, and one that the server's end cuts does not" |
+| S19 | `server.zig` | a Bind takes any count of parameters | "the simulated server answers as PostgreSQL does" |
+| S20 | `server.zig` | a cancel names no session | "a cancel names the session that it is for, and ends its connection" |
+| S21 | `server_run.zig` | the server does not end the session after the commit | "the server can end a session after the commit, and before it says so" |
+| S22 | `stream.zig` | a stream is cut one byte too late | "a stream is cut and ended at each byte" |
+| S23 | `stream.zig` | a seed cuts nothing | "one seed cuts a stream at the same bytes each time" |
+| S24 | `server.zig` | the server does not say that it speaks an older version | "a session starts after the server refuses TLS" |
+
 ## The proofs
 
 Run on 2026-12-22, with `zig build verify -- <proof>`. Each one was caught.

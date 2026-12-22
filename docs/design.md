@@ -959,6 +959,9 @@ of the message before it. That is one copy for each byte, and rows are read in p
 - **The simulated server.** `sim` holds a server of the protocol, with TLS and SCRAM from stdx's
   server side, on a virtual clock and one seed. It runs a script: rows, errors, notices, delays, and
   an end at any point.
+- **Recorded conversations.** A test that trusts a wrong model of the server proves nothing. So a script
+  records conversations with a real PostgreSQL: errors, transactions, deferred checks, timeouts, cancels
+  and a COPY. The simulated server must send the same messages, and commit the same change.
 - **Every byte.** Each script runs once for each position in the stream, cut there into two reads. It
   runs again with the stream ended there. The simulated server knows whether it committed, and the
   test compares that with the outcome of §7. `unknown` is allowed, and a false claim is not.
@@ -1031,7 +1034,8 @@ Each step ends when its gate passes. `zig build test` runs the lint first in eve
 3. **`value` and `Statement`.** Gate: golden bytes for each type, with NULL, the limits and arrays.
    Done on 2026-12-22, with bytes from PostgreSQL 16.
 4. **`sim`, in cleartext.** The scripted server and the virtual clock, before the code that they test.
-   Gate: one seed replays the same bytes.
+   Gate: one seed replays the same bytes. Done on 2026-12-22. It also answers 33 conversations as
+   PostgreSQL 16 did.
 5. **`connection`, in cleartext.** Start, simple requests, errors, batches and transactions. Gate: the
    every-byte test, each row of §6 and §7, and sapo's proof of the state machine.
 6. **`scram`.** Gate: the example of RFC 7677 §3, a wrong server signature, and each limit.
