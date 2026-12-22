@@ -41,7 +41,7 @@ pub const Reader = struct {
     pub fn string(self: *Reader) Error![]const u8 {
         const left = self.rest();
         const len = string_len(left) orelse return error.Malformed;
-        assert(left[len] == constants.string_end);
+        assert(len < left.len);
         self.index += len + 1;
         assert(self.index <= self.bytes.len);
         return left[0..len];

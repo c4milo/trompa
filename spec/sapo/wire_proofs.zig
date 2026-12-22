@@ -1,0 +1,275 @@
+//! sapo's proofs of `wire`: no bytes of a server make a read leave its input, break an assertion or
+//! overflow, and each loop ends (docs/design.md §13). CBMC checks each proof for every value of its
+//! inputs, up to the bounds below.
+const std = @import("std");
+const sapo = @import("sapo");
+const core = @import("core");
+const wire = @import("wire");
+const string_len = core.reader.string_len;
+
+/// The longest body. The code has no constant that depends on the length but the limits of `wire`.
+const body_bytes_max = 64;
+
+fn any_body() []const u8 {
+    return sapo.any_new_slice(u8, body_bytes_max);
+}
+
+/// Whether `part` lies in `whole`.
+fn lies_in(part: []const u8, whole: []const u8) bool {
+    const start = @intFromPtr(part.ptr) -% @intFromPtr(whole.ptr);
+    return start <= whole.len and part.len <= whole.len - start;
+}
+
+// The contract of `string_len`, which `core_proofs.zig` checks too. A proof can use it in place of the
+// scan only when a proof of the same file checks it.
+
+const string_len_contract = sapo.Contract(string_len, struct {
+    pub fn ensures(result: ?usize, bytes: []const u8) bool {
+        const len = result orelse return true;
+        return len < bytes.len and bytes[len] == core.constants.string_end;
+    }
+});
+
+fn string_len_holds(index: usize, bytes: []const u8) bool {
+    return index <= bytes.len;
+}
+
+pub const proof_a_string_ends_in_its_body_options: sapo.Options = .{
+    .contract = string_len_contract.checked,
+    .loop_invariants = &.{sapo.loop_invariant(string_len, string_len_holds, .{ .values = &.{ "index", "bytes" } })},
+};
+pub fn proof_a_string_ends_in_its_body() void {
+    string_len_contract.check(.{any_body()});
+}
+
+// The stream.
+
+pub fn proof_a_frame_lies_in_its_input_and_its_limit() void {
+    const input = any_body();
+    const kept_bytes = sapo.any(usize);
+    sapo.assume(kept_bytes <= wire.limits.message_length_max);
+    switch (wire.frame.next(input, kept_bytes) catch return) {
+        .incomplete => {},
+        .frame => |frame| {
+            sapo.assert(frame.bytes() <= input.len, "a frame ends in its input");
+            sapo.assert(frame.body.ptr == input[wire.constants.header_bytes..].ptr, "a body is after its header");
+            sapo.assert(frame.body.len <= kept_bytes, "a body is in its limit");
+        },
+        .too_long => |long| sapo.assert(long.body_bytes > kept_bytes, "a body is refused only over its limit"),
+    }
+}
+
+/// The place where a read of the socket ends changes no message: a part of the input gives the answer
+/// of the whole input, or it is incomplete.
+pub fn proof_a_cut_changes_no_frame() void {
+    const input = any_body();
+    const cut = sapo.any(usize);
+    sapo.assume(cut <= input.len);
+    const whole = wire.frame.next(input, body_bytes_max);
+    const part = wire.frame.next(input[0..cut], body_bytes_max) catch {
+        return sapo.assert(std.meta.isError(whole), "what fails in a part fails in the whole");
+    };
+    switch (part) {
+        .incomplete => {},
+        .frame => |frame| {
+            const same = (whole catch unreachable).frame;
+            sapo.assert(same.tag == frame.tag and same.body.ptr == frame.body.ptr, "a part gives the same frame");
+            sapo.assert(same.body.len == frame.body.len, "a part gives the whole frame");
+        },
+        .too_long => |long| {
+            const same = (whole catch unreachable).too_long;
+            sapo.assert(same.tag == long.tag and same.body_bytes == long.body_bytes, "a part gives the same length");
+        },
+    }
+}
+
+// The loops over a count that the server chose. The invariant of each one is that the reader is in its
+// bytes. The pass that lowers `left` shows that the loop ends.
+
+fn reader_is_in(reader: core.Reader, bytes: []const u8) bool {
+    return reader.bytes.ptr == bytes.ptr and reader.bytes.len == bytes.len and reader.index <= bytes.len;
+}
+
+fn counted_holds(reader: core.Reader, left: u16, bytes: []const u8) bool {
+    _ = left;
+    return reader_is_in(reader, bytes);
+}
+
+fn counted_falls(reader: core.Reader, left: u16, bytes: []const u8) u16 {
+    _ = reader;
+    _ = bytes;
+    return left;
+}
+
+const counted_values: []const []const u8 = &.{ "reader", "left", "bytes" };
+
+pub const proof_a_row_of_any_count_is_read_in_its_body_options: sapo.Options = .{
+    .loop_invariants = &.{sapo.loop_invariant(wire.row.values_are_whole, counted_holds, .{
+        .values = counted_values,
+        .decreases = counted_falls,
+    })},
+};
+pub fn proof_a_row_of_any_count_is_read_in_its_body() void {
+    const row = wire.row.Row.parse(any_body()) catch return;
+    sapo.assert(row.columns().left == row.column_count, "the values are ready to read");
+}
+
+pub const proof_a_row_description_of_any_count_is_read_in_its_body_options: sapo.Options = .{
+    .stubs = &.{string_len_contract.stub},
+    .loop_invariants = &.{sapo.loop_invariant(wire.description.columns_are_whole, counted_holds, .{
+        .values = counted_values,
+        .decreases = counted_falls,
+    })},
+};
+pub fn proof_a_row_description_of_any_count_is_read_in_its_body() void {
+    const description = wire.description.RowDescription.parse(any_body()) catch return;
+    sapo.assert(description.columns().left == description.column_count, "the columns are ready to read");
+}
+
+fn options_hold(reader: core.Reader, left: u32, bytes: []const u8) bool {
+    _ = left;
+    return reader_is_in(reader, bytes);
+}
+
+fn options_fall(reader: core.Reader, left: u32, bytes: []const u8) u32 {
+    _ = reader;
+    _ = bytes;
+    return left;
+}
+
+pub const proof_a_version_negotiation_of_any_count_is_read_in_its_body_options: sapo.Options = .{
+    .stubs = &.{string_len_contract.stub},
+    .loop_invariants = &.{sapo.loop_invariant(wire.session.check_options, options_hold, .{
+        .values = &.{ "reader", "left", "bytes" },
+        .decreases = options_fall,
+    })},
+};
+pub fn proof_a_version_negotiation_of_any_count_is_read_in_its_body() void {
+    _ = wire.session.VersionNegotiation.parse(any_body()) catch return;
+}
+
+// `parse` checks a row and a description once, and `take` then says that no read can fail. These two
+// proofs read them again. CBMC unwinds each loop, so the bodies are small. `take` depends on the reader
+// alone, so what holds for one column holds for the next.
+
+const row_columns = 3;
+const row_values_bytes = 20;
+
+pub const proof_each_value_of_a_row_reads_again_options: sapo.Options = .{ .unwind = row_columns + 1 };
+pub fn proof_each_value_of_a_row_reads_again() void {
+    const body = [_]u8{ 0, row_columns } ++ sapo.any([row_values_bytes]u8);
+    const row = wire.row.Row.parse(&body) catch return;
+    var columns = row.columns();
+    while (columns.left > 0) {
+        const value = columns.take() orelse continue;
+        sapo.assert(lies_in(value, &body), "a value lies in its body");
+    }
+    sapo.assert(columns.reader.rest().len == 0, "the values are the whole body");
+}
+
+/// The bytes of a column after its name, and room for a name of three bytes with its end.
+const column_bytes = 18 + 4;
+
+pub const proof_a_column_of_a_description_reads_again_options: sapo.Options = .{ .unwind = column_bytes + 1 };
+pub fn proof_a_column_of_a_description_reads_again() void {
+    const body = [_]u8{ 0, 1 } ++ sapo.any([column_bytes]u8);
+    const description = wire.description.RowDescription.parse(&body) catch return;
+    var columns = description.columns();
+    sapo.assert(lies_in(columns.take().name, &body), "a name lies in its body");
+    sapo.assert(columns.left == 0 and columns.reader.rest().len == 0, "the column is the whole body");
+}
+
+pub fn proof_each_parameter_type_lies_in_its_body() void {
+    const description = wire.description.ParameterDescription.parse(any_body()) catch return;
+    const index = sapo.any(u16);
+    sapo.assume(index < description.count());
+    _ = description.type_id(index);
+}
+
+// The lists that end with an empty item.
+
+fn fields_hold(reader: core.Reader, count: usize, body: []const u8) bool {
+    return reader_is_in(reader, body) and count <= wire.limits.report_fields_max + 1;
+}
+
+fn fields_fall(reader: core.Reader, count: usize, body: []const u8) usize {
+    _ = reader;
+    _ = body;
+    return wire.limits.report_fields_max + 1 - count;
+}
+
+pub const proof_an_error_is_read_in_its_body_options: sapo.Options = .{
+    .stubs = &.{string_len_contract.stub},
+    .loop_invariants = &.{sapo.loop_invariant(wire.report.read_fields, fields_hold, .{
+        .values = &.{ "reader", "count", "body" },
+        .decreases = fields_fall,
+    })},
+};
+pub fn proof_an_error_is_read_in_its_body() void {
+    _ = wire.report.read_fields(any_body()) catch return;
+}
+
+// The messages with a fixed count of fields.
+
+pub const proof_each_message_of_the_session_is_read_in_its_body_options: sapo.Options = .{
+    .stubs = &.{string_len_contract.stub},
+};
+pub fn proof_each_message_of_the_session_is_read_in_its_body() void {
+    const body = any_body();
+    if (wire.session.CancelKey.parse(body)) |key| {
+        sapo.assert(lies_in(key.secret, body), "a secret lies in its body");
+        sapo.assert(key.secret.len >= wire.limits.cancel_key_bytes_min, "a secret has its least length");
+    } else |_| {}
+    if (wire.session.Setting.parse(body)) |setting| {
+        sapo.assert(lies_in(setting.name, body) and lies_in(setting.value, body), "a setting lies in its body");
+        sapo.assert(setting.name.len + setting.value.len + 2 == body.len, "a setting is its whole body");
+    } else |_| {}
+    if (wire.session.Notification.parse(body)) |notification| {
+        sapo.assert(lies_in(notification.payload, body), "a payload lies in its body");
+    } else |_| {}
+    _ = wire.session.TransactionStatus.parse(body) catch {};
+    _ = wire.copy.CopyStart.parse(body) catch {};
+}
+
+fn number_holds(index: usize, number: ?u64, text: []const u8) bool {
+    _ = number;
+    return index <= text.len;
+}
+
+fn number_falls(index: usize, number: ?u64, text: []const u8) usize {
+    _ = number;
+    return text.len - index;
+}
+
+pub const proof_the_count_of_a_tag_never_overflows_options: sapo.Options = .{
+    .loop_invariants = &.{sapo.loop_invariant(wire.command_tag.last_number, number_holds, .{
+        .values = &.{ "index", "number", "text" },
+        .decreases = number_falls,
+    })},
+};
+pub fn proof_the_count_of_a_tag_never_overflows() void {
+    _ = wire.command_tag.last_number(any_body()) catch return;
+}
+
+// What a client writes.
+
+/// The length of a message counts itself and the body, wherever the message starts.
+pub fn proof_a_message_counts_its_length() void {
+    var buffer: [body_bytes_max]u8 = undefined;
+    var writer: core.Writer = .{ .buffer = &buffer, .index = sapo.any(usize) };
+    sapo.assume(writer.index <= buffer.len);
+    const start = writer.index;
+    const message = wire.client.Open.begin(&writer, .query) catch {
+        return sapo.assert(writer.index == start, "a message with no room writes nothing");
+    };
+    const body_bytes = sapo.any(usize);
+    _ = writer.reserve(body_bytes) catch {
+        message.discard();
+        return sapo.assert(writer.index == start, "a message that is taken back leaves nothing");
+    };
+    message.end();
+    var reader: core.Reader = .{ .bytes = writer.written(), .index = start };
+    sapo.assert((reader.int(u8) catch unreachable) == 'Q', "a message starts with its tag");
+    sapo.assert((reader.int(i32) catch unreachable) == body_bytes + wire.constants.length_bytes, "a length counts the body");
+    sapo.assert(reader.rest().len == body_bytes, "a message ends with its body");
+}

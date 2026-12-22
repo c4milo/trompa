@@ -1,0 +1,203 @@
+//! `zig build fuzz -- [<count> [<first seed>]]`: gives the decoder of `wire` broken messages, one stream
+//! for each seed (docs/design.md §13). A seed gives the same stream on each machine, so a seed that
+//! fails is a test. `zig build test` runs the first seeds, and an hour of seeds is the gate of step 2.
+//!
+//! A stream is a few of the messages that PostgreSQL sent (`fixtures.zig`), with some bytes changed. The
+//! check reads it whole and in random parts. Both must give the same messages, no slice may leave the
+//! stream, and no assertion or safety check may fail.
+const std = @import("std");
+const core = @import("core");
+const wire = @import("wire");
+
+const count_default: u64 = 20_000;
+const stream_bytes_max: usize = 2048;
+const messages_max: usize = 6;
+const changes_max: usize = 8;
+/// The body that the check keeps whole. It is short enough that some streams have a longer one.
+const kept_bytes: usize = 180;
+
+const messages = blk: {
+    const declarations = @typeInfo(wire.fixtures).@"struct".decls;
+    var list: [declarations.len][]const u8 = undefined;
+    for (declarations, &list) |declaration, *item| item.* = @field(wire.fixtures, declaration.name);
+    const final = list;
+    break :blk final;
+};
+
+/// Bytes that break a decoder more often than random ones: signs, ends and digits.
+const edges = [_]u8{ 0x00, 0x01, 0x7f, 0x80, 0xff, ' ', '9' };
+
+const Stream = struct {
+    bytes: [stream_bytes_max]u8 = undefined,
+    len: usize = 0,
+
+    fn build(self: *Stream, random: std.Random) void {
+        for (0..random.intRangeAtMost(usize, 1, messages_max)) |_| {
+            self.append(messages[random.uintLessThan(usize, messages.len)]);
+        }
+        for (0..random.uintAtMost(usize, changes_max)) |_| self.change(random);
+    }
+
+    fn append(self: *Stream, bytes: []const u8) void {
+        const count = @min(bytes.len, self.bytes.len - self.len);
+        @memcpy(self.bytes[self.len..][0..count], bytes[0..count]);
+        self.len += count;
+    }
+
+    fn change(self: *Stream, random: std.Random) void {
+        if (self.len == 0) return;
+        const at = random.uintLessThan(usize, self.len);
+        switch (random.uintLessThan(u8, 5)) {
+            0 => self.bytes[at] = random.int(u8),
+            1 => self.bytes[at] = edges[random.uintLessThan(usize, edges.len)],
+            2 => self.bytes[at] ^= @as(u8, 1) << random.int(u3),
+            3 => self.len = at,
+            else => self.remove(at, random.uintLessThan(usize, 6)),
+        }
+    }
+
+    fn remove(self: *Stream, at: usize, wanted: usize) void {
+        const count = @min(wanted, self.len - at);
+        std.mem.copyForwards(u8, self.bytes[at..], self.bytes[at + count .. self.len]);
+        self.len -= count;
+    }
+};
+
+/// What one read of a stream gave: a hash of each message in order, and how the stream ended.
+const Outcome = struct {
+    hash: u64 = 0,
+    message_count: usize = 0,
+    end: enum { incomplete, malformed, too_long } = .incomplete,
+};
+
+/// Reads the stream as a connection does. Each pass sees more of it, by a random count of bytes.
+fn read_stream(stream: []const u8, random: ?std.Random) Outcome {
+    var outcome: Outcome = .{};
+    var taken: usize = 0;
+    var arrived: usize = if (random == null) stream.len else 0;
+    // Each pass takes a message or lets a byte arrive, so the length of the stream bounds the loop.
+    for (0..2 * stream.len + 1) |_| {
+        const step = wire.frame.next(stream[taken..arrived], kept_bytes) catch {
+            outcome.end = .malformed;
+            return outcome;
+        };
+        switch (step) {
+            .incomplete => {
+                if (arrived == stream.len) return outcome;
+                arrived += random.?.intRangeAtMost(usize, 1, stream.len - arrived);
+            },
+            .too_long => |long| {
+                std.debug.assert(long.body_bytes > kept_bytes);
+                outcome.end = .too_long;
+                return outcome;
+            },
+            .frame => |frame| {
+                taken += frame.bytes();
+                const message = wire.Message.parse(&frame) catch {
+                    outcome.end = .malformed;
+                    return outcome;
+                };
+                outcome.hash = hash_message(outcome.hash, stream, &message);
+                outcome.message_count += 1;
+            },
+        }
+    }
+    unreachable;
+}
+
+/// Reads each part of a message, and adds it to the hash.
+fn hash_message(seed: u64, stream: []const u8, message: *const wire.Message) u64 {
+    var hasher = std.hash.Wyhash.init(seed);
+    hasher.update(@tagName(message.*));
+    switch (message.*) {
+        .data_row => |row| {
+            var columns = row.columns();
+            while (columns.left > 0) add(&hasher, stream, columns.take() orelse continue);
+            std.debug.assert(columns.reader.rest().len == 0);
+        },
+        .row_description => |description| {
+            var columns = description.columns();
+            while (columns.left > 0) add(&hasher, stream, columns.take().name);
+            std.debug.assert(columns.reader.rest().len == 0);
+        },
+        .parameter_description => |description| {
+            for (0..description.count()) |index| std.hash.autoHash(&hasher, description.type_id(@intCast(index)));
+        },
+        .error_response, .notice_response => |report| {
+            add(&hasher, stream, report.message);
+            for ([_]?[]const u8{ report.detail, report.hint, report.schema, report.table, report.column, report.data_type, report.constraint }) |field| {
+                add(&hasher, stream, field orelse continue);
+            }
+        },
+        .command_complete => |tag| {
+            add(&hasher, stream, tag.text);
+            std.hash.autoHash(&hasher, tag.rows);
+        },
+        .notification_response => |notification| add(&hasher, stream, notification.payload),
+        .parameter_status => |setting| add(&hasher, stream, setting.value),
+        .backend_key_data => |key| add(&hasher, stream, key.secret),
+        else => {},
+    }
+    return hasher.final();
+}
+
+fn add(hasher: *std.hash.Wyhash, stream: []const u8, part: []const u8) void {
+    const start = @intFromPtr(part.ptr) - @intFromPtr(stream.ptr);
+    std.debug.assert(start <= stream.len and part.len <= stream.len - start);
+    hasher.update(part);
+}
+
+/// Runs one seed. It panics on a fault, so the caller prints the seed first.
+fn run_seed(seed: u64) Outcome {
+    var generator = std.Random.DefaultPrng.init(seed);
+    const random = generator.random();
+    var stream: Stream = .{};
+    stream.build(random);
+    const bytes = stream.bytes[0..stream.len];
+    const whole = read_stream(bytes, null);
+    const parts = read_stream(bytes, random);
+    if (!std.meta.eql(whole, parts)) std.debug.panic("seed {d}: whole {any}, in parts {any}", .{ seed, whole, parts });
+    return whole;
+}
+
+/// The seed that runs now, which the panic handler prints.
+threadlocal var current_seed: u64 = 0;
+
+pub const panic = std.debug.FullPanic(struct {
+    fn panic(message: []const u8, address: ?usize) noreturn {
+        std.debug.print("fuzz: seed {d} fails: zig build fuzz -- 1 {d}\n", .{ current_seed, current_seed });
+        std.debug.defaultPanic(message, address);
+    }
+}.panic);
+
+pub fn main(init: std.process.Init) !void {
+    const arguments = try init.minimal.args.toSlice(init.arena.allocator());
+    const count = if (arguments.len > 1) try std.fmt.parseInt(u64, arguments[1], 10) else count_default;
+    const first = if (arguments.len > 2) try std.fmt.parseInt(u64, arguments[2], 10) else 0;
+    var ends = std.EnumArray(@FieldType(Outcome, "end"), u64).initFill(0);
+    var message_count: u64 = 0;
+    for (first..first + count) |seed| {
+        current_seed = seed;
+        const outcome = run_seed(seed);
+        ends.getPtr(outcome.end).* += 1;
+        message_count += outcome.message_count;
+    }
+    std.debug.print("fuzz: {d} seeds from {d}: {d} messages read; {d} streams ended whole, {d} malformed, {d} too long\n", .{
+        count, first, message_count, ends.get(.incomplete), ends.get(.malformed), ends.get(.too_long),
+    });
+}
+
+// Tests.
+
+test "the first seeds find no fault, and reach each end of a stream" {
+    var ends = std.EnumSet(@FieldType(Outcome, "end")).initEmpty();
+    var message_count: usize = 0;
+    for (0..count_default) |seed| {
+        current_seed = seed;
+        const outcome = run_seed(seed);
+        ends.insert(outcome.end);
+        message_count += outcome.message_count;
+    }
+    try std.testing.expectEqual(std.EnumSet(@FieldType(Outcome, "end")).initFull(), ends);
+    try std.testing.expect(message_count > count_default);
+}

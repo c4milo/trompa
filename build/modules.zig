@@ -9,23 +9,23 @@ pub const Graph = struct {
     trompa: *std.Build.Module,
 };
 
+/// The graph of a build. A program that depends on trompa finds the module `trompa` by its name.
 pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) Graph {
-    const core = b.createModule(.{
-        .root_source_file = b.path("src/core/core.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    const wire = b.createModule(.{
-        .root_source_file = b.path("src/wire/wire.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "core", .module = core }},
-    });
-    const trompa = b.addModule("trompa", .{
-        .root_source_file = b.path("src/trompa.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "core", .module = core }},
-    });
+    const graph = create(b, target, optimize);
+    b.modules.put(b.graph.arena, "trompa", graph.trompa) catch @panic("OOM");
+    return graph;
+}
+
+/// The same graph with no name, for a tool that needs a mode of its own.
+pub fn create(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) Graph {
+    const core = create_module(b, target, optimize, "src/core/core.zig");
+    const wire = create_module(b, target, optimize, "src/wire/wire.zig");
+    wire.addImport("core", core);
+    const trompa = create_module(b, target, optimize, "src/trompa.zig");
+    trompa.addImport("core", core);
     return .{ .core = core, .wire = wire, .trompa = trompa };
+}
+
+fn create_module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, root: []const u8) *std.Build.Module {
+    return b.createModule(.{ .root_source_file = b.path(root), .target = target, .optimize = optimize });
 }

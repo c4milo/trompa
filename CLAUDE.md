@@ -103,4 +103,8 @@ consumer alone.
   tree that breaks each rule once.
 - `zig build verify`: sapo's proofs. Run it after a change to a module that `spec/sapo/` covers.
   `zig build verify -- <text>` proves the proofs whose names hold the text.
+- `zig build fuzz -- [<count> [<first seed>]]`: gives the decoder of `wire` broken messages. Run it for
+  an hour after a change to `wire`. `zig build test` runs the first 20,000 seeds.
+- `python3 tools/record_messages.py <PostgreSQL's bin directory> > src/wire/fixtures.zig`: records one of
+  each message from a real server. Run it as a user that is not root.
 - `-Drelease` builds ReleaseSafe. The build offers no other release mode, because assertions stay on.

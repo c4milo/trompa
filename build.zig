@@ -4,6 +4,7 @@
 //!   the format check.
 //! - `zig build test-<module>` runs the tests of one module alone. A mutation is measured against it.
 //! - `zig build lint` scores each function's cognitive complexity and runs the rules of tools/lint.
+//! - `zig build fuzz` gives the decoder broken messages.
 //! - `zig build verify` proves the sapo proofs of spec/sapo.
 //! - `zig build lint-commits` checks the commit messages that this branch adds, and `zig build hooks`
 //!   makes git run that check before each push.
@@ -15,6 +16,7 @@ const assert = std.debug.assert;
 const modules = @import("build/modules.zig");
 const lint = @import("build/lint.zig");
 const commits = @import("build/commits.zig");
+const fuzz = @import("build/fuzz.zig");
 const verify = @import("build/verify.zig");
 
 /// Each directory that the complexity score reads and `zig build fmt` checks, beside build.zig.
@@ -53,6 +55,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(add_lint_step(b, pepegrillo));
     add_module_tests(b, graph, test_step);
     add_tool_tests(b, pepegrillo, test_step);
+    fuzz.add(b, target, test_step);
     test_step.dependOn(commits.add_hook_check(b, pepegrillo_dependency));
     commits.add_lint(b, tool_module(b, pepegrillo, "tools/commit_lint.zig"));
     commits.add_hooks(b);
