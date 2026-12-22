@@ -1,0 +1,97 @@
+//! Writes the fields of a message into a buffer that the caller owns. Each write checks the room
+//! first. A write that fails writes nothing.
+const std = @import("std");
+const assert = std.debug.assert;
+const constants = @import("constants.zig");
+const string_len = @import("reader.zig").string_len;
+
+pub const Writer = struct {
+    buffer: []u8,
+    index: usize = 0,
+
+    /// The buffer has no room for the field.
+    pub const Error = error{NoSpaceLeft};
+    /// The same, or the text holds a zero byte. The protocol ends a string with one, so the server
+    /// would read the rest of the text as the next field.
+    pub const StringError = Error || error{ZeroByteInText};
+
+    pub fn init(buffer: []u8) Writer {
+        return .{ .buffer = buffer };
+    }
+
+    /// What the writer has written so far.
+    pub fn written(self: *const Writer) []const u8 {
+        assert(self.index <= self.buffer.len);
+        return self.buffer[0..self.index];
+    }
+
+    /// The next `count` bytes of the buffer, which the caller then writes.
+    pub fn reserve(self: *Writer, count: usize) Error![]u8 {
+        assert(self.index <= self.buffer.len);
+        const room = self.buffer[self.index..];
+        if (count > room.len) return error.NoSpaceLeft;
+        self.index += count;
+        return room[0..count];
+    }
+
+    pub fn put(self: *Writer, bytes: []const u8) Error!void {
+        @memcpy(try self.reserve(bytes.len), bytes);
+    }
+
+    /// Writes an integer, its most significant byte first.
+    pub fn int(self: *Writer, comptime Int: type, value: Int) Error!void {
+        const width = @divExact(@bitSizeOf(Int), @bitSizeOf(u8));
+        const room = try self.reserve(width);
+        std.mem.writeInt(Int, room[0..width], value, .big);
+    }
+
+    /// Writes a text and the zero byte that ends it.
+    pub fn string(self: *Writer, text: []const u8) StringError!void {
+        if (string_len(text) != null) return error.ZeroByteInText;
+        const room = try self.reserve(text.len + 1);
+        @memcpy(room[0..text.len], text);
+        room[text.len] = constants.string_end;
+    }
+
+    /// Writes an integer over bytes that the writer has written, such as a length that comes before
+    /// what it counts.
+    pub fn overwrite_int(self: *Writer, comptime Int: type, index: usize, value: Int) void {
+        const width = @divExact(@bitSizeOf(Int), @bitSizeOf(u8));
+        assert(index <= self.index and width <= self.index - index);
+        std.mem.writeInt(Int, self.buffer[index..][0..width], value, .big);
+    }
+};
+
+// Tests.
+
+const testing = std.testing;
+
+test "a writer writes each field in order" {
+    var buffer: [16]u8 = undefined;
+    var writer = Writer.init(&buffer);
+    try writer.int(i32, 0);
+    try writer.string("ab");
+    try writer.int(i16, -2);
+    try writer.put(&.{ 9, 8 });
+    writer.overwrite_int(i32, 0, 0x01020304);
+    try testing.expectEqualSlices(u8, &.{ 1, 2, 3, 4, 'a', 'b', 0, 0xff, 0xfe, 9, 8 }, writer.written());
+}
+
+test "a write with no room fails and writes nothing" {
+    var buffer: [3]u8 = .{ 7, 7, 7 };
+    var writer = Writer.init(&buffer);
+    try testing.expectError(error.NoSpaceLeft, writer.int(u32, 1));
+    try testing.expectError(error.NoSpaceLeft, writer.string("abc"));
+    try testing.expectError(error.NoSpaceLeft, writer.put(&.{ 1, 2, 3, 4 }));
+    try testing.expectEqual(@as(usize, 0), writer.written().len);
+    try testing.expectEqualSlices(u8, &.{ 7, 7, 7 }, &buffer);
+    try writer.string("ab");
+    try testing.expectEqualSlices(u8, "ab\x00", writer.written());
+}
+
+test "a text with a zero byte is refused" {
+    var buffer: [8]u8 = undefined;
+    var writer = Writer.init(&buffer);
+    try testing.expectError(error.ZeroByteInText, writer.string("a\x00b"));
+    try testing.expectEqual(@as(usize, 0), writer.written().len);
+}

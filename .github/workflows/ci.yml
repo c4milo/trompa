@@ -1,0 +1,72 @@
+# What runs on each push to main, on each pull request, and when a person starts it by hand. Each job is
+# the command that a developer runs by hand.
+#
+#   - `test`: `zig build test`, on macOS arm64, Linux x86-64 and Linux arm64, in Debug and ReleaseSafe.
+#   - `verify`: `zig build verify`, the sapo proofs. sapo's build fetches the model checker CBMC.
+#   - `commits`: the commit linter over the commits of the push or of the pull request.
+#
+# `.github/actions/zig` installs Zig and checks its SHA-256. No third-party action runs here.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: zig build test, ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS arm64, runner: macos-latest }
+          - { name: Linux x86-64, runner: ubuntu-26.04 }
+          - { name: Linux arm64, runner: ubuntu-26.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/zig
+      - name: Debug
+        run: zig build test
+      - name: ReleaseSafe
+        run: zig build test -Drelease
+
+  verify:
+    name: zig build verify
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/zig
+      - run: zig build verify
+
+  commits:
+    name: Commit messages
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    if: github.event_name != 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/zig
+      - name: Each commit is a Conventional Commit
+        env:
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          AFTER: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          zig build install-commit-lint
+          # The first push to a branch has no commit before it, and GitHub gives a hash of zeros. The
+          # job then checks each commit.
+          case "$BEFORE" in
+            *[!0]*) range="$BEFORE..$AFTER" ;;
+            *) range="$AFTER" ;;
+          esac
+          ./zig-out/bin/commit_lint --range "$range"

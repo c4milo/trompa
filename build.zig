@@ -1,0 +1,114 @@
+//! The build of trompa (docs/design.md §14 step 1).
+//!
+//! - `zig build test` runs the lint, then each module's tests, the tools' tests, the hook check and
+//!   the format check.
+//! - `zig build test-<module>` runs the tests of one module alone. A mutation is measured against it.
+//! - `zig build lint` scores each function's cognitive complexity and runs the rules of tools/lint.
+//! - `zig build verify` proves the sapo proofs of spec/sapo.
+//! - `zig build lint-commits` checks the commit messages that this branch adds, and `zig build hooks`
+//!   makes git run that check before each push.
+//!
+//! The module graph is build/modules.zig. pepegrillo and sapo are tools: they are lazy, and only the
+//! root build asks for them. So a program that depends on trompa never fetches them.
+const std = @import("std");
+const assert = std.debug.assert;
+const modules = @import("build/modules.zig");
+const lint = @import("build/lint.zig");
+const commits = @import("build/commits.zig");
+const verify = @import("build/verify.zig");
+
+/// Each directory that the complexity score reads and `zig build fmt` checks, beside build.zig.
+const source_directories = [_][]const u8{ "build", "src", "tools", "spec" };
+
+/// Each directory that the rules of tools/lint read.
+const lint_rule_directories = source_directories ++ [_][]const u8{"docs"};
+
+/// The files outside those directories that the rules read.
+const lint_rule_files = [_][]const u8{ "README.md", "CLAUDE.md", "build.zig" };
+
+/// Each tool whose own tests `zig build test` runs, so a rule cannot lose its test in silence.
+const tool_test_roots = [_][]const u8{
+    "tools/lint/main.zig",
+    "tools/cognitive_complexity.zig",
+    "tools/commit_lint.zig",
+    "tools/lint_coverage.zig",
+};
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    // Assertions stay on in production (CLAUDE.md, non-negotiable 5). So the build offers Debug and
+    // ReleaseSafe alone, and it declares no `-Doptimize`.
+    const release = b.option(bool, "release", "Build ReleaseSafe rather than Debug") orelse false;
+    const optimize: std.builtin.OptimizeMode = if (release) .ReleaseSafe else .Debug;
+    assert(optimize == .Debug or optimize == .ReleaseSafe);
+
+    const graph = modules.add(b, target, optimize);
+
+    // The rest is trompa's own build. A program that depends on trompa stops here.
+    if (b.pkg_hash.len != 0) return;
+    const pepegrillo_dependency = b.lazyDependency("pepegrillo", .{}) orelse return;
+    const pepegrillo = pepegrillo_dependency.module("pepegrillo");
+
+    const test_step = b.step("test", "Run the lint, then every check and every unit test");
+    test_step.dependOn(add_lint_step(b, pepegrillo));
+    add_module_tests(b, graph, test_step);
+    add_tool_tests(b, pepegrillo, test_step);
+    test_step.dependOn(commits.add_hook_check(b, pepegrillo_dependency));
+    commits.add_lint(b, tool_module(b, pepegrillo, "tools/commit_lint.zig"));
+    commits.add_hooks(b);
+
+    const fmt = &b.addFmt(.{ .paths = &(.{"build.zig"} ++ source_directories), .check = true }).step;
+    b.step("fmt", "Check the format of every Zig file").dependOn(fmt);
+    test_step.dependOn(fmt);
+
+    // Last, because it returns early until Zig has fetched sapo.
+    verify.add(b, @This(), graph);
+}
+
+fn add_lint_step(b: *std.Build, pepegrillo: *std.Build.Module) *std.Build.Step {
+    return lint.add(b, .{
+        .source_directories = &source_directories,
+        .rule_directories = &lint_rule_directories,
+        .rule_files = &lint_rule_files,
+        .exempt = &.{},
+        .coverage = b.addExecutable(.{ .name = "lint_coverage", .root_module = host_module(b, "tools/lint_coverage.zig") }),
+        .complexity = b.addExecutable(.{ .name = "cognitive_complexity", .root_module = tool_module(b, pepegrillo, "tools/cognitive_complexity.zig") }),
+        .rules = b.addExecutable(.{ .name = "lint", .root_module = tool_module(b, pepegrillo, "tools/lint/main.zig") }),
+    });
+}
+
+/// Each module's tests, in the gate and in a step of their own.
+fn add_module_tests(b: *std.Build, graph: modules.Graph, test_step: *std.Build.Step) void {
+    inline for (@typeInfo(modules.Graph).@"struct".fields) |field| {
+        const tests = b.addTest(.{ .name = field.name, .root_module = @field(graph, field.name) });
+        b.getInstallStep().dependOn(&tests.step);
+        const run = &b.addRunArtifact(tests).step;
+        test_step.dependOn(run);
+        add_narrow_test_step(b, field.name).dependOn(run);
+    }
+}
+
+fn add_tool_tests(b: *std.Build, pepegrillo: *std.Build.Module, test_step: *std.Build.Step) void {
+    const narrow = add_narrow_test_step(b, "tools");
+    for (tool_test_roots) |root| {
+        const tests = b.addTest(.{ .name = std.fs.path.stem(root), .root_module = tool_module(b, pepegrillo, root) });
+        const run = &b.addRunArtifact(tests).step;
+        test_step.dependOn(run);
+        narrow.dependOn(run);
+    }
+}
+
+fn add_narrow_test_step(b: *std.Build, name: []const u8) *std.Build.Step {
+    return b.step(b.fmt("test-{s}", .{name}), b.fmt("Run the tests of {s} alone", .{name}));
+}
+
+/// A module for the machine that builds, in Debug: a tool.
+fn host_module(b: *std.Build, root_source_file: []const u8) *std.Build.Module {
+    return b.createModule(.{ .root_source_file = b.path(root_source_file), .target = b.graph.host, .optimize = .Debug });
+}
+
+fn tool_module(b: *std.Build, pepegrillo: *std.Build.Module, root_source_file: []const u8) *std.Build.Module {
+    const module = host_module(b, root_source_file);
+    module.addImport("pepegrillo", pepegrillo);
+    return module;
+}

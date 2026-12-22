@@ -1,0 +1,95 @@
+//! Reads the fields of a message from bytes that a server sent. Each read checks the end first, so no
+//! input can make it read past the end. A read that fails takes nothing.
+const std = @import("std");
+const assert = std.debug.assert;
+const constants = @import("constants.zig");
+
+pub const Reader = struct {
+    bytes: []const u8,
+    index: usize = 0,
+
+    /// The bytes end before the field does, or the field breaks its format.
+    pub const Error = error{Malformed};
+
+    pub fn init(bytes: []const u8) Reader {
+        return .{ .bytes = bytes };
+    }
+
+    /// The bytes that no read has taken.
+    pub fn rest(self: *const Reader) []const u8 {
+        assert(self.index <= self.bytes.len);
+        return self.bytes[self.index..];
+    }
+
+    /// The next `count` bytes.
+    pub fn take(self: *Reader, count: usize) Error![]const u8 {
+        const left = self.rest();
+        if (count > left.len) return error.Malformed;
+        self.index += count;
+        assert(self.index <= self.bytes.len);
+        return left[0..count];
+    }
+
+    /// The next integer, whose most significant byte is first (protocol.sgml, "Message Data Types").
+    pub fn int(self: *Reader, comptime Int: type) Error!Int {
+        const width = @divExact(@bitSizeOf(Int), @bitSizeOf(u8));
+        const bytes = try self.take(width);
+        return std.mem.readInt(Int, bytes[0..width], .big);
+    }
+
+    /// The next string, without the zero byte that ends it.
+    pub fn string(self: *Reader) Error![]const u8 {
+        const left = self.rest();
+        const len = string_len(left) orelse return error.Malformed;
+        assert(left[len] == constants.string_end);
+        self.index += len + 1;
+        assert(self.index <= self.bytes.len);
+        return left[0..len];
+    }
+
+    /// Fails when a byte is left: a message holds its fields and no more.
+    pub fn finish(self: *const Reader) Error!void {
+        if (self.rest().len != 0) return error.Malformed;
+    }
+};
+
+/// The length of the string at the start of `bytes`, or null when no zero byte ends it.
+pub fn string_len(bytes: []const u8) ?usize {
+    var index: usize = 0;
+    while (index < bytes.len) : (index += 1) {
+        if (bytes[index] == constants.string_end) return index;
+    }
+    return null;
+}
+
+// Tests.
+
+const testing = std.testing;
+
+test "a reader takes each field in order and ends at the last byte" {
+    var reader = Reader.init(&.{ 0x01, 0x02, 'a', 'b', 0, 0xff, 0xff, 0xff, 0xff, 7, 8 });
+    try testing.expectEqual(@as(u16, 0x0102), try reader.int(u16));
+    try testing.expectEqualStrings("ab", try reader.string());
+    try testing.expectEqual(@as(i32, -1), try reader.int(i32));
+    try testing.expectError(error.Malformed, reader.finish());
+    try testing.expectEqualSlices(u8, &.{ 7, 8 }, try reader.take(2));
+    try reader.finish();
+}
+
+test "a read past the end fails and takes nothing" {
+    var reader = Reader.init(&.{ 1, 2, 3 });
+    try testing.expectError(error.Malformed, reader.int(u32));
+    try testing.expectError(error.Malformed, reader.take(4));
+    try testing.expectError(error.Malformed, reader.string());
+    try testing.expectEqualSlices(u8, &.{ 1, 2, 3 }, try reader.take(3));
+    try testing.expectEqual(@as(usize, 0), (try reader.take(0)).len);
+    try testing.expectError(error.Malformed, reader.int(u8));
+}
+
+test "a string can be empty, and its end is the first zero byte" {
+    var reader = Reader.init(&.{ 0, 'x', 0, 0 });
+    try testing.expectEqualStrings("", try reader.string());
+    try testing.expectEqualStrings("x", try reader.string());
+    try testing.expectEqualStrings("", try reader.string());
+    try reader.finish();
+}
