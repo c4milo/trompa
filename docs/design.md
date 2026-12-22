@@ -1,0 +1,1104 @@
+# trompa: a PostgreSQL client for Zig
+
+Status: the owner approved the design and answered each question of §16 on 2026-12-22. The code follows
+the build plan of §14, whose entries say which steps are done.
+
+Sections are cited by number, as "§6". A sentence that says "PostgreSQL's source" means the branch
+`REL_18_STABLE` at commit `aafb084`, read for this design.
+
+- [1. Scope](#1-scope)
+- [2. What the libraries give today](#2-what-the-libraries-give-today)
+- [3. Module graph](#3-module-graph)
+- [4. The public API](#4-the-public-api)
+- [5. Three example programs](#5-three-example-programs)
+- [6. The state machine](#6-the-state-machine)
+- [7. Whether a transaction committed](#7-whether-a-transaction-committed)
+- [8. Deadlines, cancel and timeouts](#8-deadlines-cancel-and-timeouts)
+- [9. The pool](#9-the-pool)
+- [10. TLS and SCRAM](#10-tls-and-scram)
+- [11. Types](#11-types)
+- [12. Named limits and memory](#12-named-limits-and-memory)
+- [13. Tests and proofs](#13-tests-and-proofs)
+- [14. Build plan](#14-build-plan)
+- [15. Decisions, with the alternatives they beat](#15-decisions-with-the-alternatives-they-beat)
+- [16. The owner's rulings](#16-the-owners-rulings)
+
+## 1. Scope
+
+trompa speaks PostgreSQL's frontend/backend protocol, version 3.0 and 3.2, to PostgreSQL 15,
+16, 17, 18 and 19. It is a general library, and it names no consumer.
+
+The core owns no socket, clock, thread or allocator. The caller passes memory, time and entropy, and
+moves the bytes. A thin layer on rotor, outside the core, connects and runs it.
+
+The first version holds:
+
+- TLS 1.3 with checks of the certificate and the host name, on by default.
+- SCRAM-SHA-256 and SCRAM-SHA-256-PLUS.
+- Prepared statements with binary parameters and results, for the types of §11.
+- Transactions, batches in one round trip, cancel, deadlines and the server's statement timeout.
+- A pool of a fixed size, with health checks and reconnects.
+- Errors with the SQLSTATE and the constraint's name.
+- An outcome in each final event: committed, not committed, or unknown.
+
+The design adds three things to the brief, because a general library needs them:
+
+- SQL that is known only at run time (§4).
+- More than one endpoint, with a check that the server is the primary, so that a failover works (§9).
+- A script of several statements, for a schema migration (§16 ruling 3).
+
+Left out: COPY, LISTEN and NOTIFY, replication, an ORM, MD5 and cleartext passwords, GSSAPI, OAuth,
+client certificates and Unix sockets. §15 decision 14 says how the design leaves room for the first
+three.
+
+## 2. What the libraries give today
+
+Each was read at its main branch on 2026-12-22, and stdx at the commit that colibri pins.
+
+| Library | Read at | What trompa uses | What is missing |
+| --- | --- | --- | --- |
+| stdx | `942d4fc`, 0.13.0 | `stdx.crypto.tls.Client`, `stdx.crypto.scram`, `stdx.crypto.hash`, `stdx.unicode.utf8` | Unicode normalization (NFKC), which SCRAM needs for a password outside ASCII |
+| rotor | `e37c751`, and `02004e5`, which colibri pins | `rotor.Loop`: connect, receive, send, close and the stored limit | Unix sockets, and an option for TCP keepalive |
+| cocuyo | `1695d41`, 0.10.0 | `cocuyo_rotor`'s `Resolver`, in the rotor layer alone | nothing |
+| colibri | `2b7a9ec`, 0.30.0 | its rules and its layout | its TLS client does not give the server's certificate to the program |
+| pepegrillo | `6421376` | lint, the complexity score at 15, the commit linter, and the TLA+ and coverage tools | nothing |
+| sapo | `485599b` | `add_proofs`, for the proofs of §13. A tool alone, never linked | it does not model inline assembly |
+
+A probe for this design built a small program on stdx's pinned commit. It measured on one x86-64
+cloud machine, an Intel Xeon at 2.3 GHz, and each time is the best of 20 runs:
+
+- A TLS 1.3 handshake ran in memory with the ALPN name `postgresql`. The client's
+  `peer_certificate(0)` gave the server's exact certificate. `scram.tls_server_end_point` gave the
+  SHA-256 of that certificate, which the standard library's hash confirmed. So SCRAM-SHA-256-PLUS
+  works on stdx alone.
+- PBKDF2 at 4,096 iterations, PostgreSQL's default, took about 4.0 ms, and at 100,000 about 96 ms.
+  `scram.pbkdf2_hmac_sha256` cannot stop in the middle, so it would hold the event loop that long.
+- The same key, made with a saved `hash.Sha256` state in steps that can stop, took 4.0 ms too. §10
+  uses that.
+
+A second probe logged in to a real PostgreSQL 16.16, through stdx alone. It sent `SSLRequest`, ran TLS
+1.3, bound the server's certificate with SCRAM-SHA-256-PLUS and reached the greeting.
+
+chapulin, under stdx, matches a certificate by its DNS names alone, and never by an IP address in
+it. So an endpoint that is an address must also state a name, or pins (§10).
+
+**One copy of each library.** A program must link one stdx and one rotor. trompa pins the stdx commit
+that colibri pins and passes the options that colibri passes, `.crypto = true` among them. Zig then
+builds one stdx. The rotor layer takes `rotor` from the program's build, as `cocuyo_rotor` does.
+
+**PostgreSQL's versions.** The owner asked for the three most used versions, and then for the latest
+three. Together they are 15 to 19, which are all the versions that PostgreSQL maintains on 2026-12-22.
+Datadog counted its customers' instances in May 2026. Its chart gives about 30% to version 16, 23% to
+15, 20% to 17, 18% to 14 and 3% to 18. Version 19 came out in November.
+
+The five versions share one protocol, and the messages of §6 are the same. These differences matter:
+
+| What | 15 | 16 | 17 | 18 | 19 | What trompa does |
+| --- | --- | --- | --- | --- | --- | --- |
+| Newest protocol | 3.0 | 3.0 | 3.0 | 3.2 | 3.2 | asks for 3.2; an older server answers with `NegotiateProtocolVersion` and 3.0, as 16 did in the probe |
+| Direct TLS and ALPN | no | no | yes | yes | yes | `SSLRequest` by default; with it, a server may select no ALPN name |
+| TLS groups by default | P-256 | P-256 | P-256 | X25519, P-256 | X25519, P-256 | connects to both; P-256 alone costs one more round trip |
+| `transaction_timeout` | no | no | yes | yes | yes | never sends it; the pool holds that deadline itself (§8) |
+
+trompa reads no version number to choose what it does. It follows what the server answers. When
+PostgreSQL ends a version, the next release of trompa drops it from the tests.
+
+**pg.zig** was read for ideas, and no code of it is used. Two ideas are kept: strict types on reads,
+and a limit on SCRAM's iterations. It does not fit the brief: its main branch targets Zig 0.17, it
+allocates, and a call blocks until the server answers.
+
+## 3. Module graph
+
+The build declares each module with its imports, so the build enforces the direction.
+
+| Module | Imports | Holds |
+| --- | --- | --- |
+| `core` | nothing | limits, `Handle`, `Outcome`, `SqlState`, errors, the bounds-checked reader and writer |
+| `wire` | `core` | the codec: build a client's message, parse a server's message |
+| `value` | `core` | the binary form of each type of §11, and `Statement` |
+| `scram` | `core`, `stdx` | SCRAM's client, which derives its key in steps |
+| `tls` | `core`, `stdx` | one TLS session over the connection's buffers, and the certificate's binding |
+| `connection` | `core`, `wire`, `value`, `scram`, `tls` | the state machine of §6 |
+| `pool` | all of the above | connections, request slots, transactions, deadlines, reconnects |
+| `sim` | all of the above | the simulated server and its script, for tests alone |
+
+- `src/trompa.zig` is the root. It exports names and no files, and a test lists each name.
+- `io/` holds `trompa_rotor`, the driver on a rotor loop. It is the one place that opens a socket.
+- `wire` imports no `stdx`, so the decoder is fuzzed with no TLS in the build.
+- Each module has its own `limits.zig` and `constants.zig`.
+
+**TigerStyle.** The code follows it, as colibri's does:
+
+- No `Allocator` in `src/`, tests included. The caller owns every struct and buffer, and trompa gives
+  their sizes at compile time.
+- Every loop and queue has a bound, and every limit has a name in `limits.zig` (§12).
+- Assertions stay on in production, about two in each function. They cover what must hold and what
+  must not.
+- An assertion checks trompa's own errors alone. What a server or a caller sends is checked, and
+  gives an error.
+- A function stays at a cognitive complexity of 15 or less, and a file at 500 lines or fewer.
+- The core is deterministic: the same bytes, times and entropy give the same output.
+
+## 4. The public API
+
+The caller owns every struct. `Pool` is a type with a size that is known at compile time, so its
+memory can be static.
+
+### Statements
+
+A statement is a type: its SQL, its parameters in the order `$1`, `$2`, and its columns in order.
+
+```zig
+const Advance = trompa.Statement(
+    "UPDATE counters SET value = value + 1 WHERE id = $1 AND value = $2 RETURNING value",
+    struct { id: trompa.Uuid, expected: i64 },
+    struct { value: i64 },
+);
+```
+
+- A field of a type that §11 does not list fails to compile.
+- An optional field, `?i64`, is a value that can be NULL.
+- The pool's options list each statement. So a connection keeps one bit for each statement that it
+  has prepared, and no cache evicts anything.
+- The first use on a connection prepares the statement, and reads its parameters and its column types
+  before it runs. When a count or a type differs from the Zig type, the request fails with
+  `type_mismatch`, and the statement does not run.
+
+`submit_script` sends several statements, separated by semicolons, through the simple query protocol. It
+takes no parameters and gives no rows. It is for schema migrations.
+
+SQL that is known only at run time goes through `submit_dynamic`, with a slice of `trompa.Value`. The
+reader then takes a column by its index, as `rows.get(i64, 0)`. It is never prepared by name.
+
+### The pool
+
+```zig
+pub fn Pool(comptime options: PoolOptions) type {
+    // Each call returns at once. None blocks, and none calls the program back.
+    pub fn init(pool, config: *const Config, crypto: stdx.crypto.Context) InitError!void;
+
+    pub fn submit(pool, S: type, parameters: S.Parameters, options: *const RequestOptions, now_ns: u64) SubmitError!Handle;
+    pub fn submit_dynamic(pool, sql: []const u8, values: []const Value, options, now_ns) SubmitError!Handle;
+    pub fn submit_batch(pool, requests: anytype, options, now_ns) SubmitError!Handle;
+    pub fn submit_script(pool, sql: []const u8, options, now_ns) SubmitError!Handle;
+
+    pub fn begin(pool, options: *const BeginOptions, now_ns: u64) SubmitError!Transaction;
+    pub fn submit_in(pool, transaction: Transaction, S: type, parameters, options, now_ns) SubmitError!Handle;
+    pub fn commit(pool, transaction, options, now_ns) error{TransactionEnded}!Handle;
+    pub fn rollback(pool, transaction, options, now_ns) error{TransactionEnded}!Handle;
+    pub fn abandon(pool, transaction, now_ns) void; // a rollback whose end the caller ignores
+
+    pub fn cancel(pool, handle: Handle, now_ns: u64) bool; // false: the request has ended
+    pub fn more(pool, handle: Handle) bool;                // the next rows of a manual flow
+    pub fn take(pool) ?Event;                              // the next event, or null
+
+    pub fn set_password(pool, password: []const u8) error{ PasswordNotAscii, PasswordTooLong }!void;
+    pub fn status(pool) Status; // counts of connections by state, and the last connect failure
+    pub fn close(pool, now_ns: u64) void;
+    pub fn closed(pool) bool;
+};
+
+pub const RequestOptions = struct {
+    token: u64 = 0,            // the caller's own value, which every event of the request carries
+    deadline_ns: u64,          // absolute and monotonic; there is no default
+    flow: Flow = .automatic,
+};
+```
+
+This block shows shapes and is not a file: `pool` stands for `*Self`, and an argument with no type
+has the type of the line above it.
+
+### Events
+
+```zig
+pub const Event = struct {
+    handle: Handle,
+    token: u64,
+    kind: union(enum) { rows: *Rows, done: Done, failed: Failure },
+};
+pub const Done = struct { outcome: Outcome, rows_affected: u64, warning: ?Warning };
+pub const Failure = struct { cause: Cause, outcome: Outcome, server: ?ServerError };
+pub const Outcome = enum { committed, not_committed, in_transaction, unknown };
+pub const Cause = enum {
+    server,              // `server` holds its error
+    connection,          // the connection failed or ended
+    deadline,
+    canceled,
+    type_mismatch,       // §4, Statements: it did not run
+    row_too_large,       // §6 rule 5: it did run
+    transaction_aborted, // an earlier statement failed
+    protocol,            // the server broke the protocol
+    closed,              // the pool closed
+};
+```
+
+1. Each handle gets zero or more `rows` events, then exactly one final event, `done` or `failed`. This
+   holds after a cancel, a passed deadline, a lost connection and `close`.
+2. A handle holds a slot and a generation. An old handle never names a new request.
+3. A slice in an event is valid until the next `take`. A `submit`, `cancel` or `more` between two
+   `take` calls keeps it valid.
+4. `submit` copies the parameters. The caller's memory is free when it returns.
+5. With `.manual` flow, the pool reads nothing more from that query's connection after a `rows` event
+   until `more`. Other connections run on. The query's deadline still counts.
+6. The caller finds the end of a statement in the final event alone. A row count is not proof of a
+   commit (§7).
+
+An HTTP handler fits these rules: it submits with its call's token and returns. The program's loop
+takes each event and gives it to the waiting call by that token.
+
+### Errors
+
+A `ServerError` holds `sqlstate`, `message`, `detail`, `hint`, `schema`, `table`, `column`, `data_type`
+and `constraint`. Each is a slice into the pool, cut at its limit, with a flag that says so.
+
+`SqlState` is an integer that holds any five characters. It names the common codes, such as
+`unique_violation`, `serialization_failure` and `deadlock_detected`.
+
+`detail` and `message` can hold values from the table. trompa logs nothing, and its documentation
+warns a program that logs them.
+
+### The core without rotor
+
+The pool asks for I/O with values, so another loop, or a test, can run it:
+
+```zig
+pub fn turn(pool, now: Now, operations: []Operation) usize; // what the pool needs done now
+pub fn complete(pool, id: OperationId, result: Result, now: Now) void;
+pub fn deadline(pool) ?u64;                                 // when the next `turn` has work
+
+pub const Operation = struct { id: OperationId, kind: union(enum) {
+    resolve: []const u8, connect: Address, receive: []u8, send: []const u8, close,
+} };
+```
+
+`Now` holds the monotonic time, and the wall clock for the certificate's dates. `trompa_rotor.Driver`
+maps each operation to rotor and each event back. It has five calls: `init`, `apply`, `drive`,
+`limit`, and `init_with_resolver` for an endpoint that is a name.
+
+## 5. Three example programs
+
+Before the library existed, these programs were type-checked against signatures alone, with the real
+stdx and cocuyo, and with rotor at `02004e5`. They have not run yet, and step 9 runs them.
+
+### `examples/one_query.zig`
+
+```zig
+//! One query on a rotor loop, over TLS. The program reads the users of the last day.
+const std = @import("std");
+const trompa = @import("trompa");
+const trompa_rotor = @import("trompa_rotor");
+const common = @import("common.zig");
+
+const UsersSince = trompa.Statement(
+    "SELECT id, email, last_seen FROM users WHERE created_at >= $1 ORDER BY created_at LIMIT 20",
+    struct { since: trompa.Timestamp },
+    struct { id: trompa.Uuid, email: []const u8, last_seen: ?trompa.Timestamp },
+);
+
+const Pool = trompa.Pool(.{ .statements = &.{UsersSince}, .connections = 1, .requests = 4 });
+const Driver = trompa_rotor.Driver(Pool, .{});
+
+const seconds_per_day = 86_400;
+const query_limit_ns = 5 * std.time.ns_per_s;
+
+var host: common.Host = undefined;
+var pool: Pool = undefined;
+var driver: Driver = undefined;
+
+pub fn main(init: std.process.Init) !void {
+    try host.init(init.io);
+    // The program reads these from its own configuration. An address has no name to check, so an
+    // endpoint that is an address also states the name that the certificate must carry.
+    const endpoints = [_]trompa.Endpoint{.{
+        .host = .{ .address = .{ .family = .ipv4, .bytes = .{ 192, 0, 2, 10 } ++ .{0} ** 12 } },
+        .server_name = "db.example.com",
+    }};
+    const config = common.config(&endpoints, &.{}, "pencil");
+    try pool.init(&config, host.crypto);
+    try driver.init(&pool, &host.loop);
+
+    const now = host.now();
+    const since: trompa.Timestamp = try .from_unix_seconds(now.unix_seconds - seconds_per_day);
+    const options: trompa.RequestOptions = .{ .deadline_ns = now.monotonic_ns + query_limit_ns };
+    _ = try pool.submit(UsersSince, .{ .since = since }, &options, now.monotonic_ns);
+
+    var finished = false;
+    while (!finished) {
+        try host.tick(&driver);
+        while (pool.take()) |event| finished = try on_event(event) or finished;
+    }
+    pool.close(host.now().monotonic_ns);
+    while (!pool.closed()) try host.tick(&driver);
+}
+
+/// Prints the event, and returns whether it was the query's final event.
+fn on_event(event: trompa.Event) !bool {
+    switch (event.kind) {
+        // `row.email` points into the pool's memory, and is valid until the next `take`.
+        .rows => |rows| while (try rows.next(UsersSince)) |row| {
+            std.debug.print("{f} {s}\n", .{ row.id, row.email });
+        },
+        .done => |done| {
+            std.debug.print("{d} users\n", .{done.rows_affected});
+            return true;
+        },
+        .failed => |failure| {
+            std.debug.print("failed: {t}, {t}\n", .{ failure.cause, failure.outcome });
+            return true;
+        },
+    }
+    return false;
+}
+```
+
+### `examples/compare_and_swap.zig`
+
+```zig
+//! A transaction that happens once, however often it is tried. It moves a counter from the value
+//! the caller expects to the next one, and records the request that asked for it.
+//!
+//! `advances` has the primary key `advances_pkey` on `request_id`. The insert goes first, so a
+//! second try waits in the index for the first one to end. It then fails with `unique_violation`
+//! when the first one committed. So `unknown` is safe to try again with the same `request_id`.
+const trompa = @import("trompa");
+
+const Record = trompa.Statement(
+    "INSERT INTO advances (request_id, counter_id) VALUES ($1, $2)",
+    struct { request_id: trompa.Uuid, counter_id: trompa.Uuid },
+    struct {},
+);
+const Advance = trompa.Statement(
+    "UPDATE counters SET value = value + 1 WHERE id = $1 AND value = $2 RETURNING value",
+    struct { id: trompa.Uuid, expected: i64 },
+    struct { value: i64 },
+);
+
+pub const Pool = trompa.Pool(.{ .statements = &.{ Record, Advance } });
+
+pub const Answer = enum {
+    advanced,
+    /// An earlier try of this request committed.
+    advanced_before,
+    /// The counter does not hold the value that the caller expects.
+    conflict,
+    /// Nothing changed, and the same call can succeed now.
+    try_again,
+    /// The connection ended during the commit. The transaction may have happened.
+    unknown,
+    failed,
+};
+
+/// One try. The program gives it each event that carries its token.
+pub const Attempt = struct {
+    pool: *Pool,
+    request_id: trompa.Uuid,
+    counter_id: trompa.Uuid,
+    expected: i64,
+    options: trompa.RequestOptions,
+    transaction: trompa.Transaction = .none,
+    record: trompa.Handle = .none,
+    advance: trompa.Handle = .none,
+    /// The commit or the rollback, which ends the try.
+    end: trompa.Handle = .none,
+    moved: bool = false,
+    answer: Answer = .failed,
+
+    /// The BEGIN, the insert and the update go in one write.
+    pub fn start(attempt: *Attempt, now_ns: u64) trompa.SubmitError!void {
+        const pool = attempt.pool;
+        const deadline_ns = attempt.options.deadline_ns;
+        attempt.transaction = try pool.begin(&.{ .deadline_ns = deadline_ns }, now_ns);
+        errdefer pool.abandon(attempt.transaction, now_ns);
+        attempt.record = try pool.submit_in(attempt.transaction, Record, .{
+            .request_id = attempt.request_id,
+            .counter_id = attempt.counter_id,
+        }, &attempt.options, now_ns);
+        attempt.advance = try pool.submit_in(attempt.transaction, Advance, .{
+            .id = attempt.counter_id,
+            .expected = attempt.expected,
+        }, &attempt.options, now_ns);
+    }
+
+    /// Takes one event, and returns the answer with the last one.
+    pub fn on_event(attempt: *Attempt, event: trompa.Event, now_ns: u64) !?Answer {
+        if (event.handle == attempt.end) return attempt.on_end(event);
+        switch (event.kind) {
+            .rows => |rows| if (try rows.next(Advance)) |_| {
+                attempt.moved = true;
+            },
+            .done => if (event.handle == attempt.advance) {
+                attempt.answer = if (attempt.moved) .advanced else .conflict;
+                try attempt.finish(now_ns);
+            },
+            // The first failure names the cause. The update after a failed insert fails too.
+            .failed => |failure| if (attempt.end == .none) {
+                attempt.answer = answer_of(&failure);
+                try attempt.finish(now_ns);
+            },
+        }
+        return null;
+    }
+
+    fn finish(attempt: *Attempt, now_ns: u64) trompa.SubmitError!void {
+        const pool = attempt.pool;
+        attempt.end = if (attempt.moved)
+            try pool.commit(attempt.transaction, &attempt.options, now_ns)
+        else
+            try pool.rollback(attempt.transaction, &attempt.options, now_ns);
+    }
+
+    fn on_end(attempt: *const Attempt, event: trompa.Event) ?Answer {
+        switch (event.kind) {
+            .rows => return null,
+            .done => return attempt.answer,
+            .failed => |failure| {
+                // A rollback that fails changes nothing: a lost connection rolls back too.
+                if (!attempt.moved) return attempt.answer;
+                return if (failure.outcome == .unknown) .unknown else answer_of(&failure);
+            },
+        }
+    }
+
+    fn answer_of(failure: *const trompa.Failure) Answer {
+        // With no answer from the server, a transaction that was not committed left nothing.
+        const server = failure.server orelse return .try_again;
+        return switch (server.sqlstate) {
+            .unique_violation => if (server.is_constraint("advances_pkey"))
+                .advanced_before
+            else
+                .failed,
+            .serialization_failure, .deadlock_detected => .try_again,
+            else => .failed,
+        };
+    }
+};
+```
+
+### `examples/answer_later.zig`
+
+```zig
+//! Many callers wait on one loop, and each gets its answer when its query ends. The calls stand
+//! for the requests of an HTTP server: `on_request` and `on_gone` are what its handlers do. The
+//! server's name is resolved by cocuyo.
+const std = @import("std");
+const cocuyo = @import("cocuyo");
+const dns = @import("cocuyo_rotor");
+const trompa = @import("trompa");
+const trompa_rotor = @import("trompa_rotor");
+const common = @import("common.zig");
+
+const ReadUser = trompa.Statement(
+    "SELECT email FROM users WHERE id = $1",
+    struct { id: trompa.Uuid },
+    struct { email: []const u8 },
+);
+
+const Pool = trompa.Pool(.{ .statements = &.{ReadUser}, .connections = 8, .requests = calls_max });
+const Resolver = dns.Resolver(.{
+    .lookups = dns.constants.lookups_default,
+    .tag = dns.constants.tag_default,
+    .group_buffers = dns.constants.group_buffers_default,
+    .tcp_connections = dns.constants.tcp_connections_default,
+    .tcp_group_buffers = dns.constants.tcp_group_buffers_default,
+    .requests = null,
+    .tcp_message_bytes = dns.limits.tcp_message_bytes_max,
+    .tls = dns.tls.None,
+    .quic = dns.quic.None,
+    .doh = dns.channel.None,
+});
+const Driver = trompa_rotor.Driver(Pool, .{ .Resolver = Resolver });
+
+const calls_max = 64;
+const call_limit_ns = 2 * std.time.ns_per_s;
+
+/// A call that waits. Its token is its index and its generation, so an event that comes after the
+/// call ended finds no call.
+const Call = struct {
+    generation: u32 = 0,
+    waits: bool = false,
+    query: trompa.Handle = .none,
+    status: u16 = 0,
+
+    fn token(call: *const Call) u64 {
+        const index: u64 = (@intFromPtr(call) - @intFromPtr(&calls)) / @sizeOf(Call);
+        return index << 32 | call.generation;
+    }
+
+    fn of(token_value: u64) ?*Call {
+        const call = &calls[@intCast(token_value >> 32)];
+        const generation: u32 = @truncate(token_value);
+        return if (call.waits and call.generation == generation) call else null;
+    }
+
+    fn end(call: *Call) void {
+        call.waits = false;
+        call.generation +%= 1;
+    }
+};
+
+var calls: [calls_max]Call = @splat(.{});
+var pool: Pool = undefined;
+
+/// The handler. It starts a query and returns, and the loop runs on.
+fn on_request(call: *Call, user_id: trompa.Uuid, now_ns: u64) void {
+    call.waits = true;
+    call.status = 404;
+    const options: trompa.RequestOptions = .{
+        .token = call.token(),
+        .deadline_ns = now_ns + call_limit_ns,
+    };
+    call.query = pool.submit(ReadUser, .{ .id = user_id }, &options, now_ns) catch {
+        // Every request slot is in use: the caller hears so at once, and nothing queues.
+        return respond(call, 503, "");
+    };
+}
+
+/// The caller went away. The query's final event still arrives, and `Call.of` finds no call.
+fn on_gone(call: *Call, now_ns: u64) void {
+    _ = pool.cancel(call.query, now_ns);
+    call.end();
+}
+
+fn on_event(event: trompa.Event) !void {
+    const call = Call.of(event.token) orelse return;
+    switch (event.kind) {
+        // The row lies in the pool's memory until the next `take`, so the response is written here.
+        .rows => |rows| if (try rows.next(ReadUser)) |row| {
+            call.status = 200;
+            write_body(call, row.email);
+        },
+        .done => respond(call, call.status, ""),
+        .failed => respond(call, 503, ""),
+    }
+}
+
+/// The program's loop calls this after each tick.
+pub fn deliver_all() !void {
+    while (pool.take()) |event| try on_event(event);
+}
+
+fn write_body(_: *Call, body: []const u8) void {
+    std.debug.print("{s}\n", .{body});
+}
+
+fn respond(call: *Call, status: u16, body: []const u8) void {
+    std.debug.print("{d} {s}\n", .{ status, body });
+    call.end();
+}
+
+var host: common.Host = undefined;
+var resolver: Resolver = undefined;
+var driver: Driver = undefined;
+
+pub fn main(init: std.process.Init) !void {
+    try host.init(init.io);
+    const name_server = cocuyo.Address.parse("192.0.2.53") orelse return error.BadAddress;
+    const servers = [_]cocuyo.Server{.{ .endpoint = .{ .address = name_server, .port = 53 } }};
+    const names: cocuyo.Config = .{ .servers = &servers, .search = &.{} };
+    const seed = host.crypto.random.int(u64);
+    try resolver.init(&host.loop, &names, null, seed, host.now().monotonic_ns);
+
+    const endpoints = [_]trompa.Endpoint{.{ .host = .{ .name = "db.example.com" } }};
+    const config = common.config(&endpoints, &.{}, "pencil");
+    try pool.init(&config, host.crypto);
+    try driver.init_with_resolver(&pool, &host.loop, &resolver);
+
+    for (calls[0..3], 0..) |*call, index| {
+        on_request(call, .{ .bytes = @splat(@intCast(index)) }, host.now().monotonic_ns);
+    }
+    on_gone(&calls[2], host.now().monotonic_ns);
+    while (calls[0].waits or calls[1].waits) {
+        try host.tick(&driver);
+        try deliver_all();
+    }
+    pool.close(host.now().monotonic_ns);
+    while (!pool.closed()) try host.tick(&driver);
+}
+```
+
+### `examples/common.zig`
+
+```zig
+//! What each example makes before its first query: the loop, the clocks, the random source and
+//! the pool's configuration.
+const std = @import("std");
+const rotor = @import("rotor");
+const stdx = @import("stdx");
+const trompa = @import("trompa");
+
+const loop_options: rotor.Loop.Options = .{ .operations = 64 };
+const events_per_tick = 64;
+
+pub const Host = struct {
+    io: std.Io,
+    crypto: stdx.crypto.Context,
+    loop: rotor.Loop,
+    loop_memory: [rotor.Loop.memory_bytes(&loop_options)]u8 align(rotor.memory_alignment),
+    events: [events_per_tick]rotor.Event,
+
+    /// Starts the host where it lies. A loop does not move after its `init`.
+    pub fn init(host: *Host, io: std.Io) !void {
+        host.io = io;
+        const features = stdx.platform.CpuFeatures.detect();
+        host.crypto = stdx.crypto.init(features, .{ .ptr = host, .fillFn = fill });
+        try host.loop.init(&host.loop_memory, &loop_options);
+    }
+
+    /// The operating system's entropy. A draw that fails ends the program.
+    fn fill(pointer: *anyopaque, bytes: []u8) void {
+        const host: *Host = @ptrCast(@alignCast(pointer));
+        host.io.randomSecure(bytes) catch |err| std.debug.panic("no entropy: {t}", .{err});
+    }
+
+    pub fn now(host: *Host) trompa.Now {
+        return .{
+            .monotonic_ns = @intCast(std.Io.Clock.awake.now(host.io).nanoseconds),
+            .unix_seconds = @intCast(std.Io.Clock.real.now(host.io).toSeconds()),
+        };
+    }
+
+    /// One tick: waits for an event or for the driver's next deadline, then gives each event to
+    /// the driver. `apply` returns false for an event of another part of the program.
+    pub fn tick(host: *Host, driver: anytype) !void {
+        driver.drive(host.now());
+        host.loop.wait_until(driver.limit());
+        const count = try host.loop.tick(&host.events, rotor.constants.wait_ns_max);
+        const now_after = host.now();
+        for (host.events[0..count]) |event| {
+            if (!driver.apply(event, now_after)) return error.UnexpectedEvent;
+        }
+        driver.drive(now_after);
+    }
+};
+
+/// A pool of one user on one server. TLS and the check of the certificate are the default, and
+/// the configuration names no option that turns to cleartext when TLS fails.
+pub fn config(
+    endpoints: []const trompa.Endpoint,
+    anchors: []const trompa.tls.Anchor,
+    password: []const u8,
+) trompa.Config {
+    return .{
+        .endpoints = endpoints,
+        .user = "app",
+        .database = "app",
+        .auth = .{ .scram = .{ .password = password } },
+        .tls = .{ .verify = .{ .anchors = anchors } },
+    };
+}
+```
+
+## 6. The state machine
+
+One connection:
+
+```text
+ closed --turn--> resolving --> connecting --> tls_requested --'S'--> tls_handshake
+   ^                 (a name)                    |  (direct TLS goes to tls_handshake)
+   |                                             'N' or an error: closed, never cleartext
+   |                                                                       |
+   |                        +---- authenticating <-- startup_sent <--------+
+   |                        |      SASL, then the key in steps
+   |                        v
+   |  backoff            greeting --ReadyForQuery--> idle <-----------+
+   |                                                  | request       | ReadyForQuery, status I
+   |                                                  v               |
+   +---- closing <--- any failure ------ describing --> busy --------+
+             ^                             (first use)   |
+             |                                           | BEGIN
+             |                                           v
+             +------------------------------------ in_transaction --COMMIT--> committing --> idle
+```
+
+| State | Waits for | Then |
+| --- | --- | --- |
+| `closed` | the backoff, and a request or the health of the pool | `resolving`, or `connecting` for an address |
+| `resolving` | the addresses | `connecting`, one address after another |
+| `connecting` | the TCP connection | `tls_requested`; `tls_handshake` with direct TLS; `startup_sent` with `cleartext` |
+| `tls_requested` | exactly one byte | `S`: `tls_handshake`. All else: `closing` |
+| `tls_handshake` | the session to connect | `startup_sent` |
+| `startup_sent` | an authentication request | `authenticating` |
+| `authenticating` | SCRAM's messages, and its key | `greeting`, after the server's signature is checked |
+| `greeting` | `BackendKeyData` and `ReadyForQuery` | `idle`, or `closing` when the server is not the primary |
+| `idle` | a request, a probe, or the end of the stream | `describing` or `busy` |
+| `describing` | the statement's types | `busy`, or the request fails |
+| `busy` | rows, the result and `ReadyForQuery` | `idle`, or `in_transaction` |
+| `in_transaction` | the caller's next statement | `busy`, or `committing` |
+| `committing` | the answer to COMMIT | `idle` |
+| `closing` | the operations in flight to end | `closed` |
+
+Rules:
+
+1. A receive is always in flight on an idle connection. So a server that ends the connection is seen
+   at once, and not by the next query.
+2. `NoticeResponse` can arrive in every state after `startup_sent`. `ParameterStatus` and
+   `NotificationResponse` can arrive in every state from `greeting` on. None changes the state.
+3. A message that its state does not allow, a length outside its limit, or an unknown type closes the
+   connection with `cause = .protocol`. Bytes are not searched for the next message.
+4. After an error, the server skips messages until Sync. The pool counts `ReadyForQuery` messages
+   against the Syncs that it sent, as PostgreSQL's documentation requires. It never counts results.
+5. A row longer than `message_bytes` is read and dropped. The request fails with `row_too_large`, and
+   its outcome still says whether it committed.
+6. `NegotiateProtocolVersion` lowers 3.2 to 3.0, and `Config.protocol_min` can refuse that. A server
+   that names an option trompa did not send breaks the protocol.
+7. The cancel key is 4 bytes in version 3.0, and 4 to 256 bytes in 3.2.
+
+One request: `queued`, then `sent`, then `ending`, then `ended` when `take` hands over its final event.
+Its slot is free at the `take` after that one.
+
+## 7. Whether a transaction committed
+
+Each final event says what is known. trompa says `committed` or `not_committed` only on evidence. It
+never sends a request again by itself.
+
+| What happened last | One statement or a batch | A statement in a transaction | COMMIT |
+| --- | --- | --- | --- |
+| No byte went to the socket | `not_committed` | `not_committed` | `not_committed` |
+| The server sent an `ERROR` | `not_committed` | `not_committed` | `not_committed` |
+| `ReadyForQuery` came after a result | `committed` | `in_transaction` | `committed` |
+| COMMIT was answered with the tag `ROLLBACK` | - | - | `not_committed`, cause `transaction_aborted` |
+| The connection ended after a byte was sent | `unknown` | `not_committed`; `unknown` once COMMIT was sent | `unknown` |
+| The server sent `FATAL` or `PANIC` | as the row above | as the row above | as the row above |
+
+The facts behind the table, each from PostgreSQL's source or its documentation:
+
+- **A result comes before the commit.** Outside a transaction block, `exec_execute_message` sends
+  `CommandComplete` before the commit, which Sync then causes. A deferred constraint can still fail
+  there. So `rows_affected` arrives with the final event and not before.
+- **COMMIT differs.** For a statement such as COMMIT, the server commits and then sends the result. So
+  its `CommandComplete` is proof, even when `ReadyForQuery` never comes.
+- **FATAL proves nothing.** A server can end the connection after the commit and before
+  `ReadyForQuery`. Only an `ERROR` says that the transaction ended without a commit.
+- **A wait for a standby can end early.** A cancel during that wait gives a WARNING and then a normal
+  result. The commit is then local, and the standby may not have it. `Done.warning` carries the
+  WARNING, so a program that needs the standby can see it.
+
+Limits of the claim:
+
+- `committed` means what the server means by it. With `synchronous_commit = off`, or after a failover
+  to a standby that was behind, the server can lose a commit that it reported.
+- Some commands commit in the middle: `CALL` of a procedure that commits, `VACUUM`, and
+  `CREATE INDEX CONCURRENTLY`. A command such as `CREATE DATABASE` commits at once, in a batch too.
+  For these, `not_committed` speaks of the last part alone.
+- A transaction's own COMMIT must go through `commit`. A statement whose first word is `BEGIN`,
+  `START`, `COMMIT`, `END`, `ROLLBACK`, `ABORT` or `PREPARE` is refused at compile time, and at
+  `submit_dynamic`. `ROLLBACK TO` a savepoint is allowed.
+
+**After `unknown`.** A read that finds no row does not prove that nothing happened, because the old
+server process can still commit. The safe way is a unique key for each request, with the insert first.
+A second try then waits for the first one to end. `examples/compare_and_swap.zig` shows it.
+
+## 8. Deadlines, cancel and timeouts
+
+Three limits, from the inside out:
+
+1. `Config.statement_timeout_ms` is sent when the connection starts, and the server enforces it. It
+   holds even when the client has died. The default is 30 s.
+2. `RequestOptions.deadline_ns` covers the queue, the connection and the query. It has no default, so
+   no query waits forever by accident.
+3. `cancel` ends a request early.
+
+When the deadline passes, or the program cancels:
+
+1. A request that was not sent ends at once, with `not_committed`.
+2. For one that was sent, the pool opens a second connection with TLS and sends `CancelRequest`. It
+   then waits for the first connection's answer, because PostgreSQL gives none to a cancel.
+3. When no answer comes in `cancel_wait_ns`, the pool closes the connection. The outcome follows §7.
+
+Rules:
+
+- **A cancel never hits the next query.** The connection takes no new request until its own
+  `ReadyForQuery` has come and the cancel's connection has ended. PostgreSQL's source sends the signal
+  before that process ends. A proxy that ends the cancel's connection earlier breaks this rule.
+- **A COMMIT is never canceled on the server.** After COMMIT is sent, the pool sends no
+  `CancelRequest`. It waits until `cancel_wait_ns` and then reports `unknown`. A cancel there could
+  only end the wait for a standby.
+- A cancel of one statement of a transaction ends the transaction, because PostgreSQL aborts it.
+- A cancel of a single statement can meet its commit. The event then says `committed`.
+- A transaction has a deadline of its own, from `begin`. When it passes, the pool rolls back.
+
+## 9. The pool
+
+- **Size.** `connections` and `requests` are fixed. A request waits in one queue, in order of arrival,
+  and `submit` returns `error.QueueFull` when no slot is free.
+- **One request at a time.** A connection runs one request, one batch or one transaction. §15
+  decision 6 says why independent requests do not share one.
+- **Batches.** `submit_batch` sends several statements with one Sync, in one round trip. They commit
+  together or not at all, and one handle covers them. Each `rows` event says which statement it is of.
+- **Transactions.** `begin` takes no round trip: BEGIN goes out with the first statement. Statements
+  that are submitted together go out together. `begin` also reserves the slot of the commit or the
+  rollback, so neither can fail for want of a slot.
+- **Health.** The receive of §6 rule 1 sees a connection that the server ended. For a network that
+  drops packets in silence, an idle connection sends a Sync every `idle_probe_ns` and must get
+  `ReadyForQuery` in `probe_wait_ns`. A probe runs no SQL.
+- **Age.** A connection is replaced after `connection_age_ns`, less a random part, so that all of them
+  do not reconnect together.
+- **Reconnect.** After a failure the pool waits a random time up to a bound that doubles from
+  `backoff_ns_min` to `backoff_ns_max`. It resolves the name again each time. A request that waits
+  keeps its place until its deadline.
+- **Failover.** `Config.endpoints` holds up to `endpoints_max`, tried in order. With
+  `require = .primary`, the default, the pool refuses a server that reports `in_hot_standby` or
+  `default_transaction_read_only` as on. Both are in the greeting, so the check costs no round trip. A
+  SQLSTATE of `read_only_sql_transaction` closes that connection too.
+- **Stale statements.** After "cached plan must not change result type" (`0A000`) or an unknown
+  statement (`26000`), the connection forgets that statement. The request still fails, and the next
+  use prepares it again.
+- **Session state.** The pool does not reset a session. A program uses `SET LOCAL` in a transaction,
+  and not `SET`.
+- **A deadlock that the pool cannot see.** A caller that holds a transaction and waits for a request
+  outside it can wait for its own connection. The deadline ends it.
+
+## 10. TLS and SCRAM
+
+**The default is verified TLS.** `Config.tls` has no default value and three forms:
+
+- `verify`: the certificate must reach an anchor of the caller and carry the host's name. Pins can be
+  added. An endpoint that is an address must set `server_name`, or `init` fails.
+- `pins`: the server must hold a pinned key.
+- `cleartext`: the program writes this word itself. No other form ever turns into it.
+
+**The start of TLS.**
+
+- By default the pool sends `SSLRequest`, and reads exactly one byte. More bytes with it break the
+  protocol (CVE-2021-23222). An error message at that point is not shown to the program as the
+  server's, because nothing has proved who sent it (CVE-2024-10977).
+- `tls_start = .direct` saves a round trip on PostgreSQL 17 and later. Each session offers the ALPN
+  name `postgresql`, and direct TLS requires the server to select it.
+- Sessions ask for no tickets. A resumed session carries no certificate, so it has nothing to bind.
+
+**SCRAM.**
+
+- When the server offers SCRAM-SHA-256-PLUS over TLS, the client selects it and binds
+  `tls-server-end-point`. When it offers SCRAM-SHA-256 alone, the client says that it could bind. A
+  server that did offer PLUS then sees that someone removed it, and refuses.
+- `channel_binding = .required` refuses a server that does not offer PLUS.
+- `AuthenticationOk` before the server's signature is checked closes the connection. So a false server
+  cannot skip the password. `auth = .trust` is the only way to accept no authentication.
+- MD5 and cleartext requests close the connection, and nothing is sent.
+- The iteration count must be from 4,096, which RFC 7677 §4 asks for, to `scram_iterations_max`.
+- The key is derived in steps of `scram_steps_per_turn` iterations, about 0.25 ms each on the machine
+  of §2. The loop serves other work between two steps.
+- The pool keeps the client's and the server's key for one salt and count, not the password's own
+  derived key. A reconnect then costs no PBKDF2. `set_password` and `deinit` wipe them.
+- A password must be ASCII without control characters (§16 ruling 4).
+
+## 11. Types
+
+| PostgreSQL | Zig | Notes |
+| --- | --- | --- |
+| `bool` | `bool` | |
+| `int2`, `int4`, `int8` | `i16`, `i32`, `i64` | exact: an `i64` field does not read an `int4` column |
+| `float8` | `f64` | |
+| `text`, `varchar`, `bpchar`, `name` | `[]const u8` | checked as UTF-8 on the way in and out |
+| `bytea` | `trompa.Bytes` | |
+| `uuid` | `trompa.Uuid` | 16 bytes |
+| `timestamptz` | `trompa.Timestamp` | microseconds from 1970; `infinity` is a value of its own |
+| `jsonb` | `trompa.Jsonb` | the JSON text, for `stdx.encoding.json`; the version byte must be 1 |
+| arrays of these | `trompa.Array(T)`; `[]const T` as a parameter | one dimension; `Array(?T)` allows NULL elements |
+| any, as NULL | `?T` | NULL into a field that is not optional is `error.UnexpectedNull` |
+
+- `client_encoding` is set to UTF-8 at the start, and a server that reports another one is refused.
+- A domain reads as its base type. An enum is not in the first version.
+- An array is read in place by an iterator, so its length needs no limit of its own.
+
+## 12. Named limits and memory
+
+Each limit is in its module's `limits.zig` with the reason for its value. "Option" means that
+`PoolOptions` or `Config` sets it, and the value here is the default. Values are chosen and not
+measured, unless the reason says otherwise.
+
+| Limit | Value | Reason |
+| --- | --- | --- |
+| `connections` | 8, option | at most 64 |
+| `requests` | 64, option | at most 4,096; bounds the queue |
+| `statements_max` | 256 | one bit each on every connection |
+| `parameters_max` | 64 | the protocol allows 65,535 |
+| `columns_max` | 64 | PostgreSQL allows 1,664 in a result |
+| `batch_statements_max` | 16 | bounds the results that one handle waits for |
+| `request_bytes` | 8,192, option | the parameters of one request; more is `error.RequestTooLarge` |
+| `message_bytes` | 65,536, option | the longest server message that is kept whole, such as a row |
+| `record_bytes_max` | 16,645 | RFC 9846: 5 for the header, 16,384, and 256 for expansion |
+| `output_bytes` | 32,768, option | one sealed write; a longer request takes several |
+| `handshakes` | 2, option | TLS handshakes at one time, which share 40 KiB of room each |
+| `cancels` | 1, option | `CancelRequest` connections at one time; others wait |
+| `endpoints_max` | 8 | |
+| `addresses_max` | 16 | cocuyo's own limit for one name |
+| `host_bytes_max` | 253 | the longest DNS name in text |
+| `password_bytes_max` | 1,024 | |
+| `error_field_bytes_max` | 512 | each text field of a server error, then cut |
+| `cancel_key_bytes_max` | 256 | the protocol's documentation, version 3.2 |
+| `sasl_message_bytes_max` | 2,048 | PostgreSQL's own messages are far shorter |
+| `scram_iterations_min`, `_max` | 4,096 and 100,000, options | RFC 7677 §4; about 96 ms of CPU in all, measured in §2 |
+| `scram_steps_per_turn` | 256 | about 0.25 ms, computed from §2 |
+| `connect_ns` | 5 s, option | for each address |
+| `startup_ns` | 10 s, option | from the TCP connection to `idle` |
+| `cancel_wait_ns` | 5 s, option | then the connection is closed |
+| `idle_probe_ns`, `probe_wait_ns` | 30 s and 5 s, options | |
+| `connection_age_ns` | 30 min, option | less up to a tenth, at random |
+| `backoff_ns_min`, `_max` | 100 ms and 10 s, options | |
+| `operations_per_turn_max` | 3 for each connection | a receive, a send and a close |
+
+**Memory at the defaults, computed.** One connection takes 24,672 bytes for the TLS session (measured),
+82,181 for input and 32,768 for output: about 136 KiB. Eight take 1.07 MiB. The request slots take
+512 KiB, the handshake rooms 80 KiB, and the cancel connection about 50 KiB. The pool is about
+1.7 MiB.
+
+TLS opens a record where it lies in the input buffer. The plaintext then moves down to join the part
+of the message before it. That is one copy for each byte, and rows are read in place after it.
+
+## 13. Tests and proofs
+
+- **The simulated server.** `sim` holds a server of the protocol, with TLS and SCRAM from stdx's
+  server side, on a virtual clock and one seed. It runs a script: rows, errors, notices, delays, and
+  an end at any point.
+- **Every byte.** Each script runs once for each position in the stream, cut there into two reads. It
+  runs again with the stream ended there. The simulated server knows whether it committed, and the
+  test compares that with the outcome of §7. `unknown` is allowed, and a false claim is not.
+- **Fuzz.** The decoder of `wire` takes any bytes, and so do the array and SCRAM parsers. Nothing may
+  halt, and nothing may read past its input. A seed corpus holds one of each message.
+- **Mutations.** Each check has a mutation that breaks it and a test that fails, in
+  `docs/mutations.md`.
+- **Real servers.** A script starts PostgreSQL 15, 16, 17, 18 and 19, each with TLS and a private CA. It
+  checks protocol 3.0 and 3.2, both SCRAM forms and a cancel. It compares each type, both ways, with
+  the server's text. It kills a server during a commit, and it fails over to a standby.
+- **PostgreSQL's own recordings.** The research for this design found no official conformance suite
+  for clients. But PostgreSQL's source holds nine recorded conversations of libpq, in
+  `src/test/modules/libpq_pipeline/traces/`. `sim` replays the server's half of each. A test compares
+  the client's half where trompa sends the same messages.
+- **The specification at hand.** `docs/specs/` keeps the protocol's documentation from PostgreSQL's
+  source and RFC 5802, 5929 and 7677, unmodified, with their SHA-256 sums. The code cites them.
+
+**Proofs.** A test takes samples, and a proof covers each input up to a bound. Two tools share the work:
+
+| Tool | Covers | Where | When it runs |
+| --- | --- | --- | --- |
+| sapo | the Zig code that runs, for each input | `spec/sapo/`, as in colibri | `zig build verify`, on each push |
+| TLA+ | the order of events between the client, the server, a cancel and a lost connection | `spec/tla/` | its `check.sh`, after each change to the model or to §6 to §8 |
+
+sapo proves the decoder, for a body of up to 64 bytes:
+
+- A frame lies in its input and in its limit. A cut at any byte gives the same frame or none.
+- Each reader of a body reads each byte once, and none past the end.
+- Each value that is written reads back as itself.
+- No input makes a safety check or an assertion fail.
+
+sapo proves the state machine by induction. The proof takes any state that keeps the invariant and any
+message, and shows that the next state keeps it. So the invariant holds for a stream of any length:
+
+- `committed` comes only after the server's own answer to the commit.
+- The count of Syncs never passes its limit or goes below zero.
+- A connection that has closed gives one outcome to its request, and takes no message.
+
+The TLA+ model covers what one process cannot see. TLC looks for a transaction that committed and was
+reported as `not_committed`, for the opposite, and for a cancel that hits another request.
+
+A probe sized the sapo proofs on small stand-ins for this code, on the machine of §2:
+
+| Proof | Result |
+| --- | --- |
+| A frame, and a frame cut at any byte, 64 bytes of input | proved, 1.7 s each |
+| The end of a string in 64 bytes, with a loop invariant | proved, 2.0 s |
+| A row of any count of columns in 64 bytes, with a loop invariant | proved, 8.3 s |
+| A row of up to 4 columns in 64 bytes, with each loop unwound | proved, 34 s |
+| The fields of an error in 16 bytes, with each loop unwound | no result in 55 s |
+| One step of a machine with five states, by induction | proved, 0.7 s |
+
+The first run of the last proof failed, because the probe's invariant left out one case. sapo printed
+the state and the message that broke it.
+
+So each reader is a function with one loop at most, and each loop has an invariant. The two proofs with
+an invariant gave no result in 45 s for a body of 65,536 bytes, so 64 bytes is the bound. Fuzzing and
+the every-byte test cover longer bodies.
+
+## 14. Build plan
+
+Each step ends when its gate passes. `zig build test` runs the lint first in every step.
+
+1. **The tree.** Build files, `CLAUDE.md`, pepegrillo's lint and the complexity limit of 15, the pins
+   of the tools, and `zig build verify`. Gate: the lint passes, and each rule fails on a planted fault.
+   Done on 2026-12-22. stdx, rotor and cocuyo are pinned in the step that first uses each.
+2. **`core` and `wire`.** Gate: golden bytes for each message, sapo's proofs of the decoder, and the
+   fuzzer finds nothing in an hour.
+3. **`value` and `Statement`.** Gate: golden bytes for each type, with NULL, the limits and arrays.
+4. **`sim`, in cleartext.** The scripted server and the virtual clock, before the code that they test.
+   Gate: one seed replays the same bytes.
+5. **`connection`, in cleartext.** Start, simple requests, errors, batches and transactions. Gate: the
+   every-byte test, each row of §6 and §7, and sapo's proof of the state machine.
+6. **`scram`.** Gate: the example of RFC 7677 §3, a wrong server signature, and each limit.
+7. **`tls`.** The session, the binding and direct TLS. Gate: the every-byte test over TLS, and each bad
+   certificate of a table is refused.
+8. **`pool`.** The queue, transactions, deadlines, cancel, probes, backoff and endpoints. Gate: random
+   scripts from 10,000 seeds keep the rules of §4 and §7.
+9. **`trompa_rotor`.** The driver, with cocuyo for names. Gate: the three examples run against a
+   simulated server on the loopback, with io_uring, epoll and kqueue.
+10. **PostgreSQL 15 to 19.** Gate: the real servers' checks of §13, over TLS, on each version.
+11. **The model.** A TLA+ model of a commit, a cancel and a lost connection. Gate: TLC finds no
+    `not_committed` for a transaction that committed, and no cancel that hits another request.
+12. **Cost.** Benchmarks, an instruction count for each decode, and a first release.
+
+Steps 1 to 5 and 8 and 9 let another program start against a server without TLS on a development
+machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any other use.
+
+## 15. Decisions, with the alternatives they beat
+
+1. **Events, and no callbacks.** A callback runs the program's code inside the pool, which can then
+   call the pool again. `cocuyo_rotor` gives results with `take` too.
+2. **TLS from `stdx.crypto.tls`, and not from colibri's `tls`.** colibri's client does not give the
+   server's certificate, which channel binding needs. A PostgreSQL client also has no use for HTTP. The
+   program still links one stdx.
+3. **Statements are types.** Text and a tuple at each call would find a wrong type only when the query
+   runs. A cache of prepared SQL by its hash would need eviction, and the list needs none.
+4. **Prepare before the first run.** Parse, describe and run in one round trip would be faster once
+   for each connection. But a wrong column type would be found after an UPDATE had run.
+5. **One final event with an outcome.** An error alone, such as `ConnectionLost`, leaves the caller to
+   guess whether the commit happened.
+6. **One request at a time on a connection.** Independent requests on one connection would raise
+   throughput. But one slow query would delay the others, and a cancel could hit the wrong one. Batches
+   and transactions give most of the gain without those faults.
+7. **No retry inside the library.** The pool could safely repeat a request that never left it, but it
+   keeps such a request in the queue instead. All else is the caller's choice.
+8. **Backpressure from the socket.** Execute with a row limit costs a round trip for each part, and
+   the server keeps the connection and the snapshot either way.
+9. **Wait after a cancel, and keep the connection.** To close it each time is simpler. But a slow
+   server would then meet many cancels and many new TLS handshakes at once.
+10. **A probe with Sync.** `SELECT 1` runs a transaction and appears in the server's statistics. TCP
+    keepalive is not in rotor, and it cannot see a server process that hangs.
+11. **Verified TLS or a written `cleartext`.** libpq's `prefer` falls back to cleartext in silence.
+12. **Ask for protocol 3.2, and accept 3.0.** libpq still asks for 3.0 by default, for old middleware.
+    3.2 has the longer cancel key, and the server lowers the version when it must.
+13. **A plain rotor loop first.** rotor's reactor has records and pollers for libraries that share a
+    loop. `turn`, `complete` and `deadline` are the shape that rotor's guide gives for both. So a second
+    driver can follow without a change to the core.
+14. **Room for COPY, LISTEN and replication.** The decoder knows their messages. In the first version, a
+    COPY statement fails its request: the pool answers a COPY from the client with `CopyFail`, and
+    drops the data of a COPY to the client. A notification is dropped. Each needs a new
+    kind of event and a connection held outside the queue, and neither changes §4's rules.
+15. **`message_bytes` for each connection.** A shared set of large buffers would save memory. But one
+    large row could then stop every other connection.
+16. **sapo and TLA+, and no Lean at first.** Lean proves a definition that follows the code, and sapo
+    proves the code. Induction in sapo already covers a stream of any length. Lean would add a proof for
+    any number of connections. But each one runs one request at a time (decision 6), so a small TLA+
+    model covers how they meet.
+17. **PostgreSQL 15 to 19, and not 18 alone.** Version 18 ran on about 3% of the instances in §2. The
+    other versions need no second code path, only a server each in the tests.
+
+## 16. The owner's rulings
+
+All are from 2026-12-22.
+
+1. **The name.** `trompa`, the elephant's trunk. The elephant is PostgreSQL's animal. The names it beat
+   are `danta`, the tapir, and `chiguiro`, the capybara.
+2. **TLS from stdx directly** (§15 decision 2). The other way was to add the server's certificate to
+   colibri's TLS client first, and to depend on colibri.
+3. **A script call for migrations.** `submit_script` sends several statements through the simple query
+   protocol, with no parameters and no rows. Without it, a program must split its migration files.
+   Step 8 adds it.
+4. **Passwords outside ASCII.** They need NFKC, which stdx does not have. The first version refuses them
+   with a clear error.
+5. **`committed` with a warning** (§7). When a cancel ends the wait for a standby, the commit is local
+   alone. The outcome is `committed` with `Done.warning`, because PostgreSQL reports success. The other
+   way was `unknown`, which is stricter, but says less than is known.
+6. **Versions.** The latest three versions of PostgreSQL and the three most used ones, which are 15 to
+   19 together (§2).
+7. **TigerStyle and proofs.** The code follows TigerStyle (§3). sapo proves the parser and each step of
+   the state machine, and a TLA+ model covers the order of events (§13).
