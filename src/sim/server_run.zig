@@ -215,6 +215,8 @@ fn finish_scripted(server: *Server, index: usize, place: Place, now_ns: u64) voi
     switch (answer.copy) {
         .none => {},
         .from_client => {
+            // A client of these tests refuses each COPY, so the rest of a query never runs.
+            end_query(server);
             server.send(server_message.copy_response, .{'G'});
             server.phase = .copying;
             return;

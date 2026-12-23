@@ -1,0 +1,402 @@
+//! How far the server has come with one request, and what that says about its transaction (docs/design.md
+//! §6 and §7). It holds no bytes, so sapo can prove each step for each state and each message
+//! (`spec/sapo/connection_proofs.zig`).
+const std = @import("std");
+const assert = std.debug.assert;
+const core = @import("core");
+const wire = @import("wire");
+const limits = @import("limits.zig");
+const Cause = core.Cause;
+const Kind = @import("request.zig").Kind;
+const Outcome = core.Outcome;
+const TransactionStatus = wire.session.TransactionStatus;
+
+/// One bit for each statement of a batch.
+pub const Parts = std.StaticBitSet(limits.batch_statements_max);
+
+/// A message of the server, as far as the state of a request depends on it.
+pub const Received = union(enum) {
+    parse_complete,
+    bind_complete,
+    close_complete,
+    /// The types of the parameters, and whether they are those that the program declares.
+    parameters: bool,
+    /// The same for the columns.
+    columns: bool,
+    row,
+    /// A row that is longer than the connection keeps whole.
+    long_row,
+    complete: struct { command: Command, rows: u64 },
+    empty_query,
+    copy_in,
+    copy_out,
+    copy_data,
+    copy_done,
+    /// The server sent an ERROR, so the transaction ends without a commit.
+    failure: enum { aborted_transaction, other },
+    ready: TransactionStatus,
+};
+
+/// What a command did to the transaction, from the tag of its result. `rollback` says that it ended with no
+/// commit.
+pub const Command = enum { commit, rollback, other };
+
+/// What the connection does next.
+pub const Step = union(enum) {
+    go_on,
+    /// The row is for the program.
+    row,
+    /// The statement of this part is prepared, with the types that the program declares.
+    prepared: u8,
+    /// Each statement is prepared, so the request can run.
+    run,
+    /// The server waits for the data of a COPY.
+    refuse_copy,
+    ended: End,
+};
+
+pub const End = struct {
+    /// Null when the request did what it was for.
+    cause: ?Cause,
+    outcome: Outcome,
+    rows: u64,
+    /// False when the session is in a state that no other request can follow.
+    is_session_usable: bool,
+};
+
+/// What went to the socket before a connection ended.
+pub const Sent = struct {
+    /// The last byte of the request. Without its Sync or its whole query, the server commits nothing.
+    is_whole: bool,
+    /// The last byte of the commit of its transaction.
+    is_commit_whole: bool = false,
+};
+
+/// The message that comes next, when nothing fails.
+pub const Expects = enum {
+    begin_parse,
+    begin_bind,
+    begin_complete,
+    close,
+    parse,
+    parameters,
+    columns,
+    bind,
+    result,
+    /// The error that follows a refused COPY.
+    copy_failure,
+    ready,
+};
+
+pub const Error = error{Unexpected};
+
+pub const Progress = struct {
+    kind: Kind,
+    is_in_transaction: bool,
+    stage: enum { describing, running },
+    expects: Expects,
+    /// BEGIN is part of the request, and the server has not run it.
+    begins: bool,
+    part: u8 = 0,
+    part_count: u8,
+    /// The parts whose statement the connection prepares before it runs any of them.
+    unprepared: Parts,
+    /// The parts whose SQL is known only at run time. They are described while they run.
+    dynamic: Parts,
+    are_parameters_right: bool = true,
+    is_copying: bool = false,
+    /// The server has said what a command did.
+    has_result: bool = false,
+    has_error: bool = false,
+    has_commit: bool = false,
+    has_rollback: bool = false,
+    cause: ?Cause = null,
+    rows: u64 = 0,
+
+    pub const Options = struct {
+        kind: Kind,
+        is_in_transaction: bool = false,
+        begins: bool = false,
+        part_count: u8 = 0,
+        unprepared: Parts = .initEmpty(),
+        dynamic: Parts = .initEmpty(),
+    };
+
+    pub fn init(options: *const Options) Progress {
+        assert(options.part_count <= limits.batch_statements_max);
+        assert((options.kind == .statements) == (options.part_count > 0));
+        assert(options.unprepared.intersectWith(options.dynamic).count() == 0);
+        var self: Progress = .{
+            .kind = options.kind,
+            .is_in_transaction = options.is_in_transaction,
+            .stage = if (options.unprepared.count() > 0) .describing else .running,
+            .expects = .ready,
+            .begins = options.begins,
+            .part = @intCast(options.unprepared.findFirstSet() orelse 0),
+            .part_count = options.part_count,
+            .unprepared = options.unprepared,
+            .dynamic = options.dynamic,
+        };
+        self.expects = if (options.begins) .begin_parse else self.first();
+        assert(self.is_valid());
+        return self;
+    }
+
+    /// What holds before and after each message. `spec/sapo/connection_proofs.zig` proves that no message
+    /// breaks it, so it holds for a stream of any length.
+    pub fn is_valid(self: *const Progress) bool {
+        if (self.part > self.part_count or self.part_count > limits.batch_statements_max) return false;
+        if ((self.kind == .statements) != (self.part_count > 0) or !self.are_flags_valid()) return false;
+        if (self.kind != .statements) return self.is_simple_valid();
+        if (!self.are_parts_valid() or !self.is_begin_valid()) return false;
+        return if (self.stage == .describing) self.is_describing_valid() else self.is_running_valid();
+    }
+
+    fn are_flags_valid(self: *const Progress) bool {
+        if (self.has_error and (self.expects != .ready or self.cause == null)) return false;
+        if (self.is_copying and (self.expects != .result or self.cause == null)) return false;
+        if (self.has_result) return self.stage == .running;
+        return !self.has_commit and !self.has_rollback;
+    }
+
+    /// The parts that a set holds are parts of the request, and no part is in both sets.
+    fn are_parts_valid(self: *const Progress) bool {
+        var all: Parts = .initEmpty();
+        all.setRangeValue(.{ .start = 0, .end = self.part_count }, true);
+        if (!self.unprepared.subsetOf(all) or !self.dynamic.subsetOf(all)) return false;
+        return self.unprepared.intersectWith(self.dynamic).count() == 0;
+    }
+
+    /// The server answers BEGIN before all else, or an error comes first.
+    fn is_begin_valid(self: *const Progress) bool {
+        const waits = switch (self.expects) {
+            .begin_parse, .begin_bind, .begin_complete => true,
+            else => false,
+        };
+        if (self.begins and !self.is_in_transaction) return false;
+        return if (waits) self.begins else !self.begins or self.has_error;
+    }
+
+    fn is_describing_valid(self: *const Progress) bool {
+        const is_left = self.part < self.part_count and self.unprepared.isSet(self.part);
+        return switch (self.expects) {
+            .begin_parse, .begin_bind, .begin_complete, .close, .parse, .parameters, .columns => is_left,
+            .ready => self.has_error or self.unprepared.count() == 0,
+            .bind, .result, .copy_failure => false,
+        };
+    }
+
+    fn is_running_valid(self: *const Progress) bool {
+        if (self.unprepared.count() > 0) return false;
+        const is_part = self.part < self.part_count;
+        return switch (self.expects) {
+            .begin_parse, .begin_bind, .begin_complete => self.part == 0,
+            .parse, .parameters, .columns => is_part and self.dynamic.isSet(self.part),
+            .bind, .result, .copy_failure => is_part,
+            .ready => self.has_error or !is_part,
+            .close => false,
+        };
+    }
+
+    fn is_simple_valid(self: *const Progress) bool {
+        if (self.stage != .running or self.begins) return false;
+        const is_end = self.kind == .commit or self.kind == .rollback;
+        if (self.is_in_transaction != is_end or (self.is_copying and self.kind != .script)) return false;
+        if (self.kind == .rollback and self.has_commit) return false;
+        return switch (self.expects) {
+            .result => self.kind == .script or (is_end and !self.has_result),
+            .ready => self.has_error or self.kind == .probe or self.has_rollback or (self.kind == .commit and self.has_commit),
+            .copy_failure => self.kind == .script,
+            else => false,
+        };
+    }
+
+    /// Takes the next message. An error says that the server broke the protocol, and the caller then
+    /// closes the connection.
+    pub fn receive(self: *Progress, message: Received) Error!Step {
+        assert(self.is_valid());
+        switch (message) {
+            .close_complete => return self.follow(.close, .parse),
+            .parse_complete => return if (self.expects == .begin_parse) self.follow(.begin_parse, .begin_bind) else self.follow(.parse, .parameters),
+            .bind_complete => return if (self.expects == .begin_bind) self.follow(.begin_bind, .begin_complete) else self.follow(.bind, .result),
+            .parameters => |are_right| {
+                self.are_parameters_right = are_right;
+                return self.follow(.parameters, .columns);
+            },
+            .columns => |are_right| return self.on_columns(are_right),
+            .row, .long_row => return self.on_row(message == .row),
+            .complete => |complete| return self.on_complete(complete.command, complete.rows),
+            .empty_query => return self.on_complete(.other, 0),
+            .copy_in, .copy_out => return self.on_copy(message == .copy_in),
+            .copy_data => return if (self.is_copying) .go_on else error.Unexpected,
+            .copy_done => {
+                if (!self.is_copying) return error.Unexpected;
+                self.is_copying = false;
+                return .go_on;
+            },
+            .failure => |failure| return self.on_failure(if (failure == .aborted_transaction) .transaction_aborted else .server),
+            .ready => |status| return self.on_ready(status),
+        }
+    }
+
+    /// The end of a request whose connection ended first.
+    pub fn end_at_loss(self: *const Progress, cause: Cause, sent: Sent) End {
+        return .{
+            .cause = self.cause orelse cause,
+            .outcome = self.outcome_at_loss(sent),
+            .rows = self.rows,
+            .is_session_usable = false,
+        };
+    }
+
+    fn follow(self: *Progress, expected: Expects, next: Expects) Error!Step {
+        if (self.expects != expected) return error.Unexpected;
+        self.expects = next;
+        return .go_on;
+    }
+
+    /// What the stage expects first, once BEGIN is done.
+    fn first(self: *const Progress) Expects {
+        return switch (self.kind) {
+            .statements => if (self.stage == .describing) .close else self.start_of_part(0),
+            .script, .commit, .rollback => .result,
+            .probe => .ready,
+        };
+    }
+
+    fn start_of_part(self: *const Progress, part: u8) Expects {
+        if (part == self.part_count) return .ready;
+        return if (self.dynamic.isSet(part)) .parse else .bind;
+    }
+
+    fn on_columns(self: *Progress, are_right: bool) Error!Step {
+        // A script describes the rows of each SELECT, and the program gets none of them.
+        if (self.kind == .script and self.expects == .result and !self.is_copying) return .go_on;
+        if (self.expects != .columns) return error.Unexpected;
+        if (self.stage == .running) return self.follow(.columns, .bind);
+        const part = self.part;
+        self.unprepared.unset(part);
+        if (self.unprepared.findFirstSet()) |next| self.part = @intCast(next);
+        self.expects = if (self.unprepared.count() > 0) .close else .ready;
+        if (are_right and self.are_parameters_right) return .{ .prepared = part };
+        if (self.cause == null) self.cause = .type_mismatch;
+        return .go_on;
+    }
+
+    fn on_row(self: *Progress, is_kept: bool) Error!Step {
+        if (self.expects != .result or self.is_copying) return error.Unexpected;
+        switch (self.kind) {
+            .script => return .go_on,
+            .statements => {},
+            .commit, .rollback, .probe => return error.Unexpected,
+        }
+        if (!is_kept and self.cause == null) self.cause = .row_too_large;
+        return if (self.cause == null) .row else .go_on;
+    }
+
+    fn on_complete(self: *Progress, command: Command, rows: u64) Error!Step {
+        if (self.expects == .begin_complete) {
+            self.begins = false;
+            self.expects = self.first();
+            return .go_on;
+        }
+        if (self.expects != .result or self.is_copying) return error.Unexpected;
+        self.has_result = true;
+        self.has_commit = self.has_commit or command == .commit;
+        self.has_rollback = self.has_rollback or command == .rollback;
+        self.rows +|= rows;
+        switch (self.kind) {
+            .statements => {
+                self.part += 1;
+                self.expects = self.start_of_part(self.part);
+            },
+            .script => {},
+            .commit => {
+                if (command == .other) return error.Unexpected;
+                if (command == .rollback) self.cause = .transaction_aborted;
+                self.expects = .ready;
+            },
+            .rollback => {
+                if (command != .rollback) return error.Unexpected;
+                self.expects = .ready;
+            },
+            .probe => unreachable,
+        }
+        return .go_on;
+    }
+
+    fn on_copy(self: *Progress, is_from_client: bool) Error!Step {
+        if (self.expects != .result or self.is_copying) return error.Unexpected;
+        if (self.kind != .statements and self.kind != .script) return error.Unexpected;
+        if (is_from_client) {
+            self.expects = .copy_failure;
+            return .refuse_copy;
+        }
+        self.is_copying = true;
+        if (self.cause == null) self.cause = .copy;
+        return .go_on;
+    }
+
+    /// After an error the server drops what is left of the request, and then it is ready.
+    fn on_failure(self: *Progress, cause: Cause) Step {
+        // The first error is the one that ended the transaction.
+        if (!self.has_error) self.cause = cause;
+        self.has_error = true;
+        self.is_copying = false;
+        self.expects = .ready;
+        return .go_on;
+    }
+
+    fn on_ready(self: *Progress, status: TransactionStatus) Error!Step {
+        const is_script_done = self.kind == .script and self.expects == .result and self.has_result and !self.is_copying;
+        if (self.expects != .ready and !is_script_done) return error.Unexpected;
+        const is_usable = self.fits(status);
+        if (self.stage == .describing and self.cause == null) {
+            if (!is_usable) return error.Unexpected;
+            self.stage = .running;
+            self.part = 0;
+            self.expects = self.first();
+            return .run;
+        }
+        const outcome = self.outcome_at_ready(is_usable);
+        if (!is_usable and self.cause == null) self.cause = if (self.is_in_transaction) .protocol else .transaction_left_open;
+        return .{ .ended = .{ .cause = self.cause, .outcome = outcome, .rows = self.rows, .is_session_usable = is_usable } };
+    }
+
+    /// Whether the transaction is in the state that the request leaves behind.
+    fn fits(self: *const Progress, status: TransactionStatus) bool {
+        if (!self.is_in_transaction or self.kind != .statements) return status == .idle;
+        // An error of BEGIN itself leaves no transaction.
+        return if (self.has_error) status != .in_transaction else status == .in_transaction;
+    }
+
+    fn outcome_at_ready(self: *const Progress, is_usable: bool) Outcome {
+        if (self.kind == .commit) return if (self.has_commit) .committed else .not_committed;
+        if (self.kind == .rollback or self.kind == .probe) return .not_committed;
+        if (self.has_error or self.stage == .describing) return self.outcome_of_error();
+        if (self.is_in_transaction) return if (is_usable) .in_transaction else .unknown;
+        // A script can roll back a part of itself, and commit another part.
+        if (self.has_rollback) return .unknown;
+        return if (is_usable) .committed else self.outcome_of_error();
+    }
+
+    fn outcome_at_loss(self: *const Progress, sent: Sent) Outcome {
+        const may_have_committed: Outcome = if (sent.is_whole) .unknown else .not_committed;
+        switch (self.kind) {
+            .rollback, .probe => return .not_committed,
+            .commit => {
+                if (self.has_commit) return .committed;
+                return if (self.expects == .ready) .not_committed else may_have_committed;
+            },
+            .statements, .script => {},
+        }
+        if (self.has_error or self.stage == .describing) return self.outcome_of_error();
+        if (self.is_in_transaction) return if (sent.is_commit_whole) .unknown else .not_committed;
+        return may_have_committed;
+    }
+
+    /// An error undoes all since the last commit. Only a script can have one inside.
+    fn outcome_of_error(self: *const Progress) Outcome {
+        return if (self.has_commit) .unknown else .not_committed;
+    }
+};

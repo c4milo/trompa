@@ -7,8 +7,11 @@ pub const Graph = struct {
     core: *std.Build.Module,
     wire: *std.Build.Module,
     value: *std.Build.Module,
+    connection: *std.Build.Module,
     /// The simulated server, for tests alone. No other module imports it.
     sim: *std.Build.Module,
+    /// The tests of `connection` against the simulated server.
+    connection_test: *std.Build.Module,
     trompa: *std.Build.Module,
 };
 
@@ -27,13 +30,22 @@ pub fn create(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     const value = create_module(b, target, optimize, "src/value/value.zig");
     value.addImport("core", core);
     value.addImport("stdx", stdx(b, target, optimize));
+    const connection = create_module(b, target, optimize, "src/connection/connection.zig");
+    connection.addImport("core", core);
+    connection.addImport("wire", wire);
+    connection.addImport("value", value);
     const sim = create_module(b, target, optimize, "src/sim/sim.zig");
     sim.addImport("core", core);
     sim.addImport("wire", wire);
+    const connection_test = create_module(b, target, optimize, "src/connection_test/connection_test.zig");
+    inline for (.{ .{ "core", core }, .{ "wire", wire }, .{ "value", value }, .{ "connection", connection }, .{ "sim", sim } }) |import| {
+        connection_test.addImport(import[0], import[1]);
+    }
     const trompa = create_module(b, target, optimize, "src/trompa.zig");
+    trompa.addImport("connection", connection);
     trompa.addImport("core", core);
     trompa.addImport("value", value);
-    return .{ .core = core, .wire = wire, .value = value, .sim = sim, .trompa = trompa };
+    return .{ .core = core, .wire = wire, .value = value, .connection = connection, .sim = sim, .connection_test = connection_test, .trompa = trompa };
 }
 
 /// The one module of stdx. The options are those that colibri passes. Zig then builds one stdx for a

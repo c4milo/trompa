@@ -22,6 +22,9 @@ pub const Options = struct {
     secret: []const u8 = "secr",
     /// Whether the server says that it is a standby.
     is_standby: bool = false,
+    /// Messages that the server sends before each of its own, once the session has started. A server can
+    /// send a notice, a setting or a notification between any two messages.
+    interruption: []const u8 = "",
 };
 
 /// A text that the server keeps after the message that held it.
@@ -145,7 +148,7 @@ pub const Server = struct {
             if (self.is_client_gone) self.end_session();
             return false;
         }];
-        self.work.request = .extended;
+        if (self.phase != .copying) self.work.request = .extended;
         self.handle(message, now_ns);
         // The server runs a query piece by piece. So its text stays until the last piece.
         if (self.work.query == null) self.drop_input(message.len) else self.work.query_bytes = message.len;
@@ -288,7 +291,8 @@ pub const Server = struct {
     }
 
     /// A server that waits for the data of a COPY drops each Sync, because a client can have sent it
-    /// before it knew of the COPY (src/backend/commands/copyfromparse.c, `CopyGetData`).
+    /// before it knew of the COPY (src/backend/commands/copyfromparse.c, `CopyGetData`). Any other message
+    /// ends the session.
     fn copy(self: *Server, request: *const client_message.Request) void {
         switch (request.*) {
             .sync => {},
@@ -296,7 +300,11 @@ pub const Server = struct {
                 self.phase = .ready;
                 run.fail(self, &.{ .code = "57014", .message = "COPY from stdin failed" });
             },
-            else => self.fault("a COPY from the client got a message that is not about it"),
+            else => {
+                const report: script_module.Report = .{ .code = "08P01", .message = "unexpected message type during COPY from stdin" };
+                run.fail(self, &report);
+                run.fail(self, &.{ .severity = .fatal, .code = report.code, .message = "protocol synchronization was lost" });
+            },
         }
     }
 
@@ -306,6 +314,7 @@ pub const Server = struct {
 
     pub fn send(self: *Server, write: anytype, arguments: anytype) void {
         var writer: core.Writer = .{ .buffer = &self.output, .index = self.output_len };
+        if (self.phase != .opening) writer.put(self.options.interruption) catch unreachable;
         @call(.auto, write, .{&writer} ++ arguments) catch unreachable;
         self.output_len = writer.index;
     }

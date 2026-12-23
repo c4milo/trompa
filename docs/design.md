@@ -120,7 +120,8 @@ The build declares each module with its imports, so the build enforces the direc
 | `tls` | `core`, `stdx` | one TLS session over the connection's buffers, and the certificate's binding |
 | `connection` | `core`, `wire`, `value`, `scram`, `tls` | the state machine of §6 |
 | `pool` | all of the above | connections, request slots, transactions, deadlines, reconnects |
-| `sim` | all of the above | the simulated server and its script, for tests alone |
+| `sim` | `core`, `wire` | the simulated server and its script, for tests alone |
+| `connection_test` | `connection`, `sim`, and what they import | the tests that join a connection with the simulated server |
 
 - `src/trompa.zig` is the root. It exports names and no files, and a test lists each name.
 - `io/` holds `trompa_rotor`, the driver on a rotor loop. It is the one place that opens a socket.
@@ -216,7 +217,7 @@ pub const Event = struct {
     token: u64,
     kind: union(enum) { rows: *Rows, done: Done, failed: Failure },
 };
-pub const Done = struct { outcome: Outcome, rows_affected: u64, warning: ?Warning };
+pub const Done = struct { outcome: Outcome, rows_affected: u64, warning: ?ServerError };
 pub const Failure = struct { cause: Cause, outcome: Outcome, server: ?ServerError };
 pub const Outcome = enum { committed, not_committed, in_transaction, unknown };
 pub const Cause = enum {
@@ -227,6 +228,8 @@ pub const Cause = enum {
     type_mismatch,       // §4, Statements: it did not run
     row_too_large,       // §6 rule 5: it did run
     transaction_aborted, // an earlier statement failed
+    transaction_left_open, // a script did not end its transaction, and the session is closed
+    copy,                // a COPY, whose data was dropped (§15 decision 14)
     protocol,            // the server broke the protocol
     closed,              // the pool closed
 };
@@ -735,13 +738,26 @@ Rules:
    `NotificationResponse` can arrive in every state from `greeting` on. None changes the state.
 3. A message that its state does not allow, a length outside its limit, or an unknown type closes the
    connection with `cause = .protocol`. Bytes are not searched for the next message.
-4. After an error, the server skips messages until Sync. The pool counts `ReadyForQuery` messages
-   against the Syncs that it sent, as PostgreSQL's documentation requires. It never counts results.
+4. After an error, the server skips messages until Sync. So a request ends at the `ReadyForQuery` that
+   answers its last Sync, as PostgreSQL's documentation requires. It never ends at a result.
 5. A row longer than `message_bytes` is read and dropped. The request fails with `row_too_large`, and
    its outcome still says whether it committed.
 6. `NegotiateProtocolVersion` lowers 3.2 to 3.0, and `Config.protocol_min` can refuse that. A server
    that names an option trompa did not send breaks the protocol.
 7. The cancel key is 4 bytes in version 3.0, and 4 to 256 bytes in 3.2.
+8. A connection prepares a statement at its first use there. It sends Close, Parse and Describe for each
+   such statement of the request, then one Sync, and it waits for the types. The Close frees a name that
+   an earlier Parse took, and it is no error when the name is free. When an error says that the server no
+   longer has the statement, or that its plan changed, the next use prepares it again.
+9. BEGIN goes out in the extended protocol, before the first statement and under the same Sync. When BEGIN
+   fails, the server then skips the statements. A BEGIN in a query of its own could fail, and each
+   statement after it would commit by itself.
+10. The requests of one transaction can go out together. A request that waits for its types holds back
+    those behind it. No request goes out behind one that belongs to another transaction.
+11. A COPY from the client makes the server drop each Sync until the refusal. So a refusal carries a Sync of
+    its own when that of the request is out. When another message of the request reaches the server before
+    the refusal, the server ends the session.
+12. A session has UTF-8 text. When the server reports another `client_encoding`, the connection closes.
 
 One request: `queued`, then `sent`, then `ending`, then `ended` when `take` hands over its final event.
 Its slot is free at the `take` after that one.
@@ -753,18 +769,31 @@ never sends a request again by itself.
 
 | What happened last | One statement or a batch | A statement in a transaction | COMMIT |
 | --- | --- | --- | --- |
-| No byte went to the socket | `not_committed` | `not_committed` | `not_committed` |
+| The last byte did not go to the socket | `not_committed` | `not_committed` | `not_committed` |
+| The server was asked for the types alone | `not_committed` | `not_committed` | - |
 | The server sent an `ERROR` | `not_committed` | `not_committed` | `not_committed` |
 | `ReadyForQuery` came after a result | `committed` | `in_transaction` | `committed` |
 | COMMIT was answered with the tag `ROLLBACK` | - | - | `not_committed`, cause `transaction_aborted` |
-| The connection ended after a byte was sent | `unknown` | `not_committed`; `unknown` once COMMIT was sent | `unknown` |
+| The connection ended after the last byte was sent | `unknown` | `not_committed`; `unknown` once COMMIT was sent | `unknown` |
 | The server sent `FATAL` or `PANIC` | as the row above | as the row above | as the row above |
+
+A script is one request too. It ends as a statement does, with three differences:
+
+| What the script did | Its outcome |
+| --- | --- |
+| It ran a COMMIT of its own, and an `ERROR` came after that | `unknown`, because a part is committed |
+| It ran a ROLLBACK or a PREPARE TRANSACTION of its own, and no `ERROR` came | `unknown`, because a part is not committed |
+| It left a transaction open | `not_committed`, cause `transaction_left_open`, and the connection closes |
+
+ROLLBACK and a probe change nothing, so they are `not_committed` at each end.
 
 The facts behind the table, each from PostgreSQL's source or its documentation:
 
 - **A result comes before the commit.** Outside a transaction block, `exec_execute_message` sends
   `CommandComplete` before the commit, which Sync then causes. A deferred constraint can still fail
   there. So `rows_affected` arrives with the final event and not before.
+- **The last message starts the commit.** The server runs a request when it has the Sync, or the whole
+  text of a query. So a request whose last byte did not go to the socket has not committed.
 - **COMMIT differs.** For a statement such as COMMIT, the server commits and then sends the result. So
   its `CommandComplete` is proof, even when `ReadyForQuery` never comes.
 - **FATAL proves nothing.** A server can end the connection after the commit and before
@@ -923,10 +952,13 @@ measured, unless the reason says otherwise.
 | `parameters_max` | 64 | the protocol allows 65,535 |
 | `columns_max` | 64 | PostgreSQL allows 1,664 in a result |
 | `batch_statements_max` | 16 | bounds the results that one handle waits for |
+| `requests_max` | 32 | the requests of one transaction that a connection has sent or will send |
+| `settings_max` | 8 | the settings of a startup message |
 | `request_bytes` | 8,192, option | the parameters of one request; more is `error.RequestTooLarge` |
 | `message_bytes` | 65,536, option | the longest server message that is kept whole, such as a row |
 | `record_bytes_max` | 16,645 | RFC 9846: 5 for the header, 16,384, and 256 for expansion |
-| `output_bytes` | 32,768, option | one sealed write; a longer request takes several |
+| `output_bytes` | 32,768, option | one sealed write; a longer request takes several, but it holds the longest statement |
+| `statement_overhead_bytes_max` | 512 | what a statement needs in the output beside its SQL and its parameters |
 | `handshakes` | 2, option | TLS handshakes at one time, which share 40 KiB of room each |
 | `cancels` | 1, option | `CancelRequest` connections at one time; others wait |
 | `endpoints_max` | 8 | |
@@ -973,9 +1005,9 @@ of the message before it. That is one copy for each byte, and rows are read in p
   checks protocol 3.0 and 3.2, both SCRAM forms and a cancel. It compares each type, both ways, with
   the server's text. It kills a server during a commit, and it fails over to a standby.
 - **PostgreSQL's own recordings.** The research for this design found no official conformance suite
-  for clients. But PostgreSQL's source holds nine recorded conversations of libpq, in
-  `src/test/modules/libpq_pipeline/traces/`. `sim` replays the server's half of each. A test compares
-  the client's half where trompa sends the same messages.
+  for clients. PostgreSQL's source holds recorded conversations of libpq, in
+  `src/test/modules/libpq_pipeline/traces/`. trompa does not use them. They hold the fields of each
+  message and not its bytes, and the recorded conversations above cover the same cases with bytes.
 - **The specification at hand.** `docs/specs/` keeps the protocol's documentation from PostgreSQL's
   source and RFC 5802, 5929 and 7677, unmodified, with their SHA-256 sums. The code cites them.
 
@@ -997,8 +1029,8 @@ sapo proves the state machine by induction. The proof takes any state that keeps
 message, and shows that the next state keeps it. So the invariant holds for a stream of any length:
 
 - `committed` comes only after the server's own answer to the commit.
-- The count of Syncs never passes its limit or goes below zero.
-- A connection that has closed gives one outcome to its request, and takes no message.
+- `not_committed` comes only after an error or a rollback, or when the commit never went out.
+- After an error, only `ReadyForQuery` can follow.
 
 The TLA+ model covers what one process cannot see. TLC looks for a transaction that committed and was
 reported as `not_committed`, for the opposite, and for a cancel that hits another request.
@@ -1034,10 +1066,11 @@ Each step ends when its gate passes. `zig build test` runs the lint first in eve
 3. **`value` and `Statement`.** Gate: golden bytes for each type, with NULL, the limits and arrays.
    Done on 2026-12-22, with bytes from PostgreSQL 16.
 4. **`sim`, in cleartext.** The scripted server and the virtual clock, before the code that they test.
-   Gate: one seed replays the same bytes. Done on 2026-12-22. It also answers 33 conversations as
+   Gate: one seed replays the same bytes. Done on 2026-12-22. It also answers 35 conversations as
    PostgreSQL 16 did.
 5. **`connection`, in cleartext.** Start, simple requests, errors, batches and transactions. Gate: the
-   every-byte test, each row of §6 and §7, and sapo's proof of the state machine.
+   every-byte test, each row of §6 and §7, and sapo's proof of the state machine. Done on 2026-12-22.
+   The pool uses it, so the root exports only `Outcome`, `Cause` and `ServerError` from it.
 6. **`scram`.** Gate: the example of RFC 7677 §3, a wrong server signature, and each limit.
 7. **`tls`.** The session, the binding and direct TLS. Gate: the every-byte test over TLS, and each bad
    certificate of a table is refused.
@@ -1084,8 +1117,8 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
     loop. `turn`, `complete` and `deadline` are the shape that rotor's guide gives for both. So a second
     driver can follow without a change to the core.
 14. **Room for COPY, LISTEN and replication.** The decoder knows their messages. In the first version, a
-    COPY statement fails its request: the pool answers a COPY from the client with `CopyFail`, and
-    drops the data of a COPY to the client. A notification is dropped. Each needs a new
+    COPY statement fails its request: the connection answers a COPY from the client with `CopyFail`, and
+    drops the data of a COPY to the client (§6 rule 11). A notification is dropped. Each needs a new
     kind of event and a connection held outside the queue, and neither changes §4's rules.
 15. **`message_bytes` for each connection.** A shared set of large buffers would save memory. But one
     large row could then stop every other connection.

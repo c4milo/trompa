@@ -102,7 +102,9 @@ CONVERSATIONS = {
     "a query with a transaction in it": [query("BEGIN;" + INSERT + ";COMMIT"), query("BEGIN;" + INSERT_TWICE + ";COMMIT"), query("ROLLBACK")],
     "a query with rows": [query("SELECT 1::int8 AS one")],
     "a COPY from the client is refused, and drops the Sync that came before": [once("COPY item FROM STDIN") + SYNC, copy_fail("no") + SYNC, once(INSERT) + SYNC],
-    "a COPY to the client": [once("COPY item TO STDOUT") + SYNC],
+    "a COPY from the client, and a statement that it cannot take": [once("COPY item FROM STDIN") + once(INSERT) + SYNC],
+    "a COPY from the client is refused in a query": [query("COPY item FROM STDIN"), copy_fail("no"), query(INSERT + ";COPY item FROM STDIN;" + INSERT_LATER), copy_fail("no")],
+    "a COPY to the client": [once("COPY item TO STDOUT") + SYNC, query("COPY item TO STDOUT;" + INSERT)],
     "the server ends the session": [once("SELECT pg_terminate_backend(pg_backend_pid())") + SYNC],
 }
 TIMEOUTS = {"a statement takes longer than its timeout": [once(SLEEP) + SYNC, once(INSERT) + SYNC]}
@@ -117,8 +119,8 @@ STANDBY_CANCELS = {
 }
 
 
-def answers(connection, count):
-    """The server's messages, up to `count` of ReadyForQuery, a COPY that waits, or the end."""
+def answers(connection, count, stops_at_copy):
+    """The server's messages, up to `count` of ReadyForQuery, a COPY that the client refuses, or the end."""
     received = b""
     while count > 0:
         try:
@@ -126,12 +128,14 @@ def answers(connection, count):
         except EOFError:
             break
         received += found
-        count -= found[:1] in (b"Z", b"G")
+        count = 0 if stops_at_copy and found[:1] == b"G" else count - (found[:1] == b"Z")
     return received
 
 
 def ends(part):
-    """The count of ReadyForQuery that a part of a conversation brings. A COPY drops one Sync."""
+    """The count of ReadyForQuery that a part of a conversation brings. The answer to a CopyFail has one."""
+    if part[:1] == b"f":
+        return 1
     count, index = 0, 0
     while index < len(part):
         count += part[index : index + 1] in (b"S", b"Q")
@@ -154,11 +158,11 @@ def converse(port, parts, is_canceled=False, **settings):
     connection.start(196608, user="postgres", database="postgres", **settings)
     key = next(m for m in connection.until("Z") if m[:1] == b"K")[5:]
     received = b""
-    for part in parts:
+    for part, following in zip(parts, parts[1:] + [b""]):
         connection.socket.sendall(part)
         if is_canceled:
             cancel(port, connection, key)
-        received += answers(connection, ends(part))
+        received += answers(connection, ends(part), following[:1] == b"f")
     # The server ends the session before the count, so that the count sees a rollback.
     connection.socket.close()
     wait_for_end(setup, key)

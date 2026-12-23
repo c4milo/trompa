@@ -1,0 +1,132 @@
+//! Each scenario comes to what it expects, whether or not the requests of a transaction go out together.
+const std = @import("std");
+const testing = std.testing;
+const core = @import("core");
+const link_module = @import("connection_link.zig");
+const fixtures = @import("fixtures.zig");
+const sim = @import("sim");
+const wire = @import("wire");
+const Link = link_module.Link;
+const Scenario = fixtures.Scenario;
+
+/// The startup message is the longest that a scenario sends.
+const output_bytes_least: usize = 100;
+
+fn expect_scenario(scenario: *const Scenario, options: *const link_module.Options) !void {
+    errdefer std.debug.print("the scenario is: {s}\n", .{scenario.name});
+    var link: Link = undefined;
+    try link.run(scenario, options);
+    try testing.expectEqual(scenario.is_session_lost, link.closed != null);
+    try testing.expectEqual(scenario.expected.len, link.ended);
+    for (scenario.expected, link.results[0..link.ended]) |*expected, *result| {
+        try testing.expectEqual(expected.outcome, result.outcome);
+        try testing.expectEqual(expected.cause, result.cause);
+        try testing.expectEqual(expected.sqlstate, result.sqlstate);
+        try testing.expectEqual(expected.rows, result.rows);
+        try testing.expectEqual(expected.rows_seen, result.rows_seen);
+        try testing.expectEqual(expected.warning, result.warning);
+    }
+    try link.check_claims();
+}
+
+test "each scenario comes to what it expects" {
+    for (&fixtures.scenarios) |*scenario| {
+        inline for (.{ false, true }) |is_pipelined| try expect_scenario(scenario, &.{ .is_pipelined = is_pipelined });
+    }
+}
+
+test "an output that holds one statement at a time changes nothing" {
+    for (&fixtures.scenarios) |*scenario| {
+        for (0..4) |bits| {
+            try expect_scenario(scenario, &.{ .is_pipelined = bits & 1 != 0, .is_sent_late = bits & 2 != 0, .output_bytes = output_bytes_least });
+        }
+    }
+}
+
+test "a request that waits for the statements of another does not prepare them again" {
+    var link: Link = undefined;
+    var sent: [2]usize = undefined;
+    inline for (.{ false, true }, &sent) |is_pipelined, *bytes| {
+        try link.run(find("a transaction that runs a statement twice"), &.{ .is_pipelined = is_pipelined });
+        bytes.* = link.options.to_server.delivered;
+    }
+    try testing.expectEqual(sent[0], sent[1]);
+}
+
+test "messages that the program did not ask for change nothing" {
+    const notice = "N\x00\x00\x00\x20SNOTICE\x00VNOTICE\x00C00000\x00Mhi\x00\x00";
+    const options: link_module.Options = .{ .server = .{ .interruption = notice ++ wire.fixtures.notification_response ++ wire.fixtures.parameter_status } };
+    for (&fixtures.scenarios) |*scenario| try expect_scenario(scenario, &options);
+}
+
+test "the end of a session is told once to its request, and again at the close" {
+    var link: Link = undefined;
+    try link.run(find("the server stops after the commit"), &.{});
+    try testing.expectEqual(.admin_shutdown, link.results[0].sqlstate);
+    try testing.expectEqual(.server, link.closed);
+    try testing.expectEqual(.admin_shutdown, link.closed_by);
+}
+
+test "the first request that a lost connection ends has the cause, and the others lost their connection" {
+    var link: Link = undefined;
+    // A byte of the first statement's answer becomes another message.
+    const pipelined: link_module.Options = .{ .is_pipelined = true };
+    const scenario = find("a transaction that commits");
+    try link.run(scenario, &pipelined);
+    const whole = link.options.to_client.delivered;
+    try link.run(scenario, &.{ .is_pipelined = true, .changes = &.{.{ .at = whole / 2, .with = 0xff }} });
+    try testing.expectEqual(.protocol, link.closed);
+    var lost: usize = 0;
+    for (link.results[0..link.ended]) |*result| {
+        const cause = result.cause orelse continue;
+        try testing.expectEqual(if (lost == 0) core.Cause.protocol else core.Cause.connection, cause);
+        lost += 1;
+    }
+    try testing.expect(lost > 1);
+}
+
+test "a statement that the server lost is prepared again, and one that failed is not" {
+    var link: Link = undefined;
+    try link.run(find("a statement whose plan changed"), &.{});
+    try testing.expect(!link.connection.prepared.isSet(@intFromEnum(fixtures.Declared.select_changed)));
+    try link.run(find("a statement that fails, and the one after it"), &.{});
+    try testing.expect(link.connection.prepared.isSet(@intFromEnum(fixtures.Declared.insert_twice)));
+}
+
+test "a server that changes its encoding loses the session" {
+    const latin = "S\x00\x00\x00\x1bclient_encoding\x00LATIN1\x00";
+    var link: Link = undefined;
+    try link.run(&fixtures.scenarios[0], &.{ .server = .{ .interruption = latin } });
+    try testing.expectEqual(.encoding, link.closed);
+    try testing.expectEqual(0, link.submitted);
+}
+
+fn find(name: []const u8) *const Scenario {
+    for (&fixtures.scenarios) |*scenario| {
+        if (std.mem.eql(u8, scenario.name, name)) return scenario;
+    }
+    unreachable;
+}
+
+test "a statement behind a COPY goes out before the refusal, or after it" {
+    // The server ends the session when the statement comes before the refusal.
+    try expect_scenario(&fixtures.copy_before_statement, &.{});
+    // This output holds the COPY alone. The server then drops the statement, up to the Sync.
+    var link: Link = undefined;
+    try link.run(&fixtures.copy_before_statement, &.{ .is_sent_late = true, .output_bytes = output_bytes_least });
+    try testing.expectEqual(null, link.closed);
+    try testing.expectEqual(.query_canceled, link.results[0].sqlstate);
+    try testing.expectEqual(.not_committed, link.results[0].outcome);
+    try testing.expectEqual(.committed, link.results[1].outcome);
+    try link.check_claims();
+}
+
+test "a server that speaks protocol 3.2 gives a longer key" {
+    const options: link_module.Options = .{ .server = .{ .version_max = wire.constants.protocol_3_2, .process_id = 9, .secret = "k" ** 32 } };
+    var link: Link = undefined;
+    try link.run(&fixtures.scenarios[0], &options);
+    try testing.expectEqual(wire.constants.protocol_3_2, link.connection.start.version);
+    const key = link.connection.cancel_key().?;
+    try testing.expectEqual(9, key.process_id);
+    try testing.expectEqualStrings("k" ** 32, key.secret);
+}

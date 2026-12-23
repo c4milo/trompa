@@ -1,0 +1,19 @@
+//! The tests of `connection` against the simulated server (docs/design.md §13). They are a module of their
+//! own, because `sim` and `connection` do not import each other.
+const value = @import("value");
+
+/// The fuzzer runs more of its seeds.
+pub const random = @import("connection_random_test.zig");
+
+comptime {
+    // This runs the comptime block of `value`, which the C of stdx needs.
+    _ = value;
+}
+
+test {
+    _ = @import("connection_link.zig");
+    _ = @import("fixtures.zig");
+    _ = @import("connection_outcome_test.zig");
+    _ = @import("connection_every_byte_test.zig");
+    _ = random;
+}

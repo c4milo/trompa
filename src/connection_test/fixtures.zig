@@ -1,0 +1,326 @@
+//! The scenarios that the tests of a connection run: a script of the server, the requests of a program, and what each
+//! request comes to when the connection does not end.
+const std = @import("std");
+const connection = @import("connection");
+const core = @import("core");
+const sim = @import("sim");
+const value = @import("value");
+const Answer = sim.Answer;
+const Part = connection.Part;
+const Request = connection.Request;
+
+pub const Expected = struct {
+    cause: ?core.Cause = null,
+    outcome: core.Outcome,
+    /// What `Ended.rows` says.
+    rows: u64 = 0,
+    /// The rows that the program got.
+    rows_seen: u64 = 0,
+    sqlstate: ?core.SqlState = null,
+    warning: ?core.SqlState = null,
+};
+
+pub const Scenario = struct {
+    name: []const u8,
+    requests: []const Request,
+    expected: []const Expected,
+    /// Whether the test cancels each wait of the server, or lets the time pass.
+    cancels: bool = false,
+    is_session_lost: bool = false,
+};
+
+const minute_ns: u64 = 60_000_000_000;
+const int4_id: u32 = 23;
+const int8_id: u32 = 20;
+const text_id: u32 = 25;
+
+const Item = struct { id: i64, name: ?[]const u8 };
+
+/// The statements that the program declares. `Declared` names their places.
+pub const statements = [_]value.Description{
+    value.Statement("INSERT a", struct { id: i64 }, struct {}).description,
+    value.Statement("INSERT b", struct {}, struct {}).description,
+    value.Statement("INSERT c", struct {}, struct {}).description,
+    value.Statement("SELECT items", struct { least: i64 }, Item).description,
+    value.Statement("INSERT later", struct {}, struct {}).description,
+    value.Statement("INSERT twice", struct {}, struct {}).description,
+    value.Statement("INSERT and stop", struct {}, struct {}).description,
+    value.Statement("SELECT other columns", struct {}, struct { id: i64 }).description,
+    value.Statement("INSERT other parameters", struct { id: i64 }, struct {}).description,
+    value.Statement("SELECT sleep", struct {}, struct {}).description,
+    value.Statement("SELECT long", struct {}, struct { text: []const u8 }).description,
+    value.Statement("SELECT part", struct {}, struct { id: i64 }).description,
+    value.Statement("INSERT d", struct {}, struct {}).description,
+    value.Statement("SELECT changed", struct {}, struct {}).description,
+    value.Statement("SELECT more than it says", struct {}, struct { id: i64 }).description,
+};
+/// The place of each statement in `statements`.
+pub const Declared = enum(u8) {
+    insert_a,
+    insert_b,
+    insert_c,
+    select_items,
+    insert_later,
+    insert_twice,
+    insert_and_stop,
+    other_columns,
+    other_parameters,
+    sleep,
+    select_long,
+    select_part,
+    insert_d,
+    select_changed,
+    select_more,
+};
+
+const one = "\x00\x00\x00\x00\x00\x00\x00\x01";
+const two = "\x00\x00\x00\x00\x00\x00\x00\x02";
+const parameter_one: connection.Parameters = .{ .count = 1, .bytes = "\x00\x00\x00\x08" ++ one };
+const id_column: sim.script.Column = .{ .name = "id", .type_id = int8_id };
+
+fn unique_violation(stage: sim.script.Stage) sim.script.Failure {
+    return .{ .stage = stage, .report = .{ .code = "23505", .message = "duplicate key", .constraint = "item_pkey" } };
+}
+
+const insert_long = "INSERT f INTO a_table_with_a_longer_name";
+
+pub const answers = [_]Answer{
+    .{ .sql = "INSERT a", .parameter_type_ids = &.{int8_id}, .parameters = parameter_one.bytes, .tag = "INSERT 0 1", .writes = true },
+    .{ .sql = "INSERT b", .tag = "INSERT 0 1", .writes = true },
+    .{ .sql = "INSERT c", .tag = "INSERT 0 1", .writes = true, .standby_ns = minute_ns },
+    .{ .sql = "INSERT d", .tag = "INSERT 0 1", .writes = true, .standby_ns = minute_ns },
+    .{ .sql = insert_long, .tag = "INSERT 0 1", .writes = true },
+    .{ .sql = "INSERT e", .tag = "INSERT 0 1", .writes = true },
+    .{
+        .sql = "SELECT items",
+        .parameter_type_ids = &.{int8_id},
+        .columns = &.{ id_column, .{ .name = "name", .type_id = text_id } },
+        .rows = &.{ &.{ one, "one" }, &.{ two, null } },
+        .tag = "SELECT 2",
+    },
+    .{ .sql = "INSERT later", .tag = "INSERT 0 1", .writes = true, .failure = unique_violation(.commit) },
+    .{ .sql = "INSERT twice", .failure = unique_violation(.execute) },
+    .{
+        .sql = "INSERT and stop",
+        .tag = "INSERT 0 1",
+        .writes = true,
+        .failure = .{ .stage = .committed, .report = .{ .severity = .fatal, .code = "57P01", .message = "the server stops" } },
+    },
+    .{ .sql = "SELECT other columns", .columns = &.{.{ .name = "id", .type_id = int4_id }}, .rows = &.{&.{"\x00\x00\x00\x01"}}, .tag = "SELECT 1", .writes = true },
+    .{ .sql = "INSERT other parameters", .parameter_type_ids = &.{int4_id}, .tag = "INSERT 0 1", .writes = true },
+    .{ .sql = "SELECT sleep", .tag = "SELECT 0", .delay_ns = minute_ns },
+    .{ .sql = "SELECT long", .columns = &.{.{ .name = "text", .type_id = text_id }}, .rows = &.{ &.{"short"}, &.{"long" ** 512}, &.{"short"} }, .tag = "SELECT 3" },
+    .{
+        .sql = "SELECT part",
+        .columns = &.{id_column},
+        .rows = &.{ &.{one}, &.{two} },
+        .failure = .{ .stage = .after_rows, .report = .{ .code = "22012", .message = "division by zero" } },
+    },
+    .{ .sql = "SELECT changed", .failure = .{ .stage = .execute, .report = .{ .code = "0A000", .message = "cached plan must not change result type" } } },
+    .{ .sql = "SELECT more than it says", .columns = &.{id_column}, .rows = &.{ &.{one}, &.{ one, two } }, .tag = "SELECT 2" },
+    .{ .sql = "PREPARE TRANSACTION 'a'", .tag = "PREPARE TRANSACTION" },
+    .{ .sql = "COPY in", .copy = .from_client },
+    .{ .sql = "COPY out", .copy = .to_client, .rows = &.{ &.{"1\n"}, &.{"long" ** 512} }, .tag = "COPY 2", .writes = true },
+    .{ .sql = "INSERT warned", .tag = "INSERT 0 1", .writes = true, .warning = .{ .severity = .warning, .code = "01000", .message = "careful" } },
+};
+
+fn declared(comptime statement: Declared) Part {
+    const index = @intFromEnum(statement);
+    const has_parameter = statements[index].parameters.len > 0;
+    return .{ .statement = .{ .declared = index }, .parameters = if (has_parameter) parameter_one else .{} };
+}
+
+fn dynamic(comptime sql: []const u8) Part {
+    return .{ .statement = .{ .dynamic = .{ .sql = sql, .type_ids = &.{} } } };
+}
+
+fn alone(comptime parts: []const Part) Request {
+    return .{ .kind = .statements, .parts = parts };
+}
+
+fn begins(comptime parts: []const Part) Request {
+    return .{ .kind = .statements, .is_in_transaction = true, .begin = "BEGIN", .parts = parts };
+}
+
+fn within(comptime parts: []const Part) Request {
+    return .{ .kind = .statements, .is_in_transaction = true, .parts = parts };
+}
+
+fn script(comptime sql: []const u8) Request {
+    return .{ .kind = .script, .script = sql };
+}
+
+const commit: Request = .{ .kind = .commit, .is_in_transaction = true };
+const rollback: Request = .{ .kind = .rollback, .is_in_transaction = true };
+const probe: Request = .{ .kind = .probe };
+
+const inserted: Expected = .{ .outcome = .committed, .rows = 1 };
+const selected: Expected = .{ .outcome = .committed, .rows = 2, .rows_seen = 2 };
+const inserted_in_transaction: Expected = .{ .outcome = .in_transaction, .rows = 1 };
+const committed: Expected = .{ .outcome = .committed };
+const not_committed: Expected = .{ .outcome = .not_committed };
+const selected_in_transaction: Expected = .{ .outcome = .in_transaction, .rows = 2, .rows_seen = 2 };
+const mismatched: Expected = .{ .cause = .type_mismatch, .outcome = .not_committed };
+const violated: Expected = .{ .cause = .server, .outcome = .not_committed, .sqlstate = .unique_violation };
+const violated_later: Expected = .{ .cause = .server, .outcome = .not_committed, .rows = 1, .sqlstate = .unique_violation };
+const aborted: Expected = .{ .cause = .transaction_aborted, .outcome = .not_committed, .sqlstate = .in_failed_sql_transaction };
+
+pub const scenarios = [_]Scenario{
+    .{
+        .name = "a statement, at its first use and at its second",
+        .requests = &.{ alone(&.{declared(.select_items)}), alone(&.{declared(.select_items)}), alone(&.{declared(.insert_a)}) },
+        .expected = &.{ selected, selected, inserted },
+    },
+    .{
+        .name = "a statement that fails, and the one after it",
+        .requests = &.{ alone(&.{declared(.insert_twice)}), alone(&.{declared(.insert_b)}) },
+        .expected = &.{ violated, inserted },
+    },
+    .{
+        .name = "a statement whose check fails at the commit",
+        .requests = &.{ alone(&.{declared(.insert_later)}), alone(&.{declared(.insert_b)}) },
+        .expected = &.{ violated_later, inserted },
+    },
+    .{
+        .name = "a statement that fails after its rows",
+        .requests = &.{alone(&.{declared(.select_part)})},
+        .expected = &.{.{ .cause = .server, .outcome = .not_committed, .rows_seen = 2, .sqlstate = .division_by_zero }},
+    },
+    .{
+        .name = "statements whose types are not those of the program",
+        .requests = &.{ alone(&.{declared(.other_columns)}), alone(&.{declared(.other_columns)}), alone(&.{declared(.other_parameters)}), alone(&.{declared(.insert_b)}) },
+        .expected = &.{ mismatched, mismatched, mismatched, inserted },
+    },
+    .{
+        .name = "a batch",
+        .requests = &.{alone(&.{ declared(.insert_a), declared(.select_items), declared(.insert_b) })},
+        .expected = &.{.{ .outcome = .committed, .rows = 4, .rows_seen = 2 }},
+    },
+    .{
+        .name = "a batch that fails in the middle",
+        .requests = &.{ alone(&.{ declared(.insert_a), declared(.insert_twice), declared(.insert_b) }), alone(&.{declared(.select_items)}) },
+        .expected = &.{ .{ .cause = .server, .outcome = .not_committed, .rows = 1, .sqlstate = .unique_violation }, selected },
+    },
+    .{
+        .name = "a transaction that commits",
+        .requests = &.{ begins(&.{declared(.insert_a)}), within(&.{declared(.select_items)}), within(&.{declared(.insert_b)}), commit },
+        .expected = &.{ inserted_in_transaction, selected_in_transaction, inserted_in_transaction, committed },
+    },
+    .{
+        .name = "a transaction that runs a statement twice",
+        .requests = &.{ begins(&.{declared(.select_items)}), within(&.{declared(.select_items)}), commit },
+        .expected = &.{ selected_in_transaction, selected_in_transaction, committed },
+    },
+    .{
+        .name = "a transaction that rolls back, and one after it",
+        .requests = &.{ begins(&.{declared(.insert_a)}), rollback, begins(&.{declared(.insert_b)}), commit },
+        .expected = &.{ inserted_in_transaction, not_committed, inserted_in_transaction, committed },
+    },
+    .{
+        .name = "a transaction whose first statement fails",
+        .requests = &.{ begins(&.{declared(.insert_twice)}), within(&.{declared(.insert_b)}), commit, alone(&.{declared(.insert_a)}) },
+        .expected = &.{ violated, aborted, .{ .cause = .transaction_aborted, .outcome = .not_committed }, inserted },
+    },
+    .{
+        .name = "a transaction with a wrong type goes on",
+        .requests = &.{ begins(&.{declared(.insert_b)}), within(&.{declared(.other_columns)}), commit },
+        .expected = &.{ inserted_in_transaction, mismatched, committed },
+    },
+    .{
+        .name = "a transaction whose check fails at the commit",
+        .requests = &.{ begins(&.{ declared(.insert_later), declared(.insert_b) }), commit },
+        .expected = &.{ .{ .outcome = .in_transaction, .rows = 2 }, violated },
+    },
+    .{
+        .name = "a commit that waits for a standby, and is canceled there",
+        .requests = &.{ alone(&.{declared(.insert_c)}), begins(&.{declared(.insert_d)}), commit },
+        .expected = &.{ .{ .outcome = .committed, .rows = 1, .warning = .warning }, inserted_in_transaction, .{ .outcome = .committed, .warning = .warning } },
+        .cancels = true,
+    },
+    .{
+        .name = "a statement that is canceled",
+        .requests = &.{ alone(&.{declared(.sleep)}), alone(&.{declared(.insert_b)}) },
+        .expected = &.{ .{ .cause = .server, .outcome = .not_committed, .sqlstate = .query_canceled }, inserted },
+        .cancels = true,
+    },
+    .{
+        .name = "the server stops after the commit",
+        .requests = &.{alone(&.{declared(.insert_and_stop)})},
+        .expected = &.{.{ .cause = .server, .outcome = .unknown, .rows = 1, .sqlstate = .admin_shutdown }},
+        .is_session_lost = true,
+    },
+    .{
+        .name = "a row that is too long",
+        .requests = &.{ alone(&.{declared(.select_long)}), alone(&.{declared(.insert_b)}) },
+        .expected = &.{ .{ .cause = .row_too_large, .outcome = .committed, .rows = 3, .rows_seen = 1 }, inserted },
+    },
+    .{
+        .name = "SQL that is known only at run time",
+        .requests = &.{ alone(&.{dynamic("INSERT b")}), alone(&.{ dynamic("SELECT part"), dynamic("INSERT e") }), alone(&.{dynamic("INSERT warned")}) },
+        .expected = &.{
+            inserted,
+            .{ .cause = .server, .outcome = .not_committed, .rows_seen = 2, .sqlstate = .division_by_zero },
+            .{ .outcome = .committed, .rows = 1, .warning = .warning },
+        },
+    },
+    .{
+        .name = "a script, and one that fails",
+        .requests = &.{ script("INSERT a; SELECT items; INSERT b;"), script("INSERT warned; INSERT twice; INSERT c"), alone(&.{declared(.select_items)}) },
+        .expected = &.{ .{ .outcome = .committed, .rows = 4 }, .{ .cause = .server, .outcome = .not_committed, .rows = 1, .sqlstate = .unique_violation, .warning = .warning }, selected },
+    },
+    .{
+        .name = "a script with a transaction of its own",
+        .requests = &.{ script("BEGIN; INSERT a; COMMIT"), script("BEGIN; INSERT b; ROLLBACK"), script("BEGIN; INSERT warned; COMMIT; INSERT twice") },
+        .expected = &.{
+            .{ .outcome = .committed, .rows = 1 },
+            .{ .outcome = .unknown, .rows = 1 },
+            .{ .cause = .server, .outcome = .unknown, .rows = 1, .sqlstate = .unique_violation, .warning = .warning },
+        },
+    },
+    .{
+        .name = "a script that leaves its transaction open",
+        .requests = &.{script("BEGIN; INSERT a")},
+        .expected = &.{.{ .cause = .transaction_left_open, .outcome = .not_committed, .rows = 1 }},
+        .is_session_lost = true,
+    },
+    .{
+        .name = "a script that prepares its transaction",
+        .requests = &.{script("INSERT e; PREPARE TRANSACTION 'a'")},
+        .expected = &.{.{ .outcome = .unknown, .rows = 1 }},
+    },
+    .{
+        .name = "a statement whose plan changed",
+        .requests = &.{ alone(&.{declared(.select_changed)}), alone(&.{declared(.insert_b)}) },
+        .expected = &.{ .{ .cause = .server, .outcome = .not_committed, .sqlstate = .feature_not_supported }, inserted },
+    },
+    .{
+        .name = "a row that has more columns than the statement",
+        .requests = &.{alone(&.{declared(.select_more)})},
+        .expected = &.{.{ .cause = .protocol, .outcome = .unknown, .rows_seen = 1 }},
+        .is_session_lost = true,
+    },
+    .{
+        .name = "a COPY in each direction, as a statement",
+        .requests = &.{ alone(&.{dynamic("COPY in")}), alone(&.{ dynamic("COPY out"), declared(.insert_b) }), alone(&.{declared(.select_items)}) },
+        .expected = &.{ .{ .cause = .server, .outcome = .not_committed, .sqlstate = .query_canceled }, .{ .cause = .copy, .outcome = .committed, .rows = 3 }, selected },
+    },
+    .{
+        .name = "a COPY in each direction, in a script",
+        .requests = &.{ script("INSERT a; COPY in"), script("COPY out; INSERT b"), alone(&.{declared(.select_items)}) },
+        .expected = &.{ .{ .cause = .server, .outcome = .not_committed, .rows = 1, .sqlstate = .query_canceled }, .{ .cause = .copy, .outcome = .committed, .rows = 3 }, selected },
+    },
+    .{
+        .name = "a probe",
+        .requests = &.{ probe, alone(&.{declared(.insert_b)}), probe },
+        .expected = &.{ not_committed, inserted, not_committed },
+    },
+};
+
+/// The server ends the session when a message that is not about the COPY follows it. So what this comes to
+/// depends on what went out before the server answered.
+pub const copy_before_statement: Scenario = .{
+    .name = "a COPY from the client, and a statement behind it",
+    .requests = &.{ alone(&.{ dynamic("COPY in"), dynamic(insert_long) }), alone(&.{declared(.insert_a)}) },
+    .expected = &.{.{ .cause = .server, .outcome = .not_committed, .sqlstate = .protocol_violation }},
+    .is_session_lost = true,
+};

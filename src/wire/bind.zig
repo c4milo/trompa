@@ -6,6 +6,7 @@ const core = @import("core");
 const Writer = core.Writer;
 const client = @import("client.zig");
 const Format = @import("description.zig").Format;
+const row = @import("row.zig");
 
 /// A Bind that waits for its parameters. After a write that fails, the caller calls `discard`.
 pub const Bind = struct {
@@ -27,6 +28,14 @@ pub const Bind = struct {
         assert(self.parameters_left > 0);
         try self.message.writer.value(bytes);
         self.parameters_left -= 1;
+    }
+
+    /// The next `count` parameters, which `bytes` holds with the length of each before it.
+    pub fn encoded_values(self: *Bind, bytes: []const u8, count: u16) Writer.Error!void {
+        assert(count <= self.parameters_left);
+        assert(row.values_are_whole(bytes, count));
+        try self.message.writer.put(bytes);
+        self.parameters_left -= count;
     }
 
     /// The next parameter is NULL.
@@ -76,6 +85,16 @@ test "a bind holds each parameter, with NULL apart from an empty value" {
     var buffer: [written_bind.len]u8 = undefined;
     var writer = Writer.init(&buffer);
     try write_bind(&writer);
+    try testing.expectEqualSlices(u8, written_bind, writer.written());
+}
+
+test "a bind takes parameters that are already in their form on the wire" {
+    var buffer: [written_bind.len]u8 = undefined;
+    var writer = Writer.init(&buffer);
+    var bind = try Bind.begin(&writer, "s1", parameters.len);
+    try bind.encoded_values("\x00\x00\x00\x02ab\xff\xff\xff\xff", 2);
+    try bind.encoded_values("\x00\x00\x00\x00", 1);
+    try bind.end();
     try testing.expectEqualSlices(u8, written_bind, writer.written());
 }
 

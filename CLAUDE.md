@@ -105,6 +105,9 @@ consumer alone.
   `zig build verify -- <text>` proves the proofs whose names hold the text.
 - `zig build fuzz -- [<count> [<first seed>]]`: gives the decoder of `wire` broken messages. Run it for
   an hour after a change to `wire`. `zig build test` runs the first 20,000 seeds.
+- `zig build fuzz-connection -- [<count> [<first seed>]]`: joins a connection with the simulated server,
+  cuts both streams at random, and checks each outcome against the server's own changes. Run a million
+  seeds after a change to `connection`. `zig build test` runs the first 2,000.
 - `python3 tools/record_messages.py <PostgreSQL's bin directory> > src/wire/fixtures.zig`: records one of
   each message from a real server. Run it as a user that is not root.
 - `python3 tools/record_conversations.py <PostgreSQL's bin directory> <directory>`: records the

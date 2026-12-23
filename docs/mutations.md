@@ -156,6 +156,51 @@ Run on 2026-12-22, with `zig build test-sim`. Each one was caught.
 | S22 | `stream.zig` | a stream is cut one byte too late | "a stream is cut and ended at each byte" |
 | S23 | `stream.zig` | a seed cuts nothing | "one seed cuts a stream at the same bytes each time" |
 | S24 | `server.zig` | the server does not say that it speaks an older version | "a session starts after the server refuses TLS" |
+| S25 | `server.zig` | a message that is not about the COPY does not end the session | "the simulated server answers as PostgreSQL does" |
+| S26 | `server_run.zig` | a query goes on after its COPY from the client | "the simulated server answers as PostgreSQL does" |
+| S27 | `server.zig` | the refusal of a COPY makes a query wait for a Sync | "the simulated server answers as PostgreSQL does" |
+| S28 | `server.zig` | the server sends nothing between its messages | "a server that changes its encoding loses the session" |
+
+## connection
+
+Run on 2026-12-22, with `zig build test-connection` and `zig build test-connection_test`. Each one was
+caught. Where several tests fail, the table names the first.
+
+| Id | File | Change | The test that fails |
+| --- | --- | --- | --- |
+| N1 | `progress.zig` | an error at the end of a statement still says `committed` | "each end that the server states has its outcome" |
+| N2 | `progress.zig` | the answer to COMMIT is no proof when the connection then ends | "each end of a connection leaves the outcome that the evidence allows" |
+| N3 | `progress.zig` | a statement whose COMMIT went out says `not_committed` at a loss | "each end of a connection leaves the outcome that the evidence allows" |
+| N4 | `progress.zig` | a request that went out says `not_committed` at a loss, and one that did not says `unknown` | "each end of a connection leaves the outcome that the evidence allows" |
+| N5 | `progress.zig` | a script that rolled back a part of itself says `committed` | "each end that the server states has its outcome" |
+| N6 | `progress.zig` | a script that committed a part of itself and then failed says `not_committed` | "each end that the server states has its outcome" |
+| N7 | `progress.zig` | a COMMIT that rolled back has no cause | "each end that the server states has its outcome" |
+| N8 | `progress.zig` | any tag answers COMMIT | "a message that the state does not allow breaks the protocol" |
+| N9 | `progress.zig` | a script ends with no result | "a message that the state does not allow breaks the protocol" |
+| N10 | `progress.zig` | a wrong type of a parameter is not seen | "a statement with a wrong type is not prepared, and nothing runs" |
+| N11 | `progress.zig` | a script that leaves a transaction open leaves the session in use | "each end that the server states has its outcome" |
+| N12 | `progress.zig` | a message is taken in any state | "a message that the state does not allow breaks the protocol" |
+| N13 | `connection.zig` | the place in the stream does not count the bytes that went out before | "a stream from the server is cut and ended at each byte" |
+| N14 | `connection.zig` | a request whose last byte is the last one that went out counts as cut | "each scenario comes to what it expects" |
+| N15 | `connection.zig` | a statement does not know that its COMMIT went out behind it | "a stream from the server is cut and ended at each byte" |
+| N16 | `connection.zig` | a request that waited is not planned again | "a request that waits for the statements of another does not prepare them again" |
+| N17 | `connection.zig` | the input moves while the program reads its rows | "each scenario comes to what it expects" |
+| N18 | `connection_receive.zig` | a request stays open when its connection ends | "a stream from the server is cut and ended at each byte" |
+| N19 | `connection_receive.zig` | a request that waits for one that failed is never written | "each scenario comes to what it expects" |
+| N20 | `connection_receive.zig` | a statement that the server lost is not prepared again | "a statement that the server lost is prepared again, and one that failed is not" |
+| N21 | `connection_receive.zig` | a FATAL error counts as an ERROR, so the request says `not_committed` | "each scenario comes to what it expects" |
+| N22 | `connection_receive.zig` | a warning is dropped | "each scenario comes to what it expects" |
+| N23 | `connection_receive.zig` | a row with another count of columns reaches the program | "each scenario comes to what it expects" |
+| N24 | `connection_receive.zig` | the Sync that the server dropped during a COPY is not sent again | "each scenario comes to what it expects" |
+| N25 | `connection_receive.zig` | the header of a long row is not dropped | "each scenario comes to what it expects" |
+| N26 | `write_cursor.zig` | a name is not freed before it is used again | "each scenario comes to what it expects" |
+| N27 | `server_error.zig` | a text is cut inside a character | "a text that is too long is cut between two characters" |
+| N28 | `session_start.zig` | the server names an option that trompa did not send | "each wrong start is refused, and says why" |
+| N29 | `session_start.zig` | the program's oldest version is not kept | "each wrong start is refused, and says why" |
+| N30 | `session_start.zig` | a session starts inside a transaction | "each wrong start is refused, and says why" |
+| N31 | `connection_receive.zig` | a session goes on in another encoding than UTF-8 | "a server that changes its encoding loses the session" |
+| N32 | `connection.zig` | each request that a lost connection ends has the cause of the first | "the first request that a lost connection ends has the cause, and the others lost their connection" |
+| N33 | `connection_receive.zig` | a script that prepares its transaction says `committed` | "each scenario comes to what it expects" |
 
 ## The proofs
 
@@ -174,6 +219,11 @@ Run on 2026-12-22, with `zig build verify -- <proof>`. Each one was caught.
 | P9 | `value/scalar.zig` | a number is written with its least significant byte first | `proof_each_value_of_one_size_reads_back` |
 | P10 | `value/timestamp.zig` | a moment is read as `infinity` | `proof_a_moment_keeps_its_count_in_both_directions` |
 | P11 | `value/uuid.zig` | a UUID needs no hyphens in their places | `proof_a_uuid_reads_from_any_text` |
+| P12 | `connection/progress.zig` | a request with one statement to prepare runs at once | `proof_a_new_request_is_valid` |
+| P13 | `connection/progress.zig` | an error does not end what the request waits for | `proof_each_message_keeps_a_request_valid` |
+| P14 | `connection/progress.zig` | a script that rolled back a part of itself says `committed` | `proof_an_end_claims_only_what_the_server_showed` |
+| P15 | `connection/progress.zig` | a statement whose COMMIT went out says `not_committed` at a loss | `proof_a_lost_connection_claims_only_what_the_server_showed` |
+| P16 | `connection/progress.zig` | an empty query is taken after an error | `proof_nothing_but_the_end_follows_an_error` |
 
 Run them in the tree itself. In a copy of the tree with its `.zig-cache`, Zig can find the first tree's
 files, and the proof then passes.
