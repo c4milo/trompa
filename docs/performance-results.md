@@ -3,6 +3,10 @@
 - trompa 0.1.0, commit f1e45171 on io_uring. GitHub Actions run 51345181191.
 - Neoverse-N2, Linux 7.0.0-1020-azure, PostgreSQL 18.7 on the same machine.
 
+> [!NOTE]
+> The latency is being measured again. The test behind these latency tables was not fair to tokio-postgres, pgx, pg.zig
+> and asyncpg, and showed them slower than they are.
+
 | Library | Version |
 | --- | --- |
 | trompa | 0.1.0, commit f1e45171 |
