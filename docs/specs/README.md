@@ -9,7 +9,8 @@ shasum -a 256 -c SHA256SUMS
 | File | Source | Read for |
 | --- | --- | --- |
 | `protocol.sgml` | `doc/src/sgml/protocol.sgml` of PostgreSQL's source, branch `REL_18_STABLE`, commit `aafb084b93aa5ac3b866ad75082be60bff79e40e` | the messages, and the order in which they can come |
-| `POSTGRESQL_COPYRIGHT` | `COPYRIGHT` of the same commit | the licence of `protocol.sgml` |
+| `copy.sgml` | `doc/src/sgml/ref/copy.sgml` of the same commit | the binary format of a COPY |
+| `POSTGRESQL_COPYRIGHT` | `COPYRIGHT` of the same commit | the licence of the two files above |
 | `rfc5802.txt` | the RFC Editor, by way of [chapulin](https://github.com/c4milo/chapulin)'s `docs/rfcs/` | SCRAM: its messages and its keys |
 | `rfc5929.txt` | the same | the hash of a certificate that binds a login to TLS |
 | `rfc7677.txt` | the same | SCRAM with SHA-256, and its example |

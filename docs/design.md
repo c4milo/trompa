@@ -47,9 +47,11 @@ The design adds three things to the brief, because a general library needs them:
 - More than one endpoint, with a check that the server is the primary, so that a failover works (§9).
 - A script of several statements, for a schema migration (§16 ruling 3).
 
-Left out: COPY, LISTEN and NOTIFY, replication, an ORM, MD5 and cleartext passwords, GSSAPI, OAuth,
+Version 0.2.0 adds COPY, in both directions (§4, "COPY").
+
+Left out: LISTEN and NOTIFY, replication, an ORM, MD5 and cleartext passwords, GSSAPI, OAuth,
 client certificates and Unix sockets. §15 decision 14 says how the design leaves room for the first
-three.
+two.
 
 ## 2. What the libraries give today
 
@@ -174,6 +176,8 @@ pub fn Client(comptime options: PoolOptions) type {
     pub fn submit_dynamic(client, sql: []const u8, values: []const Value, options) SubmitError!Handle;
     pub fn submit_batch(client, batch: anytype, options) SubmitError!Handle;
     pub fn submit_script(client, sql: []const u8, options) SubmitError!Handle;
+    pub fn submit_load(client, S: type, options: CopyOptions) SubmitError!Handle;
+    pub fn submit_copy(client, sql: []const u8, options: CopyOptions) SubmitError!Handle;
     pub fn begin(client, options: BeginOptions) SubmitError!Transaction;
     pub fn submit_in(client, transaction, S: type, parameters, options) SubmitError!Handle;
     pub fn commit(client, transaction, options) error{TransactionEnded}!Handle;
@@ -289,6 +293,8 @@ pub fn Pool(comptime options: PoolOptions) type {
     pub fn submit_dynamic(pool, sql: []const u8, values: []const Value, options, now_ns) SubmitError!Handle;
     pub fn submit_batch(pool, requests: anytype, options, now_ns) SubmitError!Handle;
     pub fn submit_script(pool, sql: []const u8, options, now_ns) SubmitError!Handle;
+    pub fn submit_load(pool, S: type, options: *const CopyOptions, now_ns) SubmitError!Handle;
+    pub fn submit_copy(pool, sql: []const u8, options: *const CopyOptions, now_ns) SubmitError!Handle;
 
     pub fn begin(pool, options: *const BeginOptions, now_ns: u64) SubmitError!Transaction;
     pub fn submit_in(pool, transaction: Transaction, S: type, parameters, options, now_ns) SubmitError!Handle;
@@ -329,7 +335,7 @@ has the type of the line above it.
 pub const Event = struct {
     handle: Handle,
     token: u64,
-    kind: union(enum) { rows: *Rows, done: Done, failed: Failure },
+    kind: union(enum) { rows: *Rows, room: *Room, data: *Data, done: Done, failed: Failure },
 };
 pub const Done = struct { outcome: Outcome, rows_affected: u64, warning: ?ServerError };
 pub const Failure = struct { cause: Cause, outcome: Outcome, server: ?ServerError };
@@ -343,14 +349,14 @@ pub const Cause = enum {
     row_too_large,       // §6 rule 5: it did run
     transaction_aborted, // an earlier statement failed
     transaction_left_open, // a script did not end its transaction, and the session is closed
-    copy,                // a COPY, whose data was dropped (§15 decision 14)
+    copy,                // a COPY that is no `submit_copy`, whose data was dropped
     protocol,            // the server broke the protocol
     closed,              // the pool closed
 };
 ```
 
-1. Each handle gets zero or more `rows` events, then exactly one final event, `done` or `failed`. This
-   holds after a cancel, a passed deadline, a lost connection and `close`.
+1. Each handle gets zero or more `rows`, `room` or `data` events, then exactly one final event, `done` or
+   `failed`. This holds after a cancel, a passed deadline, a lost connection and `close`.
 2. A handle holds a slot and a generation. An old handle never names a new request.
 3. A slice in an event is valid until the next `take`. A `submit`, `cancel` or `more` between two
    `take` calls keeps it valid.
@@ -365,6 +371,87 @@ pub const Cause = enum {
 
 An HTTP handler fits these rules: it submits with its call's token and returns. The program's loop
 takes each event and gives it to the waiting call by that token.
+
+### COPY
+
+COPY moves many rows with one command. It is the fastest way to fill a table, because the server plans once and
+the client waits for no answer between two rows. There are two calls:
+
+```zig
+pub fn submit_load(client, S: type, options: CopyOptions) SubmitError!Handle;
+pub fn submit_copy(client, sql: []const u8, options: CopyOptions) SubmitError!Handle;
+
+pub const CopyOptions = struct {
+    token: u64 = 0,
+    timeout: std.Io.Duration = .fromSeconds(30), // of the whole COPY, with the time of the program
+    flow: trompa.Flow = .automatic,
+    transaction: trompa.Transaction = .none,     // none: it is a transaction of its own
+};
+```
+
+**A load** fills a table from Zig values. It is a type, as a statement is: the table, and the columns with their
+types.
+
+```zig
+const LoadItems = trompa.Load("shop.items", struct { id: i64, name: []const u8, price: ?trompa.Numeric });
+```
+
+1. The name of each field is the name of its column. trompa writes the SQL from them, in the binary format:
+   `COPY shop.items ("id", "name", "price") FROM STDIN (FORMAT binary)`. The table is SQL text.
+2. The binary format has no conversion. An `i64` in a column of the type `timestamptz` would be a wrong time and no
+   error. So the request first asks the server for the types of
+   `SELECT "id", "name", "price" FROM shop.items`. The SELECT does not run. When a type differs from the Zig type,
+   the load fails with `type_mismatch`, and no row goes to the server. An array of an enum always differs, because
+   trompa sends it as `text[]`, and a COPY has no cast.
+3. That check is in the round trip of the COPY, and in its transaction. The transaction holds a lock on the table
+   from the check to the end, so no type can change between the two.
+
+**A copy** runs a COPY of the program's own text, in each format that the server has. `FROM STDIN` takes the bytes of
+the program, and `TO STDOUT` gives those of the server. The text comes from the program at run time, as in
+`submit_dynamic`. It must start with the word COPY.
+
+Two kinds of event carry the data. A handle gets those of one kind alone, and then its final event:
+
+```zig
+room: *Room, // the connection has room for data of the program
+data: *Data, // data of the server
+
+pub const Room = struct {
+    pub fn put(room, S: type, row: S.Row) Room.Error!bool;      // a row of a load; false: there is no room for it
+    pub fn write(room, bytes: []const u8) Room.Error!usize;     // the count of the bytes that it took
+    pub fn finish(room) void;                                   // the data ends here
+};
+pub const Data = struct {
+    pub fn next(data) ?[]const u8; // one row, in the format of the COPY
+};
+```
+
+A load of a slice is then:
+
+```zig
+.room => |room| {
+    while (next < items.len and try room.put(LoadItems, items[next])) next += 1;
+    if (next == items.len) room.finish();
+},
+```
+
+1. A `room` event comes once the server asks for the data, and again each time that the socket has taken all that
+   the program gave. So the program makes no row before there is a place for it.
+2. `put` writes the row whole or not at all. A row that cannot fit in an empty connection is `error.RowTooLarge`. A
+   value that PostgreSQL's type cannot hold is an error too, and the program can go on without that row.
+3. `write` takes a part of the bytes when it has no room for all. The parts need no relation to the rows.
+4. When the program puts nothing in a room and does not finish, no other `room` event comes until `more`. So a
+   program whose data arrives later calls `more` when it has some. With `.manual` flow, each room waits for `more`.
+5. `cancel` ends a COPY from the program. The server then drops all rows of it. A program that has no more data to
+   give and does not want the rows calls it, and never `finish`.
+6. The rows count for nothing until the final event. A row that breaks a constraint fails the whole COPY, and the
+   error can come before the program has given its last row.
+7. `rows_affected` of the final event is the count of the rows that went into the table or came out of it.
+8. A row from the server that is longer than `message_bytes` is dropped, and the COPY fails with `row_too_large`.
+9. In a transaction, a COPY goes out alone. The statements behind it wait for its end, and so does the commit.
+
+A COPY in a `Statement`, in `submit_dynamic`, in a batch or in a script still fails its request. Its data has no
+place to go there.
 
 ### Errors
 
@@ -545,7 +632,7 @@ Rules:
 10. The requests of one transaction can go out together. A request that waits for its types holds back
     those behind it. No request goes out behind one that belongs to another transaction. Statements that
     wait together, up to `batch_statements_max` of them, share one Sync, and each has its own end.
-11. A COPY from the client makes the server drop each Sync until the refusal. So a refusal carries a Sync of
+11. A COPY that is no `submit_copy` or `submit_load` is refused. A COPY from the client makes the server drop each Sync until the refusal. So a refusal carries a Sync of
     its own when that of the request is out. When another message of the request reaches the server before
     the refusal, the server ends the session.
 12. A session has UTF-8 text. When the server reports another `client_encoding`, the connection closes.
@@ -556,6 +643,14 @@ Rules:
 14. When a statement of a transaction does not run, no other one of it can commit. Its statements that wait
     end with `transaction_aborted` and no round trip, and its commit goes out as a ROLLBACK. The server knows
     nothing of a statement with a wrong type, so it would commit the others.
+
+15. A COPY sends Flush and not Sync after its Execute. While the server waits for data, it drops each Sync. But
+    when a trigger fails before the server reads the first data, it does not drop that Sync, and an early Sync
+    would then have an answer of its own. So the Sync goes out once, at the one place where the server cannot
+    drop it: behind the end of the data, or as soon as the server says that it takes none. It says so with the
+    data of a COPY to the client, with a result, or with an error.
+16. When the pool stops a COPY from the client, it sends `CopyFail` and a cancel. The server does not act on a
+    cancel while it waits for data, and it does not see `CopyFail` while it waits for a lock.
 
 One request: `queued`, then `sent`, then `ending`, then `ended` when `take` hands over its final event.
 Its slot is free at the `take` after that one.
@@ -582,6 +677,9 @@ A script is one request too. It ends as a statement does, with three differences
 | It ran a COMMIT of its own, and an `ERROR` came after that | `unknown`, because a part is committed |
 | It ran a ROLLBACK or a PREPARE TRANSACTION of its own, and no `ERROR` came | `unknown`, because a part is not committed |
 | It left a transaction open | `not_committed`, cause `transaction_left_open`, and the connection closes |
+
+A COPY from the client is one request too. Its last byte is that of the Sync behind the end of the data. So a COPY
+whose data did not end is `not_committed`, whatever happens to its connection.
 
 ROLLBACK and a probe change nothing, so they are `not_committed` at each end.
 
@@ -1024,6 +1122,9 @@ Each step ends when its gate passes. `zig build test` runs the lint first in eve
     2026-12-23.
 12. **Cost.** Benchmarks, an instruction count for each decode, and a first release. The benchmarks and the
     counts were done on 2026-12-23. The first release is 0.1.0.
+13. **COPY**, for 0.2.0. First the messages and `sim`, then a TLA+ model of §6 rule 15, then the connection, the
+    pool and the client. Gate: the every-byte test, sapo's proofs, random scripts with COPY from 10,000 seeds, and the
+    checks on PostgreSQL 15 to 19.
 
 Steps 1 to 5 and 8 and 9 let another program start against a server without TLS on a development
 machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any other use.
@@ -1058,10 +1159,8 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
 13. **A plain rotor loop first.** rotor's reactor has records and pollers for libraries that share a
     loop. `turn`, `complete` and `deadline` are the shape that rotor's guide gives for both. So a second
     driver can follow without a change to the core.
-14. **Room for COPY, LISTEN and replication.** The decoder knows their messages. In the first version, a
-    COPY statement fails its request: the connection answers a COPY from the client with `CopyFail`, and
-    drops the data of a COPY to the client (§6 rule 11). A notification is dropped. Each needs a new
-    kind of event and a connection held outside the queue, and neither changes §4's rules.
+14. **Room for LISTEN and replication.** The decoder knows their messages. A notification is dropped. Each needs a
+    new kind of event and a connection held outside the queue, and neither changes §4's rules.
 15. **`message_bytes` for each connection.** A shared set of large buffers would save memory. But one
     large row could then stop every other connection.
 16. **sapo and TLA+, and no Lean at first.** Lean proves a definition that follows the code, and sapo
@@ -1079,6 +1178,18 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
     simulated server and a replay need that.
 20. **One package, and `use_rotor`.** The first form took three packages, and the program joined them. A program
     that adds trompa alone cannot join them wrongly.
+
+21. **The pool asks for the data of a COPY.** A call `put(handle, row)` at any time is the other way. But then each
+    call must look up the handle, and most calls would come when the connection has no room. An event says when there
+    is room, as it says when there are rows, and the program writes into the memory that the socket sends. So a row
+    is copied once.
+22. **A load checks the types of its table each time.** One check for each connection would save the work of a
+    second parse. But a table can change after it, and the binary format would then load wrong values without an
+    error. The check adds no round trip.
+23. **No typed read of a COPY to the client.** The rows of a `Statement` come in the same binary format, with their
+    types checked, and with the same flow. A COPY to the client is for its text formats, such as a CSV file.
+24. **The transaction of a COPY is an option.** `submit_in` has it as an argument. A name such as `submit_copy_in`
+    would say the direction of the COPY and not the transaction.
 
 ## 16. The owner's rulings
 
