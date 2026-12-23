@@ -95,7 +95,7 @@ pub const Record = struct {
             .failed => |*failed| {
                 final.* = .{ .handle = event.handle, .cause = failed.cause, .outcome = failed.outcome };
                 self.keep_server(failed.span);
-                if (failed.server) |*server| self.keep_constraint(server.constraint orelse "");
+                if (failed.server) |server| self.keep_constraint(server.constraint orelse "");
             },
         }
         self.ended_at_ns = now_ns;

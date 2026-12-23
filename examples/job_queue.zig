@@ -88,6 +88,6 @@ const Worker = struct {
 
 fn report(failure: *const trompa.Failure) error{Failed} {
     std.debug.print("failed: {t}, {t}\n", .{ failure.cause, failure.outcome });
-    if (failure.server) |*server| std.debug.print("{s}\n", .{server.message});
+    if (failure.server) |server| std.debug.print("{s}\n", .{server.message});
     return error.Failed;
 }

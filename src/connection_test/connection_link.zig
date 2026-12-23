@@ -254,7 +254,7 @@ pub const Link = struct {
                 .closed => |closed| {
                     self.closed = closed.cause;
                     self.tls_failure = closed.tls;
-                    self.closed_by = if (closed.server) |*server| server.sqlstate else null;
+                    self.closed_by = if (closed.server) |server| server.sqlstate else null;
                 },
             }
         }
@@ -344,8 +344,8 @@ pub const Link = struct {
             .part_count = self.part_count,
             .parts_warned = self.parts_warned,
             .part = if (ended.request.is_bundle and ended.cause != null) ended.part else 0,
-            .sqlstate = if (ended.server) |*server| server.sqlstate else null,
-            .warning = if (ended.warning) |*warning| warning.sqlstate else null,
+            .sqlstate = if (ended.server) |server| server.sqlstate else null,
+            .warning = if (ended.warning) |warning| warning.sqlstate else null,
         };
         self.ended += 1;
         self.rows_seen = 0;

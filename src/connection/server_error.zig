@@ -36,6 +36,8 @@ pub const StoredError = struct {
     texts: [fields_count][limits.error_field_bytes_max]u8 = undefined,
     lengths: [fields_count]?u16 = @splat(null),
     is_cut: bool = false,
+    /// What `lend` gave last.
+    lent: ServerError = undefined,
 
     pub fn store(self: *StoredError, report: *const wire.report.Report) void {
         self.sqlstate = report.state;
@@ -55,6 +57,12 @@ pub const StoredError = struct {
             @field(found, field.name) = if (@FieldType(ServerError, field.name) == []const u8) text orelse "" else text;
         }
         return found;
+    }
+
+    /// The same for an event, which holds the address alone: few events have an error, and each one is copied.
+    pub fn lend(self: *StoredError) *const ServerError {
+        self.lent = self.view();
+        return &self.lent;
     }
 
     fn copy(self: *StoredError, field: usize, bytes: []const u8) u16 {

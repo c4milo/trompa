@@ -148,7 +148,7 @@ pub const Done = struct {
     outcome: core.Outcome,
     rows_affected: u64,
     /// The last warning of the server. It can say that a commit is on no standby.
-    warning: ?ServerError,
+    warning: ?*const ServerError,
     /// Where the server was in its log after the request, when `RequestOptions.wants_position` asks for it. The change of
     /// the request is before that place. Null when the server did not say it, or when there is a warning.
     position: ?Position = null,
@@ -159,7 +159,7 @@ pub const Failure = struct {
     cause: core.Cause,
     outcome: core.Outcome,
     /// What the server said, when `cause` is `server` or `transaction_aborted`.
-    server: ?ServerError,
+    server: ?*const ServerError,
     span: *const Span,
 };
 

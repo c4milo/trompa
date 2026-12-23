@@ -503,6 +503,7 @@ caught. Where several tests fail, the table names the first.
 | N130 | `connection_send.zig` | a request that waited goes out with its first plan | "each scenario comes to what it expects" |
 | N131 | `connection_send.zig` | a COPY that is refused is not refused at once | "each scenario comes to what it expects" |
 | N132 | `write_cursor.zig` | two statements have one name | "each scenario comes to what it expects" |
+| N133 | `server_error.zig` | the address of an error leads to the error before it | "each scenario comes to what it expects" |
 
 Rows N34 and later were run on 2026-12-23, for what the pool needs of a connection. N1 to N33 were run again
 that day. N45, N66 and N71 need `zig build test-pool_test`, because only a pool makes such a request.

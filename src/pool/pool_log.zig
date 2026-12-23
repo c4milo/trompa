@@ -31,8 +31,8 @@ fn process_of(slot: *const ConnectionSlot) ?u32 {
     return key.process_id;
 }
 
-fn text_of(server: ?connection_module.ServerError) ?ServerText {
-    const found = if (server) |*found| found else return null;
+fn text_of(server: ?*const connection_module.ServerError) ?ServerText {
+    const found = server orelse return null;
     return .init(found.sqlstate, found.message);
 }
 

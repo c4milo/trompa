@@ -177,7 +177,7 @@ pub const Ledger = struct {
             },
             .failed => |*failed| {
                 request.final = .{ .cause = failed.cause, .outcome = failed.outcome, .at_ns = now_ns };
-                if (failed.server) |*server| try testing.expect(server.message.len > 0);
+                if (failed.server) |server| try testing.expect(server.message.len > 0);
             },
         }
     }

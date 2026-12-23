@@ -23,7 +23,7 @@ pub fn pop(self: *Connection, end: *const progress.End) Ended {
         .outcome = if (lacks_commit) .not_committed else end.outcome,
         .rows = end.rows,
         // The error that follows wrong types is the server's answer to a refused COPY.
-        .server = if (has_error_of_oldest(self) and end.cause != .type_mismatch) self.server_error.view() else null,
+        .server = if (has_error_of_oldest(self) and end.cause != .type_mismatch) self.server_error.lend() else null,
         .warning = take_warning(self),
     };
     self.queue_count -= 1;
@@ -32,9 +32,9 @@ pub fn pop(self: *Connection, end: *const progress.End) Ended {
     return ended;
 }
 
-pub fn take_warning(self: *Connection) ?ServerError {
+pub fn take_warning(self: *Connection) ?*const ServerError {
     defer self.has_warning = false;
-    return if (self.has_warning) self.warning.view() else null;
+    return if (self.has_warning) self.warning.lend() else null;
 }
 
 /// Whether the request is a commit that commits nothing: it rolls back, or the server has no transaction.
@@ -53,7 +53,7 @@ pub fn next_end(self: *Connection) *const Event {
         self.phase = .closed;
         return self.give(.{ .closed = .{
             .cause = self.close_cause,
-            .server = if (self.is_error_of_close) self.server_error.view() else null,
+            .server = if (self.is_error_of_close) self.server_error.lend() else null,
             .tls = self.tls_failure,
         } });
     }

@@ -342,7 +342,7 @@ fn hear_end(state: *State, slot: *const ConnectionSlot, request: *RequestSlot, e
 fn kind_of(request: *const RequestSlot, ended: *const connection_module.Ended) Event.Kind {
     const cause = ended.cause orelse cause_of_lost_rows(request) orelse
         return .{ .done = .{ .outcome = ended.outcome, .rows_affected = ended.rows, .warning = ended.warning, .span = &request.span } };
-    return .{ .failed = .{ .cause = cause_of(request, cause, ended), .outcome = ended.outcome, .server = if (ended.server) |server| server else null, .span = &request.span } };
+    return .{ .failed = .{ .cause = cause_of(request, cause, ended), .outcome = ended.outcome, .server = ended.server, .span = &request.span } };
 }
 
 /// The server ended the request before the pool could stop it, but the program does not have all rows. When the pool did not
@@ -363,7 +363,7 @@ fn cause_of(request: *const RequestSlot, cause: core.Cause, ended: *const connec
 
 /// A primary that became a standby refuses each write. The pool then looks for the new primary.
 pub fn retire_standby(state: *State, slot: *ConnectionSlot, ended: *const connection_module.Ended) void {
-    const server = if (ended.server) |*server| server else return;
+    const server = ended.server orelse return;
     if (server.sqlstate != .read_only_sql_transaction or state.config.require != .primary or slot.role != .primary) return;
     if (slot.transaction) |owner| if (state.memory.requests[owner].transaction.is_read_only) return;
     slot.is_retired = true;

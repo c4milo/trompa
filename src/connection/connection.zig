@@ -113,7 +113,7 @@ pub const Event = union(enum) {
     closed: Closed,
 };
 
-pub const PartEnded = struct { part: u8, cause: ?core.Cause, rows: u64, warning: ?ServerError };
+pub const PartEnded = struct { part: u8, cause: ?core.Cause, rows: u64, warning: ?*const ServerError };
 
 pub const Ended = struct {
     request: *const Request,
@@ -123,12 +123,12 @@ pub const Ended = struct {
     cause: ?core.Cause,
     outcome: core.Outcome,
     rows: u64,
-    server: ?ServerError,
+    server: ?*const ServerError,
     /// The last warning that the server sent while the request ran.
-    warning: ?ServerError,
+    warning: ?*const ServerError,
 };
 
-pub const Closed = struct { cause: CloseCause, server: ?ServerError, tls: ?tls.Failure };
+pub const Closed = struct { cause: CloseCause, server: ?*const ServerError, tls: ?tls.Failure };
 
 /// A request that the connection has and has not ended.
 pub const Pending = struct {

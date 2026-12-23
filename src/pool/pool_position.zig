@@ -112,7 +112,7 @@ pub fn ask_primary(state: *State, slot: *const ConnectionSlot, index: Index, end
     const running = &state.memory.requests[index];
     if (slot.connection.is_closing() or running.stop != null or !slot.connection.settings.is_standby) return false;
     // The request writes, and a program must not depend on who answers it.
-    if (ended.server) |*server| if (server.sqlstate == .read_only_sql_transaction) return false;
+    if (ended.server) |server| if (server.sqlstate == .read_only_sql_transaction) return false;
     running.use_primary();
     running.phase = .queued;
     running.connection = null;

@@ -361,8 +361,8 @@ pub const Event = struct {
         credential_wanted,           // §10. It is of no request, so `handle` is `.none`
     },
 };
-pub const Done = struct { outcome: Outcome, rows_affected: u64, warning: ?ServerError, span: *const Span, position: ?Position };
-pub const Failure = struct { cause: Cause, outcome: Outcome, server: ?ServerError, span: *const Span };
+pub const Done = struct { outcome: Outcome, rows_affected: u64, warning: ?*const ServerError, span: *const Span, position: ?Position };
+pub const Failure = struct { cause: Cause, outcome: Outcome, server: ?*const ServerError, span: *const Span };
 pub const Outcome = enum { committed, not_committed, in_transaction, unknown };
 pub const Cause = enum {
     server,              // `server` holds its error
@@ -1513,6 +1513,8 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
     would be more work and more settings, and the check at the read would still be needed.
 40. **Fewest connections, and no measure of speed.** To prefer the fastest replica would send all reads there until it is
     slow. An even count is easy to predict, and each pool keeps it without knowing of the others.
+41. **An event has the address of an error.** `ServerError` has 144 bytes, and almost no event has one. When an event held
+    the error itself, each query copied that space several times, for 6% of its instructions.
 
 ## 16. The owner's rulings
 

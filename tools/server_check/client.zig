@@ -114,7 +114,7 @@ pub fn ClientOf(comptime pool_options: trompa.PoolOptions) type {
             return check_failure(try self.end_of(handle), cause, outcome);
         }
 
-        pub fn expect_server_error(self: *Self, handle: trompa.Handle, sqlstate: trompa.SqlState) !trompa.ServerError {
+        pub fn expect_server_error(self: *Self, handle: trompa.Handle, sqlstate: trompa.SqlState) !*const trompa.ServerError {
             return check_server_error(try self.end_of(handle), sqlstate);
         }
 
@@ -245,7 +245,7 @@ pub fn check_failure(end: End, cause: trompa.Cause, outcome: trompa.Outcome) !tr
 }
 
 /// Expects that the server refused the request with this code, and that nothing changed.
-pub fn check_server_error(end: End, sqlstate: trompa.SqlState) !trompa.ServerError {
+pub fn check_server_error(end: End, sqlstate: trompa.SqlState) !*const trompa.ServerError {
     const failure = try check_failure(end, .server, .not_committed);
     const server = failure.server orelse return error.NoServerError;
     if (server.sqlstate == sqlstate) return server;
@@ -255,6 +255,6 @@ pub fn check_server_error(end: End, sqlstate: trompa.SqlState) !trompa.ServerErr
 
 pub fn print_failure(failure: *const trompa.Failure) void {
     std.debug.print("found {t}, {t}", .{ failure.cause, failure.outcome });
-    if (failure.server) |*server| std.debug.print(": {s} {s}", .{ server.sqlstate.to_text(), server.message });
+    if (failure.server) |server| std.debug.print(": {s} {s}", .{ server.sqlstate.to_text(), server.message });
     std.debug.print("\n", .{});
 }
