@@ -197,10 +197,10 @@ pub const Progress = struct {
 
     /// The parts that a set holds are parts of the request, and no part is in both sets.
     fn are_parts_valid(self: *const Progress) bool {
-        var all: Parts = .initEmpty();
-        all.setRangeValue(.{ .start = 0, .end = self.part_count }, true);
-        if (!self.unprepared.subsetOf(all) or !self.dynamic.subsetOf(all)) return false;
-        return self.unprepared.intersectWith(self.dynamic).count() == 0;
+        const all = (@as(u32, 1) << @intCast(self.part_count)) - 1;
+        const unprepared: u32 = self.unprepared.mask;
+        const dynamic: u32 = self.dynamic.mask;
+        return (unprepared | dynamic) & ~all == 0 and unprepared & dynamic == 0;
     }
 
     /// The server answers BEGIN before all else, or an error comes first.

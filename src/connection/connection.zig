@@ -341,11 +341,16 @@ pub const Connection = struct {
         connection_copy.refuse(self);
     }
 
+    /// Whether `next` has nothing to do. A pool asks each of its connections on each turn, and most of them wait for the
+    /// server or for a request.
+    pub fn is_quiet(self: *const Connection) bool {
+        return self.phase == .ready and self.input.is_quiet() and self.room.internal.phase == .none and !self.has_unwanted();
+    }
+
     /// The next event, or null when the connection waits for the socket or for a request. The event is valid until
     /// the next call.
     pub fn next(self: *Connection) ?*const Event {
-        // A pool asks each of its connections on each turn, and most of them wait for the server or for a request.
-        if (self.phase == .ready and self.input.is_quiet() and self.room.internal.phase == .none and !self.has_unwanted()) return null;
+        if (self.is_quiet()) return null;
         if (self.room.is_given()) self.end_room(self.room.is_empty());
         self.input.drop_messages(self.rows_bytes);
         self.rows_bytes = 0;

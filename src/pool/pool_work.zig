@@ -130,7 +130,7 @@ fn submit_bundle(state: *State, index: u8, owner: Index) void {
 /// Reads what the server sent, up to the next event for the program.
 pub fn advance(state: *State, index: u8) void {
     const slot = &state.memory.connections[index];
-    if (can_read(slot)) read_events(state, index);
+    if (can_read(slot) and !slot.connection.is_quiet()) read_events(state, index);
     if (slot.phase == .open and (!slot.has_session or slot.connection.is_closing())) slot.start_closing(state.now.monotonic_ns);
     if (slot.phase == .closed) connect.free_room(state, slot);
 }
