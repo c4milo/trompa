@@ -19,9 +19,13 @@ class Side:
 class ChangesTest(unittest.TestCase):
     def test_a_change_is_sure_when_each_machine_moved_past_each_one_before(self):
         for before, now, arrow in [([10, 11], [9.6, 9], ""), ([10, 11], [9.5, 9.4], "↓"), ([10, 11], [11.5, 12], ""), ([10, 11], [11.55, 12], "↑"), ([10], [10], "")]:
-            self.assertEqual(arrow, Change(before, now, is_less_better=True).arrow())
-        self.assertTrue(Change([10], [9], is_less_better=True).is_better)
-        self.assertFalse(Change([10], [9], is_less_better=False).is_better)
+            self.assertEqual(arrow, Change([[cost] for cost in before], [[cost] for cost in now], is_less_better=True).arrow())
+        self.assertTrue(Change([[10]], [[9]], is_less_better=True).is_better)
+        self.assertFalse(Change([[10]], [[9]], is_less_better=False).is_better)
+
+    def test_a_number_is_the_median_of_all_runs_as_in_the_chart(self):
+        change = Change([[10, 10, 10], [20]], [[5, 7, 9], [11]], is_less_better=True)
+        self.assertEqual((10, 8), (change.before, change.now))
 
     def test_only_one_processor_and_one_way_of_measuring_compare(self):
         self.assertEqual("10%", Changes(Side([9]), Side([10])).cost("one").share())
@@ -29,6 +33,13 @@ class ChangesTest(unittest.TestCase):
         self.assertIsNone(Changes(Side([9], method=2), Side([10])).cost("one"))
         self.assertIsNone(Changes(Side([9]), None).cost("one"))
         self.assertIsNone(Changes(Side([9]), Side([10])).cost("copy"))
+
+    def test_results_that_do_not_name_their_method_compare_in_throughput_alone(self):
+        now, before = Side([9]), Side([10])
+        for machine in now.machines + before.machines:
+            del machine["method"]
+        self.assertTrue(Changes(now, before).compares("throughput"))
+        self.assertFalse(Changes(now, before).compares("latency"))
 
     def test_a_rate_that_the_server_set_says_nothing_of_trompa(self):
         self.assertIsNotNone(Changes(Side([9]), Side([10])).rate("one"))

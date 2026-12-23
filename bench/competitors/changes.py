@@ -14,11 +14,13 @@ CHANGE_MIN = 0.05
 
 
 class Change:
-    """One number of trompa. `before` and `now` have its median on each machine."""
+    """One number of trompa. `before` and `now` have a list for each machine, with the number of each run.
+
+    The median is that of all runs, as in the chart. Whether the change is sure depends on the median of each machine."""
 
     def __init__(self, before, now, is_less_better):
-        self.before = statistics.median(before)
-        self.now = statistics.median(now)
+        self.before, self.now = (statistics.median(value for runs in side for value in runs) for side in (before, now))
+        before, now = ([statistics.median(runs) for runs in side] for side in (before, now))
         self.ratio = self.now / self.before
         self.is_sure = min(now) >= max(before) * (1 + CHANGE_MIN) or max(now) <= min(before) * (1 - CHANGE_MIN)
         self.is_better = (self.ratio < 1) == is_less_better
@@ -44,7 +46,10 @@ class Changes:
 
     def compares(self, part):
         """Whether `part` was measured in the same way, on the same processor."""
-        return self.previous is not None and len(self.now) > 0 and method(self.now[0], part) == method(self.before[0], part)
+        if self.previous is None or len(self.now) == 0:
+            return False
+        methods = {method(machine, part) for machine in self.now + self.before}
+        return len(methods) == 1 and None not in methods
 
     def cost(self, panel):
         return self.of_runs("throughput", lambda machine: machine["throughput"].get(panel, {}).get(TROMPA), cost_of, is_less_better=True)
@@ -69,9 +74,10 @@ class Changes:
         sides = [[runs_of(machine) for machine in side] for side in (self.before, self.now)]
         if not all(runs for side in sides for runs in side):
             return None
-        return Change(*([statistics.median(map(number, runs)) for runs in side] for side in sides), is_less_better)
+        return Change(*([list(map(number, runs)) for runs in side] for side in sides), is_less_better)
 
 
 def method(machine, part):
-    """The results of trompa 0.1.0 do not name it."""
-    return machine.get("method", {}).get(part, 1)
+    """The number of the method, or None when it is not known. The first results do not name it. Their throughput was
+    measured by method 1, and some of their latencies by method 1 and others by method 2."""
+    return machine.get("method", {"throughput": 1}).get(part)

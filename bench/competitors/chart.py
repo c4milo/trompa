@@ -148,7 +148,7 @@ def write_changes(changes, panels, latency):
               f"| trompa | {changes.tag} | Now | Change |", "| --- | --- | --- | --- |"]
     for label, words, unit, change in found:
         if change:
-            moved = f"{change.share()} {'more' if change.ratio > 1 else 'less'}"
+            moved = "none" if change.share() == "0%" else f"{change.share()} {'more' if change.ratio > 1 else 'less'}"
             lines.append(f"| {label} | {words(change.before)} {unit} | {words(change.now)} {unit} | {f'**{moved}**' if change.is_sure else moved} |".replace("  |", " |"))
     return lines
 
