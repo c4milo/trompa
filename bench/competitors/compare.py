@@ -35,7 +35,7 @@ LATENCY_PANELS = {"one": ("one", False), "many": ("many", False), "one_tls": ("o
 COPY_ROWS = 1000
 
 # Statements a second. A library goes on to the next rate when it held the one before.
-RATES = [2_000, 5_000, 10_000, 15_000, 20_000, 30_000, 40_000, 50_000]
+RATES = [1_000, 2_000, 5_000, 10_000, 15_000, 20_000, 30_000, 40_000, 50_000]
 P99_NS_MAX = 10_000_000
 RUN_SECONDS_MAX = 60
 CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
