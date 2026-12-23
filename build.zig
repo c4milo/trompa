@@ -67,7 +67,7 @@ pub fn build(b: *std.Build) void {
     // ReleaseSafe alone, and it declares no `-Doptimize`.
     const release = b.option(bool, "release", "Build ReleaseSafe rather than Debug") orelse false;
     const optimize: std.builtin.OptimizeMode = if (release) .ReleaseSafe else .Debug;
-    assert(optimize == .Debug or optimize == .ReleaseSafe);
+    assert(optimize != .Debug or !release);
 
     const graph = modules.add(b, target, optimize);
     // A program with another event loop turns this off, and then fetches neither rotor nor cocuyo.
