@@ -53,9 +53,11 @@ jobs:
           done
           export MANY_SQL='SELECT id, email, name, is_active, created_at FROM bench_users WHERE id >= $1 ORDER BY id LIMIT 100'
           export RAW_SQL='SELECT id, email, name, is_active, created_at FROM bench_users WHERE id = $1'
-          for mode in x; do
-            printf '#!/bin/sh\nif [ "$2" = many ]; then export RAW_SQL="$MANY_SQL"; fi\nRAW=%s exec "%s" "$@" 2>/dev/null\n' "$mode" "$PWD/out/raw" > "out/raw-$mode"
-            chmod +x "out/raw-$mode"; epoll+=("raw-$mode=out/raw-$mode")
+          for cost in "0 64 0 64" "600 64 0 64" "600 320 0 64" "0 64 60 64" "0 64 60 576" "600 320 60 576"; do
+            read -r code code_stride data data_stride <<< "$cost"
+            name="raw-c$code-$code_stride-d$data-$data_stride"
+            printf '#!/bin/sh\nRAW=umB RAW_CODE=%s RAW_CODE_STRIDE=%s RAW_DATA=%s RAW_DATA_STRIDE=%s exec "%s" "$@" 2>/dev/null\n' "$code" "$code_stride" "$data" "$data_stride" "$PWD/out/raw" > "out/$name"
+            chmod +x "out/$name"; epoll+=("$name=out/$name")
           done
           # shellcheck disable=SC2086 # Each word is a work.
           python3 bench/receive_cost/clients.py /usr/lib/postgresql/18/bin 13 1 $WORKS -- "${names[@]}" "${epoll[@]}" libpq=out/libpq_client
