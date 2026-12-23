@@ -36,12 +36,15 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
 }
 
 /// The modules `trompa_rotor` and `rotor`, which a program finds by their names. Null until Zig has fetched rotor and
-/// cocuyo. It then runs the build again.
+/// cocuyo.
 pub fn add_client(b: *std.Build, trompa: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) ?Client {
     const release = optimize == .ReleaseSafe;
+    // Both are asked for before either is looked at, so that Zig fetches them at once.
     const rotor_dependency = b.lazyDependency("rotor", .{ .target = target, .release = release });
-    const cocuyo = b.lazyDependency("cocuyo", .{ .target = target, .release = release }) orelse return null;
-    const rotor = (rotor_dependency orelse return null).module("rotor");
+    const cocuyo_dependency = b.lazyDependency("cocuyo", .{ .target = target, .release = release });
+    if (rotor_dependency == null or cocuyo_dependency == null) return put_empty_client(b);
+    const rotor = rotor_dependency.?.module("rotor");
+    const cocuyo = cocuyo_dependency.?;
     const client: Client = .{
         .trompa_rotor = create_module(b, target, optimize, "io/trompa_rotor.zig"),
         .rotor = rotor,
@@ -56,10 +59,18 @@ pub fn add_client(b: *std.Build, trompa: *std.Build.Module, target: std.Build.Re
     return client;
 }
 
+/// The client's modules with nothing in them. Zig fetches a lazy package only after every `build.zig` has run, and the one
+/// of the program asks for these modules by name. Zig then runs each `build.zig` again, with the packages.
+fn put_empty_client(b: *std.Build) ?Client {
+    for ([_][]const u8{ "trompa_rotor", "rotor" }) |name| put(b, name, b.createModule(.{}));
+    return null;
+}
+
 /// Gives `trompa_rotor` and the resolver in it the rotor of the program, so that the program has one.
 pub fn use_rotor(trompa_rotor: *std.Build.Module, rotor: *std.Build.Module) void {
     trompa_rotor.addImport("rotor", rotor);
-    trompa_rotor.import_table.get("cocuyo_rotor").?.addImport("rotor", rotor);
+    // The module is empty until Zig has fetched the resolver.
+    if (trompa_rotor.import_table.get("cocuyo_rotor")) |resolver| resolver.addImport("rotor", rotor);
 }
 
 fn put(b: *std.Build, name: []const u8, module: *std.Build.Module) void {

@@ -3,6 +3,8 @@
 #
 #   - `test`: `zig build test`, on macOS arm64, Linux x86-64 and Linux arm64, in Debug and ReleaseSafe. On Linux
 #     also the tests of `bench/competitors/`, which need Python alone.
+#   - `install`: `zig build` in `examples/consumer/`, as the first build of a new project. `zig build test` builds it too,
+#     but trompa's own build has fetched rotor and cocuyo by then.
 #   - `servers`: `tools/check_servers.py`, against PostgreSQL 15 to 19 from the PostgreSQL project's packages.
 #   - `verify`: `zig build verify`, the sapo proofs. sapo's build fetches the model checker CBMC.
 #   - `tla`: `zig build tla`, the TLA+ models. The Java of the runner runs TLC, whose SHA-256 is pinned.
@@ -43,6 +45,24 @@ jobs:
       - name: The charts of the comparison
         if: runner.os == 'Linux'
         run: python3 -B -m unittest discover -s bench/competitors
+
+  install:
+    name: A new project installs trompa
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/zig
+      - name: The first build, with no package in the cache
+        working-directory: examples/consumer
+        run: |
+          for option in -Down-rotor=false -Down-rotor=true; do
+            # Zig 0.16.0 does not make the directory `tmp/` of an empty cache (.github/actions/zig).
+            mkdir -p "$RUNNER_TEMP/cache$option/tmp"
+            rm -rf zig-pkg .zig-cache zig-out
+            zig build --global-cache-dir "$RUNNER_TEMP/cache$option" "$option"
+            test -x zig-out/bin/app
+          done
 
   servers:
     name: PostgreSQL 15 to 19

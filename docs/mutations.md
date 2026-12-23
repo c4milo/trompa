@@ -974,6 +974,8 @@ With the change, the comparison of `bench/competitors/` failed on such a machine
 | D104 | `driver.zig` | the loop does not get the send that the socket did not take | "a send waits in the loop while the socket is full, and each byte comes once and in order" |
 | D105 | `driver.zig` | a send that the socket took in part counts as whole | "a send waits in the loop while the socket is full, and each byte comes once and in order" |
 | D106 | `send_now.zig` | a send to a stream that broke raises the signal that ends the program | "a stream that breaks fails the receive and the send" |
+| D107 | `build/modules.zig` | the client has no modules until rotor and cocuyo are there | the first build of examples/consumer with an empty cache, CI's job `install` |
+| D108 | `build/modules.zig` | `use_rotor` takes it that the resolver is there | the same, with `-Down-rotor=true` |
 
 ## Real servers
 
