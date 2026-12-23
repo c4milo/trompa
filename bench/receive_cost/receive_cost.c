@@ -21,13 +21,13 @@
 #include <unistd.h>
 #define N 16
 #define IN 32768
-static int REQ, RESP;
+static int REQ, RESP; static double spin = 14e-6;
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
 static double cpu(int k) { struct rusage u; getrusage(RUSAGE_SELF, &u); double a = u.ru_utime.tv_sec + u.ru_utime.tv_usec * 1e-6, b = u.ru_stime.tv_sec + u.ru_stime.tv_usec * 1e-6; return k == 0 ? a + b : k == 1 ? a : b; }
 static int fds[N]; static pid_t kids[N]; static int servers;
 static void serve(int fd) {
   static char b[IN]; cpu_set_t s; CPU_ZERO(&s); for (int i = 1; i < servers + 1; i++) CPU_SET(i, &s); sched_setaffinity(0, sizeof s, &s);
-  for (;;) { ssize_t n = recv(fd, b, sizeof b, 0); if (n <= 0) _exit(0); double e = now() + 14e-6; while (now() < e); if (send(fd, b, RESP, MSG_NOSIGNAL) != RESP) _exit(0); }
+  for (;;) { ssize_t n = recv(fd, b, sizeof b, 0); if (n <= 0) _exit(0); double e = now() + spin; while (now() < e); if (send(fd, b, RESP, MSG_NOSIGNAL) != RESP) _exit(0); }
 }
 static void connect_all(void) {
   int l = socket(AF_INET, SOCK_STREAM, 0); struct sockaddr_in a = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)}; bind(l, (void *)&a, sizeof a); listen(l, N); socklen_t z = sizeof a; getsockname(l, (void *)&a, &z); int one = 1;
@@ -57,7 +57,7 @@ static void burn(void) { if (work > 0) { double e = now() + work; while (now() <
 static int over(void) { static int warm = 0; double t = now(); if (!warm && t - t0 > 0.2) { warm = 1; t0 = t; c0 = cpu(0); u0 = cpu(1); s0 = cpu(2); done = 0; e0 = enters; } return warm && t - t0 > secs; }
 #define HAS(w) (!!strstr(k, w))
 int main(int c, char **v) {
-  const char *k = v[1]; secs = atof(v[2]); work = atof(v[3]) * 1e-6; REQ = atoi(v[4]); RESP = atoi(v[5]); servers = c > 6 ? atoi(v[6]) : 3; (void)c; connect_all(); cpu_set_t s; CPU_ZERO(&s); CPU_SET(0, &s); sched_setaffinity(0, sizeof s, &s); t0 = now(); tmo = HAS("tmo"); arg.ts = (uintptr_t)&ts;
+  const char *k = v[1]; secs = atof(v[2]); work = atof(v[3]) * 1e-6; REQ = atoi(v[4]); RESP = atoi(v[5]); servers = 3; if (c > 6) spin = atof(v[6]) * 1e-6; connect_all(); cpu_set_t s; CPU_ZERO(&s); CPU_SET(0, &s); sched_setaffinity(0, sizeof s, &s); t0 = now(); tmo = HAS("tmo"); arg.ts = (uintptr_t)&ts;
   if (HAS("epoll")) {
     int e = epoll_create1(0), attempt = HAS("attempt"), shot = HAS("shot"); for (int i = 0; i < N; i++) { struct epoll_event x = {.events = EPOLLIN | (shot ? EPOLLONESHOT : 0), .data.u32 = i}; epoll_ctl(e, EPOLL_CTL_ADD, fds[i], &x); send(fds[i], out[i], REQ, MSG_NOSIGNAL); }
     struct epoll_event x[N];

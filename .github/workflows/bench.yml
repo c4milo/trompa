@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2, 3, 4]
+        machine: [1, 2]
     steps:
       - uses: actions/checkout@v7
       - name: Measure
@@ -30,5 +30,4 @@ jobs:
           lscpu | grep "Model name"; uname -r
           gcc -O2 -o receive_cost bench/receive_cost/receive_cost.c
           # shellcheck disable=SC2086 # Each word is a variant.
-          python3 bench/receive_cost/run.py ./receive_cost 9 1 1 90 230 $VARIANTS
-          python3 bench/receive_cost/run.py ./receive_cost 5 1 4 90 9500 $VARIANTS
+          for server in 25 40 60; do python3 bench/receive_cost/run.py ./receive_cost 7 1 1 90 230 $server $VARIANTS; done

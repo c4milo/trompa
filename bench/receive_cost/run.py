@@ -1,14 +1,14 @@
-"""run.py <program> <rounds> <seconds> <work us> <request> <response> <variant>...: medians, the variants in turns"""
+"""run.py <program> <rounds> <seconds> <work us> <request> <response> <server us> <variant>...: medians, the variants in turns"""
 import statistics, subprocess, sys
-program, rounds, *shape = sys.argv[1:7]
-variants = sys.argv[7:]
+program, rounds, *shape = sys.argv[1:8]
+variants = sys.argv[8:]
 found = {variant: [] for variant in variants}
 for _ in range(int(rounds)):
     for variant in variants:
         done = subprocess.run([program, variant, *shape], capture_output=True, text=True)
         if done.returncode: print(variant, done.returncode, done.stderr.strip()); continue
         found[variant].append([float(word) for word in done.stdout.split()])
-print("work %s us, %s bytes out, %s bytes in" % tuple(shape[1:]))
+print("work %s us, %s bytes out, %s bytes in, server %s us" % tuple(shape[1:]))
 for variant, runs in found.items():
     if not runs: continue
     m = [statistics.median(run[i] for run in runs) for i in range(6)]
