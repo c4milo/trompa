@@ -349,7 +349,12 @@ fn end_resolver(self: anytype) void {
 fn tick(self: anytype) WaitError!void {
     self.loop.wait_until(run_driver(self));
     const count = try self.loop.tick(&self.events, rotor.constants.wait_ns_max);
-    for (self.events[0..count]) |event| if (!apply_event(self, event)) return error.EventOfAnotherPart;
+    // The client's own events come but once, so it takes each one before it fails.
+    var has_other = false;
+    for (self.events[0..count]) |event| {
+        if (!apply_event(self, event)) has_other = true;
+    }
+    if (has_other) return error.EventOfAnotherPart;
 }
 
 test "a timeout becomes a time, whatever its size" {

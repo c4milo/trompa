@@ -180,6 +180,19 @@ test "a wait on a loop that has something else fails, and the time is that of th
     try finish_alone();
 }
 
+test "a wait that fails loses no event of the client" {
+    try init_alone("127.0.0.1");
+    // This part connects to the same port first, so its event comes before those of the client, and in the same tick.
+    const other_socket = try rotor.sync.open_socket(.ipv4);
+    defer rotor.sync.close_now(other_socket);
+    const address: rotor.Address = .ipv4(constants.loopback_ipv4.bytes[0..rotor.Address.ipv4_bytes].*, endpoints[0].port);
+    try testing.expectEqual(1, loop.submit(&.{.connect(constants.other_tag, other_socket, &address)}, &.{}));
+    _ = try client.submit(fixtures.Select, .{}, .{ .timeout = .fromSeconds(5) });
+    try testing.expectError(error.EventOfAnotherPart, client.wait());
+    try testing.expectEqual(0, loop.in_flight());
+    try finish_alone();
+}
+
 test "a client reads the machine's name servers when it has a name and the program gives none" {
     try init_alone("db.invalid");
     try testing.expect(client.internal.resolver.config.servers.len > 0);

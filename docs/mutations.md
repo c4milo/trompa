@@ -596,6 +596,7 @@ With the change, the comparison of `bench/competitors/` failed on such a machine
 | D65 | `known_names.zig` | a machine with no hosts file fails | "a machine with no hosts file has no names of it" |
 | D66 | `known_names.zig` | a line that is too long ends the file | "a text that is an address, a name of the file and localhost need no name server" |
 | D67 | `client.zig` | a client leaves its thread in the other mode on arm64 | "a client puts its thread in the mode that AES needs on arm64" |
+| D68 | `client.zig` | a wait stops at the event of another part, and drops those that come after it | "a wait that fails loses no event of the client" never ends |
 
 ## Real servers
 
