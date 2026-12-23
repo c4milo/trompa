@@ -63,6 +63,7 @@ pub fn add(b: *std.Build, options: Options) void {
     const check = b.addExecutable(.{ .name = "check_examples", .root_module = check_module });
     const programs = add_examples(b, options, imports);
     add_server_check(b, options, imports);
+    if (options.target.result.os.tag == .linux) add_competitors(b, options, imports);
     add_consumer(b, options);
     add_excerpts(b, options);
     for (backends) |backend| {
@@ -100,6 +101,24 @@ fn add_server_check(b: *std.Build, options: Options, imports: []const Import) vo
     // A change that the checks do not compile with is found without a server.
     options.test_step.dependOn(&program.step);
     b.step("server-check", "Build the program that tools/check_servers.py runs, into zig-out/bin").dependOn(&b.addInstallArtifact(program, .{}).step);
+}
+
+/// trompa's side of the comparison with other libraries, and the load generator. bench/competitors/compare.py runs
+/// them, on Linux alone.
+fn add_competitors(b: *std.Build, options: Options, imports: []const Import) void {
+    const common = modules.create_module(b, options.target, options.optimize, "examples/common.zig");
+    add_imports(common, imports);
+    const client = modules.create_module(b, options.target, options.optimize, "bench/competitors/trompa/client.zig");
+    add_imports(client, imports);
+    client.addImport("common", common);
+    const load = modules.create_module(b, options.target, options.optimize, "bench/competitors/load/load.zig");
+    const install = b.step("competitors", "Build trompa's side of bench/competitors/compare.py, into zig-out/bin");
+    for ([_][]const u8{ "trompa_client", "load" }, [_]*std.Build.Module{ client, load }) |name, module| {
+        const program = b.addExecutable(.{ .name = name, .root_module = module });
+        // A change that a program does not compile with is found without a comparison.
+        options.test_step.dependOn(&program.step);
+        install.dependOn(&b.addInstallArtifact(program, .{}).step);
+    }
 }
 
 /// Follows the README's steps to install trompa: examples/consumer depends on this tree and builds an example, once

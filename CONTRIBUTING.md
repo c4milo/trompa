@@ -63,7 +63,7 @@ CI runs all of these on each pull request, with shorter fuzz runs.
 | [src/](src) | The library, with one directory for each module |
 | [io/](io) | The client on rotor, and its tests on real sockets |
 | [examples/](examples) | Whole programs. The code in the README comes from them |
-| [bench/](bench) | The benchmarks, and the counts of their instructions |
+| [bench/](bench) | The benchmarks, the counts of their instructions, and the comparison with other libraries |
 | [spec/](spec) | The sapo proofs and the TLA+ models |
 | [tools/](tools) | The linters, the recorders, and the checks against real servers |
 | [docs/](docs) | The design, the table of mutations, and the protocol's documentation |

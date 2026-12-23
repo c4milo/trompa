@@ -1,0 +1,14 @@
+.{
+    .name = .pg_zig_client,
+    .version = "0.0.0",
+    .fingerprint = 0x6a9221c78c085b6e,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        // The latest commit on 2026-12-22, because pg.zig makes no releases.
+        .pg = .{
+            .url = "git+https://github.com/karlseguin/pg.zig#59e71ce87238b29a67b897e553d2b97db2cea75c",
+            .hash = "pg-0.0.0-Wp_7ge14BwBOMOyvr9KuSEvtpuV_NcASU5B3t-zxVa0G",
+        },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "client.zig", "constants.zig" },
+}

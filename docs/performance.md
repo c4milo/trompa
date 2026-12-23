@@ -1,0 +1,78 @@
+# How trompa compares with other PostgreSQL libraries
+
+`bench/competitors/` runs trompa and seven other libraries against one real server, and measures the same work with
+each of them. This page says what is measured and how, so that you can judge the numbers or measure them again. The
+[README](../README.md#performance) shows the charts.
+
+Each number is of one machine, one version of each library, and the work below. Your program does other work, so
+measure it too.
+
+## The libraries
+
+| Library | Language | How the program uses it |
+| --- | --- | --- |
+| trompa | Zig | `trompa_rotor.Client` on one rotor loop |
+| [libpq](https://www.postgresql.org/docs/current/libpq.html) | C | Its calls that do not block, on `epoll` |
+| [tokio-postgres](https://github.com/sfackler/rust-postgres) | Rust | One task for each connection, on tokio's runtime of one thread |
+| [pg.zig](https://github.com/karlseguin/pg.zig) | Zig | One thread for each connection, because its calls block |
+| [pgx](https://github.com/jackc/pgx) | Go | One goroutine for each connection |
+| [Postgres.js](https://github.com/porsager/postgres) | JavaScript | Its own pool, on Node |
+| [node-postgres](https://github.com/brianc/node-postgres) | JavaScript | One `pg.Client` for each connection, on Node |
+| [asyncpg](https://github.com/MagicStack/asyncpg) | Python | One task for each connection, on uvloop |
+
+`bench/competitors/libraries.py` builds each program. The file of each library's package manager pins its version, and
+the results name it.
+
+## The work
+
+Each program has 16 connections, and prepares its statement once on each. It reads each value of each row into a value
+of its language. The table has 10,200 rows of five columns: an `int4`, two texts, a `bool` and a `timestamptz`.
+
+| Name | One statement |
+| --- | --- |
+| `one` | Reads one row by its key |
+| `batch` | The same, but 16 of them go to the server in one round trip. pg.zig and asyncpg have no call for that |
+| `many` | Reads 100 rows by a range of keys |
+| `one_tls` | The same as `one`, over TLS 1.3 with the check of the certificate |
+
+## How it is measured
+
+- **One core for each side.** The program has core 0 alone. The server has the other cores of the same machine, so no
+  network is between them.
+- **In turns.** A round runs each library once. So a slow minute of the machine meets all of them. The charts show the
+  median of the rounds, and the tables also show how far the rounds lie apart.
+- **CPU time and throughput.** Each connection sends its next statement when it has the answer of the last one. The CPU
+  time is that of the program's process, in user space and in the kernel, from the first statement to the last one.
+- **Latency.** A load generator on a core of its own asks the program for statements at a fixed rate, as the callers of
+  a server do. The time of a statement runs from the instant at which it was due. So a program that falls behind pays
+  for the wait. The rate goes up until one library has a 99th percentile of 10 ms or more. The chart shows the last
+  rate that every library held.
+
+## What the numbers do not say
+
+- **The server is on the same machine.** With a network between them, the time of each answer is longer, and the CPU
+  time of the library is the smaller part of it.
+- **`fsync` is off** at the server, and the work only reads. So the numbers say nothing of writes.
+- **A library that used less than its core** waited for the server. Its throughput is then a lower bound, and the chart
+  marks it with ≥.
+- **Programs differ in more than the library.** Node, Go and Python also run their own runtimes and collect garbage.
+  That is a part of what their users pay, so it counts.
+- **A batch is not the same in each library.** In trompa, libpq, pgx and Postgres.js, the 16 statements are one
+  transaction. tokio-postgres and node-postgres make a transaction of each one, which costs them more messages.
+
+## Measure it again
+
+You need Linux with four cores, PostgreSQL 18 with libpq's headers, Zig 0.16, Go, Rust, Node and Python. pg.zig also
+needs Zig 0.17, which the variable `PG_ZIG_ZIG` names. Run it as a user that is not root, on a machine that does
+nothing else:
+
+```bash
+PG_ZIG_ZIG=/path/to/zig-0.17/zig python3 bench/competitors/compare.py --build /usr/lib/postgresql/18/bin results.json
+python3 bench/competitors/chart.py results.json charts
+```
+
+It takes about 45 minutes. `--quick` takes about 5, and shows only that everything works. `--only` and `--panel` choose
+a library and a kind of work.
+
+The workflow [bench.yml](../.github/workflows/bench.yml) does the same on GitHub's arm64 machine, on each release tag
+and by hand. Its artifact holds the results, the tables and the charts.

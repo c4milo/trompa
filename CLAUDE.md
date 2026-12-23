@@ -94,6 +94,8 @@ consumer alone.
 - Each `zig` block of `README.md` is an excerpt of a file of `examples/`, and `tools/readme_examples.zig` checks it.
   To change the block, change the program first.
 - `bench/` holds the cases of the benchmark, and the counts of their instructions in `bench/*.zon`.
+- `bench/competitors/` compares trompa with other libraries, against a real server. `docs/performance.md` says how.
+  Those programs are never linked with trompa, and no code of the library comes from another client.
 - `tools/` holds the linters, the recorders, and the checks of the examples and of real servers. The library
   never links them. `spec/` holds the proofs.
 - Each module has its own `limits.zig` and `constants.zig` when it has limits or constants.
@@ -127,6 +129,8 @@ consumer alone.
 - `zig build bench [-- <text>]`: the time of each case of `bench/`, or of those whose names hold the text.
 - `zig build instructions`: each case, held to its count of instructions. It needs Linux and valgrind 3.22, which
   counted the files. `zig build instructions-rewrite` writes them anew, and the commit then says why they moved.
+- `python3 bench/competitors/compare.py --build <PostgreSQL's bin directory> <file>`: the comparison, on Linux with
+  four cores. `python3 bench/competitors/chart.py <file> <directory>` draws it. The workflow `bench` runs both.
 - `zig build fuzz -- [<count> [<first seed>]]`: gives the decoder of `wire` broken messages. Run it for
   an hour after a change to `wire`. `zig build test` runs the first 20,000 seeds.
 - `zig build fuzz-connection -- [<count> [<first seed>]]`: joins a connection with the simulated server,

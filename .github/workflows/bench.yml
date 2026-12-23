@@ -1,0 +1,61 @@
+# The comparison of trompa with other PostgreSQL libraries: bench/competitors/compare.py, which a person on Linux with
+# four cores runs for the same answer. It runs on each release tag, and when a person starts it by hand.
+#
+# The runner is the one of colibri's comparison, an arm64 machine with four cores of its own, so the numbers of one run
+# compare. No number of one run compares with a number of another. The artifact holds the results and the charts.
+# docs/performance.md says how to put them into the README.
+name: bench
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      quick:
+        description: "Measure for one second each, to see that everything works"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  # The Zig that builds pg.zig alone, whose main branch needs it.
+  PG_ZIG_VERSION: 0.17.1
+  PG_ZIG_SHA256: a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795
+
+jobs:
+  compare:
+    name: bench/competitors/compare.py
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/zig
+      - name: Install PostgreSQL 18 and libpq
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q postgresql-common
+          echo 'create_main_cluster = false' | sudo tee /etc/postgresql-common/createcluster.conf
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -q postgresql-18 libpq-dev python3-venv
+      - name: Install the Zig of pg.zig
+        run: |
+          name="zig-aarch64-linux-$PG_ZIG_VERSION"
+          curl -fsSL --retry 5 --retry-all-errors "https://ziglang.org/download/$PG_ZIG_VERSION/$name.tar.xz" -o "$RUNNER_TEMP/zig.tar.xz"
+          echo "$PG_ZIG_SHA256  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
+          echo "PG_ZIG_ZIG=$RUNNER_TEMP/$name/zig" >> "$GITHUB_ENV"
+      - name: Build the programs, and run them in turns
+        env:
+          QUICK: ${{ inputs.quick && '--quick' || '' }}
+        run: python3 bench/competitors/compare.py --build $QUICK /usr/lib/postgresql/18/bin results.json
+      - name: Draw the charts
+        run: |
+          python3 bench/competitors/chart.py results.json charts --source "GitHub Actions run $GITHUB_RUN_ID."
+          cat charts/results.md >> "$GITHUB_STEP_SUMMARY"
+          mv results.json charts/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: charts
+          path: charts
