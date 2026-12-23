@@ -13,6 +13,8 @@ pub const Options = struct {
     session: sim.server.Options = .{},
     /// Null for a server that takes no TLS.
     tls: ?sim.session.Tls = null,
+    /// The database of the primary, for a server that is its replica. Null for a server with a database of its own.
+    database: ?*sim.Database = null,
     /// A port of 0 is one that the kernel chooses.
     address: rotor.Address = .ipv4(constants.loopback_ipv4, 0),
     /// The high half of the `user_data` of its operations. Two servers on one loop have two.
@@ -128,7 +130,7 @@ pub const Server = struct {
         self.connections += 1;
         var session_options = self.options.session;
         session_options.process_id = self.connections;
-        try peer.session.init(self.options.script, &self.database, session_options, if (self.options.tls) |*tls| tls else null);
+        try peer.session.init(self.options.script, self.options.database orelse &self.database, session_options, if (self.options.tls) |*tls| tls else null);
     }
 
     fn receive(self: *Server, index: u8, count: u32, now_ns: u64) !void {

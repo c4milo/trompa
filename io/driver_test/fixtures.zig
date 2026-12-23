@@ -33,6 +33,12 @@ pub const script: []const sim.Answer = &.{
     .{ .sql = "INSERT standby", .tag = "INSERT 0 1", .writes = true, .standby_ns = 60 * second_ns },
     .{ .sql = LoadItems.sql, .copy = .from_client, .columns = id_columns, .writes = true },
     .{ .sql = LoadItems.check.sql, .columns = id_columns },
+    .{
+        .sql = "SELECT (CASE WHEN pg_is_in_recovery() THEN pg_last_wal_replay_lsn() ELSE pg_current_wal_insert_lsn() END - '0/0'::pg_lsn)::int8",
+        .columns = &.{.{ .name = "int8", .type_id = int8_id }},
+        .gives_position = true,
+        .tag = "SELECT 1",
+    },
     .{ .sql = copy_items, .copy = .to_client, .columns = id_columns, .rows = &.{ &.{"1\n"}, &.{"2\n"} }, .tag = "COPY 2" },
 };
 

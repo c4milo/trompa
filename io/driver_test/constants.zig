@@ -22,6 +22,9 @@ pub const other_tag: u16 = 0x7068;
 pub const client_connections: usize = 2;
 pub const client_requests: usize = 4;
 
+/// A server, and in some tests its replica.
+pub const servers_count: u32 = 2;
+
 /// The rounds of the loop in which nothing must come.
 pub const quiet_ticks: usize = 20;
 

@@ -17,8 +17,8 @@ const restart_order = "restart\n";
 /// Kill the primary, and make the standby the new one.
 const promote_order = "promote\n";
 
-fn give_order(client: *Client, order: []const u8) !void {
-    try std.Io.File.stdout().writeStreamingAll(client.io, order);
+pub fn give_order(io: std.Io, order: []const u8) !void {
+    try std.Io.File.stdout().writeStreamingAll(io, order);
 }
 
 /// Waits until a session of the server waits for what `event` names.
@@ -61,7 +61,7 @@ const Loss = struct {
 
 fn lose(client: *Client, handle: trompa.Handle, loss: Loss) !void {
     try wait_for_session(client, loss.event);
-    try give_order(client, restart_order);
+    try give_order(client.io, restart_order);
     _ = try client.expect_failure(handle, .connection, loss.outcome);
     _ = try find_session(client);
     try testing.expectEqual(loss.is_there, try client.read(statements.HasItem, .{ .id = loss.id }));
@@ -73,22 +73,22 @@ fn find_session(client: *Client) !i32 {
     for (0..tries_max) |_| {
         if (client.now_ns() > end_ns) break;
         const handle = try client.submit(statements.Session, .{});
-        if (try session_of(client, handle)) |session| return session;
+        if (try value_of(client, statements.Session, handle)) |session| return session;
     }
     return error.NoServer;
 }
 
-/// Null when the request found no server, or lost it.
-fn session_of(client: *Client, handle: trompa.Handle) !?i32 {
-    var session: ?i32 = null;
+/// The only value that a request reads, or null when it found no server, or lost it.
+pub fn value_of(client: anytype, comptime S: type, handle: trompa.Handle) !?@FieldType(S.Row, "value") {
+    var value: ?@FieldType(S.Row, "value") = null;
     for (0..tries_max) |_| {
         const event = try client.next();
         if (event.handle != handle) return error.OtherRequest;
         switch (event.kind) {
-            .rows => |rows| while (try rows.next(statements.Session)) |row| {
-                session = row.value;
+            .rows => |rows| while (try rows.next(S)) |row| {
+                value = row.value;
             },
-            .done => return session,
+            .done => return value,
             .failed => return null,
             .copy_writable, .copy_data, .listening, .notification, .credential_wanted => return error.UnexpectedEvent,
         }
@@ -102,7 +102,7 @@ pub fn change_server(client: *Client, primary_port: u16, standby_port: u16) !voi
     try testing.expectEqual(@as(i32, primary_port), try find_session(client));
     try request_checks.set_standby(client, "*");
     _ = try client.expect_done(try client.submit(statements.InsertItem, .{ .id = 200 }), .committed);
-    try give_order(client, promote_order);
+    try give_order(client.io, promote_order);
     // The pool can still have a session with the server that dies.
     for (0..tries_max) |_| {
         if (try find_session(client) == standby_port) break;

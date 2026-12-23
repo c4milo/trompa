@@ -4,6 +4,7 @@
 //!
 //! - `PGHOST` is the name of the server, and its certificate must carry it. `PGHOSTADDR` is its address, for a server
 //!   that no name server knows.
+//!   Each of them can be a list with commas, for a primary and its replicas. `PGPORT` is then one port, or a list too.
 //! - `PGPORT`, `PGDATABASE`, `PGUSER` and `PGPASSWORD` are what they say.
 //! - `PGSSLROOTCERT` is a file with the certificate of the authority that signed the server's.
 //! - `PGSSLMODE` is `verify-full`, which is the default here, or `disable`. Use `disable` for a server on your own
@@ -19,6 +20,9 @@ const loop_options: rotor.Loop.Options = .{ .operations = 256 };
 /// The longest file of certificates, and the most certificates in it.
 const certificate_bytes_max = 65_536;
 const certificates_max = 16;
+/// The most servers in `PGHOST`.
+const endpoints_max = 4;
+const port_default = 5432;
 /// The longest texts of a `DATABASE_URL`.
 const url_bytes_max = 4096;
 
@@ -37,7 +41,7 @@ pub fn start_loop(loop: *rotor.Loop, init: std.process.Init) !void {
 pub const Settings = struct {
     url: trompa.ConnectionUrl,
     url_texts: [url_bytes_max]u8,
-    endpoints: [1]trompa.Endpoint,
+    endpoints: [endpoints_max]trompa.Endpoint,
     file: [certificate_bytes_max]u8,
     certificates: [certificate_bytes_max]u8,
     anchors: [certificates_max]trompa.tls.Anchor,
@@ -47,20 +51,28 @@ pub const Settings = struct {
     pub fn read(settings: *Settings, init: std.process.Init) !void {
         const environment = init.environ_map;
         if (environment.get("DATABASE_URL")) |text| return settings.read_url(init, text);
-        const name = environment.get("PGHOST") orelse return error.NoHost;
-        settings.endpoints = .{.{
-            .host = .{ .name = environment.get("PGHOSTADDR") orelse name },
-            .port = if (environment.get("PGPORT")) |text| try std.fmt.parseInt(u16, text, 10) else 5432,
-            // An address is no name, so the certificate must carry this one.
-            .server_name = name,
-        }};
         settings.config = .{
-            .endpoints = &settings.endpoints,
+            .endpoints = try settings.read_endpoints(environment),
             .user = environment.get("PGUSER") orelse return error.NoUser,
             .database = environment.get("PGDATABASE"),
             .auth = .{ .scram = .{ .password = environment.get("PGPASSWORD") orelse return error.NoPassword } },
             .tls = try settings.read_tls(init),
         };
+    }
+
+    fn read_endpoints(settings: *Settings, environment: *const std.process.Environ.Map) ![]const trompa.Endpoint {
+        const text = environment.get("PGHOST") orelse return error.NoHost;
+        var names = std.mem.splitScalar(u8, text, ',');
+        var addresses = std.mem.splitScalar(u8, environment.get("PGHOSTADDR") orelse text, ',');
+        var ports = std.mem.splitScalar(u8, environment.get("PGPORT") orelse "", ',');
+        var port: u16 = port_default;
+        for (&settings.endpoints, 0..) |*endpoint, count| {
+            const name = names.next() orelse return settings.endpoints[0..count];
+            if (ports.next()) |digits| port = if (digits.len == 0) port_default else try std.fmt.parseInt(u16, digits, 10);
+            // An address is no name, so the certificate must carry the name.
+            endpoint.* = .{ .host = .{ .name = addresses.next() orelse return error.NoAddress }, .port = port, .server_name = name };
+        }
+        return if (names.next() == null) &settings.endpoints else error.TooManyHosts;
     }
 
     fn read_url(settings: *Settings, init: std.process.Init, text: []const u8) !void {

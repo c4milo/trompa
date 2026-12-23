@@ -48,8 +48,8 @@ The design adds three things to the brief, because a general library needs them:
 - A script of several statements, for a schema migration (§16 ruling 3).
 
 Version 0.2.0 adds COPY, in both directions (§4, "COPY"), the notifications of other sessions (§4, "LISTEN and
-NOTIFY"), what a log and a tracer need (§4, "Logs and traces"), and logins with a token or with a password that
-changes (§10, "Tokens and passwords that change").
+NOTIFY"), what a log and a tracer need (§4, "Logs and traces"), logins with a token or with a password that
+changes (§10, "Tokens and passwords that change"), and reads from replicas (§9, "Replicas").
 
 Left out: replication, an ORM, MD5, GSSAPI, client certificates and Unix sockets. §15 decision 14 says how the design
 leaves room for the first one.
@@ -215,6 +215,9 @@ pub const RequestOptions = struct {
     token: u64 = 0,                                // the caller's own value
     timeout: std.Io.Duration = .fromSeconds(30),
     flow: trompa.Flow = .automatic,
+    server: trompa.ServerRole = .primary,          // or `.replica` (§9)
+    after: ?trompa.Position = null,                // what the answer must have (§9)
+    wants_position: bool = false,
 };
 ```
 
@@ -323,10 +326,15 @@ pub const RequestOptions = struct {
     token: u64 = 0,            // the caller's own value, which every event of the request carries
     deadline_ns: u64,          // absolute and monotonic; there is no default
     flow: Flow = .automatic,
+    server: ServerRole = .primary, // or `.replica` (§9, "Replicas")
+    after: ?Position = null,       // §9, "Reads after a write"
+    wants_position: bool = false,
 };
 
 pub const BeginOptions = struct {
     deadline_ns: u64,          // of the whole transaction
+    server: ServerRole = .primary,
+    after: ?Position = null,
     isolation: enum { default, read_committed, repeatable_read, serializable } = .default,
     is_read_only: bool = false,
     is_deferrable: bool = false,
@@ -353,7 +361,7 @@ pub const Event = struct {
         credential_wanted,           // §10. It is of no request, so `handle` is `.none`
     },
 };
-pub const Done = struct { outcome: Outcome, rows_affected: u64, warning: ?ServerError, span: *const Span };
+pub const Done = struct { outcome: Outcome, rows_affected: u64, warning: ?ServerError, span: *const Span, position: ?Position };
 pub const Failure = struct { cause: Cause, outcome: Outcome, server: ?ServerError, span: *const Span };
 pub const Outcome = enum { committed, not_committed, in_transaction, unknown };
 pub const Cause = enum {
@@ -548,6 +556,7 @@ pub const Span = struct {
     ended_ns: u64,
     rows: u64,
     endpoint: ?u8,          // the place in `Config.endpoints`
+    server: ?ServerRole,    // what that server was then
     process_id: ?u32,       // the process of the server, which its own log names too
 };
 ```
@@ -590,6 +599,8 @@ pub const LogEntry = struct {
 4. An entry has no password, no token, no parameter and no SQL.
 5. `EndCause` says why a session ended: `lost`, `server`, `protocol`, `tls`, `no_answer`, `timeout`, `unusable`, `age`,
    `retired` or `closed`.
+6. A connection to a replica that finds the primary says `not_replica`. Its level is `.info`, because the pool looks
+   at each endpoint.
 
 [logs_and_traces.zig](../examples/logs_and_traces.zig) prints both, with the names that OpenTelemetry has for them.
 
@@ -729,7 +740,7 @@ One connection:
 | `startup_sent` | an authentication request | `authenticating` |
 | `authenticating` | SCRAM's messages, and its key | `greeting`, after the server's signature is checked |
 | `authenticating`, with a token | the server's word on the token | `greeting`, or `closing` after a refusal |
-| `greeting` | `BackendKeyData` and `ReadyForQuery` | `idle`, or `closing` when the server is not the primary |
+| `greeting` | `BackendKeyData` and `ReadyForQuery` | `idle`, or `closing` when the server is not what the connection is for |
 | `idle` | a request, a probe, or the end of the stream | `describing` or `busy` |
 | `describing` | the statement's types | `busy`, or the request fails |
 | `busy` | rows, the result and `ReadyForQuery` | `idle`, or `in_transaction` |
@@ -789,7 +800,8 @@ Its slot is free at the `take` after that one.
 ## 7. Whether a transaction committed
 
 Each final event says what is known. trompa says `committed` or `not_committed` only on evidence. It
-never sends a request again by itself.
+never sends a request again by itself. The one exception changes nothing: the primary answers a read when a replica has
+said that it is too late for it (§9, "Reads after a write").
 
 | What happened last | One statement or a batch | A statement in a transaction | COMMIT |
 | --- | --- | --- | --- |
@@ -813,6 +825,9 @@ A COPY from the client is one request too. Its last byte is that of the Sync beh
 whose data did not end is `not_committed`, whatever happens to its connection.
 
 ROLLBACK and a probe change nothing, so they are `not_committed` at each end.
+
+The question for a position (§9) goes out behind the commit, and it is a transaction of its own. When it has no answer,
+the outcome stays what it was, and `Done.position` is null.
 
 `failed` and `committed` can come together. A deadline or a cancel makes the pool drop the rows that the
 program has not taken. When the statement commits all the same, its final event is `failed` with the cause of
@@ -924,6 +939,65 @@ Rules:
   session says goodbye, for `farewell_ns_max` at most.
 - **A deadlock that the pool cannot see.** A caller that holds a transaction and waits for a request
   outside it can wait for its own connection. The deadline ends it.
+
+### Replicas
+
+With `replica_connections`, the pool also has connections to read-only replicas. A request, a transaction or a COPY with
+`.server = .replica` goes to one of them. All others go to the primary.
+
+- **Which server is one.** `Config.endpoints` holds the primary and the replicas, in any order. A server that reports
+  `in_hot_standby` as on is a replica. The pool must know the primary, so `require = .any` and `replica_connections` do
+  not go together.
+- **Which replica.** A new connection goes to the endpoint with the fewest connections of this kind. Chance picks among
+  equals, so the pools of many programs do not all start at the same replica. Each replica needs an endpoint of its own.
+  A name that leads to several replicas counts as one, and all connections can then go to the same replica.
+- **Failures.** Each endpoint has a backoff of its own, because one replica can fail while the others answer. While an
+  endpoint does not work, one connection at a time tries it.
+- **A replica that comes back.** The connections that the others have stay there. They move as they reach
+  `connection_age_ns`.
+- **The queue.** Requests for a replica wait in a queue of their own. So reads that wait for a replica do not hold up
+  the primary.
+- **No replica.** `Config.without_replica` says who answers while no replica works. With `use_primary`, the default,
+  the primary does. With `wait`, the request waits for a replica until its deadline.
+- **A replica that becomes the primary.** The server says so. The pool ends that connection after the request that runs
+  there, and it finds both servers again.
+- **Writes.** A replica refuses a write with `read_only_sql_transaction`. The pool reports that error, and it does not
+  give the write to the primary. A transaction for a replica starts with `READ ONLY`, so it is the same on both servers.
+  But a single write with `.server = .replica` runs when the primary answers in the place of a replica.
+- **A read that a replica ends.** A replica must apply the changes of the primary, and it can end a long read for that.
+  The request fails with the server's error.
+
+### Reads after a write
+
+A replica gets each change some time after the primary. So a read there can miss a write that the program has just made. A
+position closes that gap. It is a place in the log of the server, which PostgreSQL calls an LSN.
+
+```zig
+const write = try client.submit(Rename, .{ .id = id, .name = name }, .{ .wants_position = true });
+// At its `done` event:
+_ = try client.submit(ReadName, .{ .id = id }, .{ .server = .replica, .after = done.position });
+```
+
+1. `wants_position` puts a query for the position behind the request or the commit, in the same round trip. `Done.position`
+   holds the answer. The `done` event waits for it, and for no longer than `probe_wait_ns`.
+2. `after` puts the same query before the request, on the connection to the replica and in the same round trip. When the
+   replica has the log up to that position, its rows go to the program.
+3. When it has not, the pool drops the rows, and the primary runs the request. The program sees the rows of one server
+   and one final event. The span is that of the last run.
+4. A transaction with `after` waits for the answer to that query before its BEGIN. This costs one more round trip. When the
+   replica is late, the primary runs the whole transaction.
+5. The primary has each of its own changes. So a request that goes to the primary asks for no position.
+6. A request that fails on the replica ends with that error, also when the replica is late. One that was stopped, or that
+   lost its connection, ends too. None of them goes to the primary.
+7. A position is a number. A program can keep it with a session of its user, or send it to another program that uses the
+   same primary.
+
+Limits of a position:
+
+- It says how far a server is, and not which changes it has. A failover to a replica that was late can lose a commit that
+  the old primary reported. The log of the new primary then grows past the position without it. §7 has the same limit.
+- At the end of a page of the log, the primary can report a place behind the header of the next page. A replica gets there
+  with the next change. Until then, the primary answers.
 
 ## 10. TLS and SCRAM
 
@@ -1073,7 +1147,8 @@ measured, unless the reason says otherwise.
 
 | Limit | Value | Reason |
 | --- | --- | --- |
-| `connections` | 8, option | at most 64 |
+| `connections` | 8, option | at most 64, with those to replicas |
+| `replica_connections` | 0, option | each takes as much memory as one to the primary |
 | `requests` | 64, option | at most 4,096; bounds the queue |
 | `statements_max` | 256 | one bit each on every connection |
 | `parameters_max` | 64 | the protocol allows 65,535 |
@@ -1130,19 +1205,21 @@ measured, unless the reason says otherwise.
 | `log_message_bytes_max` | 256 | the server's words in an entry of the log, then cut |
 | `events_per_tick_max` | 64 | what `wait` takes from the loop at one time |
 
-**Memory at the defaults, measured.** `Pool(.{})` takes 2,084,352 bytes, which is 1.99 MiB:
+**Memory at the defaults, measured.** `Pool(.{})` takes 2,090,272 bytes, which is 1.99 MiB:
 
 | Part | Bytes for each | Count | Bytes |
 | --- | --- | --- | --- |
 | A connection's input, for a message and a record | 82,181 | 8 | 657,448 |
 | A connection's output | 32,768 | 8 | 262,144 |
-| A connection's state, with 24,208 for its TLS session | 41,728 | 9 | 375,552 |
+| A connection's state, with 24,208 for its TLS session | 41,792 | 9 | 376,128 |
 | The room of a handshake | 40,960 | 3 | 122,880 |
-| A request and its parameters | 9,528 | 64 | 609,792 |
+| A request and its parameters | 9,544 | 64 | 610,816 |
 | An entry of the log | 336 | 64 | 21,504 |
 | The input and the output of the connection for a cancel | 21,114 | 1 | 21,114 |
 | The password or the token | 8,192 | 1 | 8,192 |
-| The rest of the pool | | | 5,726 |
+| The rest of the pool | | | 10,046 |
+
+A connection to a replica takes 156,741 bytes more. For their handshakes, the pool has up to `handshakes` rooms more.
 
 TLS opens a record where it lies in the input buffer. The plaintext then moves down to join the part
 of the message before it. That is one copy for each byte, and rows are read in place after it.
@@ -1191,7 +1268,9 @@ pay for it again (§10).
 - **Random programs.** A simulated network joins a pool to three simulated servers, over TLS or not. It
   gives each piece of the stream a time of its own. Connections are refused, streams go silent, servers
   crash and come back, and a cancel can act late. From each seed, a program submits, cancels, pauses and
-  ends transactions at random. A ledger holds each claim of an event against what the servers committed.
+  ends transactions at random. A ledger holds each claim of an event against what the servers committed. In half of
+  the seeds, two of the servers are replicas that apply the log late, and one of them can become the primary. The ledger
+  then also checks that a read after a position has each change before it.
   The network also refuses work that a driver would start late, because `deadline` did not say so.
 - **Real sockets.** The simulated server also listens on the loopback, beside a small name server. The tests
   of the driver and the examples run against it, once for each backend of rotor: io_uring and epoll on
@@ -1208,7 +1287,9 @@ pay for it again (§10).
   private CA. It checks protocol 3.0 and 3.2, direct TLS, both SCRAM forms, both forms of a token, and each end of a
   request in §7 that a server can cause. It compares each type, both ways, with the server's text. It kills a server in
   three places: when a commit is done but not answered, in the middle of a commit, and before one. After the
-  restart, it compares the outcome with what the database holds. Then it fails over to a standby.
+  restart, it compares the outcome with what the database holds. Then it fails over to a standby. A primary with two
+  replicas comes last. The replicas stop applying changes, die and come back, and one becomes the primary while
+  requests run. In all of that, no read misses the write whose position it has.
 - **PostgreSQL's own recordings.** The research for this design found no official conformance suite
   for clients. PostgreSQL's source holds recorded conversations of libpq, in
   `src/test/modules/libpq_pipeline/traces/`. trompa does not use them. They hold the fields of each
@@ -1325,6 +1406,10 @@ Each step ends when its gate passes. `zig build test` runs the lint first in eve
     pool and the client. Gate: the every-byte test, sapo's proofs, random scripts from 10,000 seeds in which the pool asks
     for a login and gets a wrong one, an old one or none, and logins with both forms of a token on real servers. OAuth
     needs PostgreSQL 18 or 19. Done on 2026-12-23.
+17. **Replicas**, for 0.2.0. First `sim` with a server that is late and one that becomes the primary, then the connection,
+    the pool and the client. Gate: random scripts from 10,000 seeds with a primary and two replicas, in which no read
+    misses the change before its position. Also a primary with two replicas on PostgreSQL 15 to 19, with a failover while
+    requests run. Done on 2026-12-23.
 
 Steps 1 to 5 and 8 and 9 let another program start against a server without TLS on a development
 machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any other use.
@@ -1415,6 +1500,19 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
     so the password goes to that server alone. A program with `scram` still never sends its password.
 34. **The program says how long a token is good.** Many tokens hold their end, but each kind has its own form, and some
     have none. A program that says nothing loses one login when the token ends, and the pool then asks.
+35. **The program says which request a replica can answer.** The pool could look for the word SELECT. But a SELECT can call a
+    function that writes, and only the program knows whether a read can be late.
+36. **One pool with two kinds of connections.** A second pool for the replicas would have its own events and its own
+    memory for requests. It also could not give a read to the primary.
+37. **The primary answers when no replica does.** An error would make each program write the same second try. But it adds load
+    to the primary when a replica dies, so a program can choose `wait`.
+38. **The position in the round trip of the read.** To ask for it first costs a round trip for each read. To wait on the
+    replica until it has the write holds a connection there, and PostgreSQL 15 to 18 have no command for it. The way
+    here costs a wasted read when the replica is late.
+39. **No measure of how late a replica is.** The pool could ask each replica on a timer, and pass over a late one. That
+    would be more work and more settings, and the check at the read would still be needed.
+40. **Fewest connections, and no measure of speed.** To prefer the fastest replica would send all reads there until it is
+    slow. An even count is easy to predict, and each pool keeps it without knowing of the others.
 
 ## 16. The owner's rulings
 

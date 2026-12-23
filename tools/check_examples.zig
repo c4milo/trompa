@@ -1,7 +1,7 @@
 //! Runs each example program against a simulated server on the loopback, and compares what it prints.
 //!
 //!     check_examples <backend> <root.pem> <one_query> <answer_later> <compare_and_swap> <load_items> <job_queue>
-//!         <logs_and_traces> <token_login> <token>
+//!         <logs_and_traces> <token_login> <read_from_replica> <token>
 //!
 //! The programs get the server from the environment, as they get a real one. The servers run on this thread, and
 //! another one starts the programs and waits for them.
@@ -92,6 +92,20 @@ const script: []const sim.Answer = &.{
         .tag = "DELETE 1",
         .writes = true,
     },
+    .{ .sql = "UPDATE users SET name = $2 WHERE id = $1", .parameter_type_ids = &.{ uuid_id, text_id }, .tag = "UPDATE 1", .writes = true },
+    .{
+        .sql = "SELECT name FROM users WHERE id = $1",
+        .parameter_type_ids = &.{uuid_id},
+        .columns = &.{.{ .name = "name", .type_id = text_id }},
+        .rows = &.{&.{"Ada"}},
+        .tag = "SELECT 1",
+    },
+    .{
+        .sql = "SELECT (CASE WHEN pg_is_in_recovery() THEN pg_last_wal_replay_lsn() ELSE pg_current_wal_insert_lsn() END - '0/0'::pg_lsn)::int8",
+        .columns = &.{.{ .name = "int8", .type_id = int8_id }},
+        .gives_position = true,
+        .tag = "SELECT 1",
+    },
 };
 
 /// The lines that each program prints, in the order of the arguments. Two calls of `answer_later` can end in either
@@ -108,6 +122,7 @@ const outputs = [_][]const u8{
         "  server.address = " ++ sim.certificates.host ++ "\n  waited for N ns\n  answered after N ns\n" ++
         "info(trompa): connection N, endpoint N, server process N: ended (closed)\n",
     "ada@example.com\n",
+    "Ada\n",
 };
 /// The program that finds its server by its name.
 const program_with_name = 1;
@@ -115,6 +130,8 @@ const program_with_name = 1;
 const program_with_times = 5;
 /// The program that logs in with a token, at a server of its own.
 const program_with_token = 6;
+/// The program that has a primary and a replica.
+const program_with_replica = 7;
 /// What `build/io.zig` writes in the file of the token.
 const token = "ZXhhbXBsZQ.dG9rZW4";
 
@@ -130,6 +147,7 @@ var loop_memory: [rotor.Loop.memory_bytes(&loop_options)]u8 align(rotor.memory_a
 var loop: rotor.Loop = undefined;
 var server: loopback.Server = undefined;
 var token_server: loopback.Server = undefined;
+var replica: loopback.Server = undefined;
 var name_server: loopback.NameServer = undefined;
 var identity: sim.certificates.Identity = undefined;
 
@@ -156,6 +174,7 @@ pub fn main(init: std.process.Init) !void {
     const with_password: sim.server.Options = .{ .login = .{ .password = password, .iterations = login_iterations } };
     try server.init(&loop, .{ .script = script, .session = with_password, .tls = server_tls });
     try token_server.init(&loop, .{ .script = script, .session = .{ .token = .{ .form = .oauth, .text = token } }, .tls = server_tls, .tag = loopback.constants.other_server_tag });
+    try replica.init(&loop, .{ .script = script, .session = .{ .login = with_password.login, .is_standby = true }, .tls = server_tls, .database = &server.database, .tag = loopback.constants.replica_tag });
     try name_server.init(&loop, .{ .name = sim.certificates.host, .ipv4 = loopback.constants.loopback_ipv4 });
 
     var shared: Shared = .{ .init = init, .arguments = arguments };
@@ -167,6 +186,7 @@ pub fn main(init: std.process.Init) !void {
         if (server.database.committed[place] != 1) return error.NotCommittedOnce;
     }
     if (server.database.committed[add_place] != jobs_count) return error.JobsNotAdded;
+    if (replica.connections == 0) return error.ReplicaNotUsed;
 }
 
 fn fill(pointer: *anyopaque, bytes: []u8) void {
@@ -176,15 +196,16 @@ fn fill(pointer: *anyopaque, bytes: []u8) void {
 
 /// Runs the servers until the programs have ended.
 fn serve(io: std.Io, shared: *Shared) !void {
+    const servers = [_]*loopback.Server{ &server, &token_server, &replica };
     var events: [64]rotor.Event = undefined;
     while (!shared.has_ended.load(.acquire)) {
         const now_ns: u64 = @intCast(std.Io.Clock.awake.now(io).nanoseconds);
-        try server.drive(now_ns);
-        try token_server.drive(now_ns);
+        for (servers) |one| try one.drive(now_ns);
         const count = try loop.tick(&events, tick_ns);
         for (events[0..count]) |event| {
-            if (try server.apply(event, now_ns) or try token_server.apply(event, now_ns)) continue;
-            if (!try name_server.apply(event)) return error.UnexpectedEvent;
+            for (servers) |one| {
+                if (try one.apply(event, now_ns)) break;
+            } else if (!try name_server.apply(event)) return error.UnexpectedEvent;
         }
     }
 }
@@ -196,23 +217,32 @@ fn run_programs(shared: *Shared) void {
     shared.has_ended.store(true, .release);
 }
 
+/// Says where the server of this program is, and how it logs in.
+fn set_server(shared: *const Shared, index: usize, environment: *std.process.Environ.Map) !void {
+    const allocator = shared.init.arena.allocator();
+    if (index == program_with_name) {
+        return environment.put("DATABASE_URL", try std.fmt.allocPrint(allocator, "postgres://app:{s}@{s}:{d}?sslrootcert={s}", .{ password, sim.certificates.host, server.port, shared.arguments[2] }));
+    }
+    const has_replica = index == program_with_replica;
+    try environment.put("PGHOST", if (has_replica) sim.certificates.host ++ "," ++ sim.certificates.host else sim.certificates.host);
+    try environment.put("PGHOSTADDR", if (has_replica) "127.0.0.1,127.0.0.1" else "127.0.0.1");
+    try environment.put("PGPORT", switch (index) {
+        program_with_replica => try std.fmt.allocPrint(allocator, "{d},{d}", .{ replica.port, server.port }),
+        program_with_token => try std.fmt.allocPrint(allocator, "{d}", .{token_server.port}),
+        else => try std.fmt.allocPrint(allocator, "{d}", .{server.port}),
+    });
+    try environment.put("PGUSER", "app");
+    try environment.put("PGPASSWORD", password);
+    try environment.put("PGSSLROOTCERT", shared.arguments[2]);
+    if (index == program_with_token) try environment.put("PGTOKENFILE", shared.arguments[shared.arguments.len - 1]);
+}
+
 fn run_program(shared: *const Shared, index: usize, expected: []const u8) !void {
     const allocator = shared.init.arena.allocator();
     var environment: std.process.Environ.Map = .init(allocator);
     try environment.put("ROTOR_BACKEND", shared.arguments[1]);
     try environment.put("NAME_SERVER_PORT", try std.fmt.allocPrint(allocator, "{d}", .{name_server.port}));
-    if (index == program_with_name) {
-        try environment.put("DATABASE_URL", try std.fmt.allocPrint(allocator, "postgres://app:{s}@{s}:{d}?sslrootcert={s}", .{ password, sim.certificates.host, server.port, shared.arguments[2] }));
-    } else {
-        try environment.put("PGHOST", sim.certificates.host);
-        try environment.put("PGHOSTADDR", "127.0.0.1");
-        const port = if (index == program_with_token) token_server.port else server.port;
-        try environment.put("PGPORT", try std.fmt.allocPrint(allocator, "{d}", .{port}));
-        try environment.put("PGUSER", "app");
-        try environment.put("PGPASSWORD", password);
-        try environment.put("PGSSLROOTCERT", shared.arguments[2]);
-        if (index == program_with_token) try environment.put("PGTOKENFILE", shared.arguments[shared.arguments.len - 1]);
-    }
+    try set_server(shared, index, &environment);
 
     const path = shared.arguments[3 + index];
     const result = try std.process.run(allocator, shared.init.io, .{

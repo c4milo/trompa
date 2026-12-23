@@ -2,6 +2,7 @@
 //! one program for each backend of rotor.
 test {
     _ = @import("client_test.zig");
+    _ = @import("client_replica_test.zig");
     _ = @import("driver_connect_test.zig");
     _ = @import("driver_loop_test.zig");
     _ = @import("driver_names_test.zig");

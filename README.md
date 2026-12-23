@@ -10,11 +10,11 @@ trompa is a PostgreSQL client library for Zig programs that run an event loop. Y
 on, and the result arrives as an event.
 
 When a connection dies in the middle of a commit, the commit may or may not have happened. trompa tells you which
-of these it knows: `committed`, `not_committed` or `unknown`. It never sends a request again by itself.
+of these it knows: `committed`, `not_committed` or `unknown`. It never sends a write again by itself.
 
 > [!NOTE]
 > 0.1.0 is the first release. Until 1.0, a minor version can change the API. This page is about `main`, which also has
-> COPY, LISTEN and NOTIFY. They come with 0.2.0. The
+> COPY, LISTEN and NOTIFY, logs and traces, tokens, and replicas. They come with 0.2.0. The
 > [page of 0.1.0](https://github.com/c4milo/trompa/tree/v0.1.0#readme) is about that release.
 
 The name is Spanish for an elephant's trunk. The elephant is PostgreSQL's animal.
@@ -45,6 +45,7 @@ The name is Spanish for an elephant's trunk. The elephant is PostgreSQL's animal
 | Types | [23 types of PostgreSQL](#types), your own enums, arrays of all these, and NULL |
 | Control | A timeout on each request, cancel, and a flow that waits until you ask for more rows |
 | Pool | A fixed count of connections, with health checks, reconnects and failover to another server |
+| Replicas | Reads from read-only replicas, also right after a write that they must see |
 | Errors | The SQLSTATE, the message, and the name of the constraint, the table and the column |
 | Systems | Linux 6.17 or later on x86-64 and arm64, with io_uring or epoll. macOS on arm64, with kqueue |
 | Names | A server is an address or a name. `/etc/hosts` and DNS give its addresses |
@@ -210,6 +211,7 @@ Give each request a `token`, such as the index of its caller. Each event of the 
 | [job_queue.zig](examples/job_queue.zig) | A queue of jobs in a table, with workers that wake up when a job comes |
 | [logs_and_traces.zig](examples/logs_and_traces.zig) | What to give to your log and your tracer |
 | [token_login.zig](examples/token_login.zig) | A login with a token of an identity provider, and a new one when its time is over |
+| [read_from_replica.zig](examples/read_from_replica.zig) | A write on the primary, and a read from a replica that sees it |
 
 ### Many rows at once
 
@@ -340,6 +342,46 @@ open go on. There are two forms:
 For a password that changes, set `.auth = .{ .scram = .{ .password = null } }` and answer with `set_password`.
 [token_login.zig](examples/token_login.zig) is a whole program.
 
+### Reads from replicas
+
+A replica is a copy of your server that only reads. Reads that go there leave the primary more time for writes. Give your
+client some connections for them:
+
+```zig
+const Client = trompa_rotor.Client(.{
+    .statements = &.{ Rename, ReadName },
+    .connections = 2,
+    .replica_connections = 2,
+    .requests = 4,
+});
+```
+
+Name all your servers in the configuration, as in `postgres://app:secret@db-1.example.com,db-2.example.com/shop`. trompa
+asks each server whether it is the primary, so their order does not matter, and it finds them again after a failover. A
+request goes to the primary unless you write `.server = .replica`. While no replica works, the primary answers. Set
+`without_replica` to `.wait` when it must not.
+
+A replica gets each change a little later than the primary. So a page can miss what its user has just saved. To prevent
+that, ask the write for its position in the log of the server:
+
+```zig
+const rename = try client.submit(Rename, .{ .id = id, .name = "Ada" }, .{ .wants_position = true });
+```
+
+Then give the position to the read:
+
+```zig
+.done => |done| if (event.handle == rename) {
+    // The replica answers when it has the log up to that position. If not, the primary answers.
+    const server: trompa.ServerRole = if (done.position == null) .primary else .replica;
+    _ = try client.submit(ReadName, .{ .id = id }, .{ .server = server, .after = done.position });
+},
+```
+
+You get one answer, and it has the write. The replica says how far it is in the round trip of the read, so this costs
+no time. A position is a number: you can keep it with the session of a user, for the reads of the next page.
+[read_from_replica.zig](examples/read_from_replica.zig) is a whole program.
+
 ### Types
 
 A value travels in PostgreSQL's binary form. trompa checks each type of a statement against the server before the
@@ -411,7 +453,7 @@ design](docs/design.md#4-the-public-api) has the rules.
   server committed.
 - **Random programs.** Networks break, servers crash and cancels come late, over thousands of seeds on each push.
 - **Real servers.** CI runs PostgreSQL 15 to 19 over TLS. It kills a server before, in and after a commit, and
-  fails over to a standby.
+  fails over to a standby. Two replicas stop, die, come back and take over, and no read misses the write that it must see.
 - **Proofs.** [sapo](https://github.com/c4milo/sapo) proves the decoder and the state machine for each input up to
   a bound. TLC checks a [TLA+ model](spec/tla) of commits, cancels and lost connections.
 - **Mutations.** For each check, a [table](docs/mutations.md) names the change that breaks it and the test that

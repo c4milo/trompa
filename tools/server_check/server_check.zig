@@ -12,8 +12,9 @@
 //!     server_check idle
 //!     server_check losses
 //!     server_check failover <port of the standby>
+//!     server_check replicas <port of the first replica> <port of the second one>
 //!
-//! The variables that the examples read say where the server is. `losses` and `failover` write orders to the output
+//! The variables that the examples read say where the server is. `losses`, `failover` and `replicas` write orders to the output
 //! when a server must die.
 const std = @import("std");
 const common = @import("common");
@@ -24,13 +25,14 @@ const credential_checks = @import("credential_checks.zig");
 const listen_checks = @import("listen_checks.zig");
 const log_checks = @import("log_checks.zig");
 const loss_checks = @import("loss_checks.zig");
+const replica_checks = @import("replica_checks.zig");
 const request_checks = @import("request_checks.zig");
 const statements = @import("statements.zig");
 const type_checks = @import("type_checks.zig");
 const client_module = @import("client.zig");
 const Client = client_module.Client;
 
-const Part = enum { start, tables, types, requests, copies, channels, logs, login, idle, losses, failover };
+const Part = enum { start, tables, types, requests, copies, channels, logs, login, idle, losses, failover, replicas };
 const TlsMode = enum { request, direct, cleartext };
 
 /// Shorter than the default, so that a pool finds a server that starts again.
@@ -39,7 +41,8 @@ const backoff_ns_max: u64 = 500 * std.time.ns_per_ms;
 var loop: rotor.Loop = undefined;
 var settings: common.Settings = undefined;
 var client: Client = undefined;
-var endpoints: [2]trompa.Endpoint = undefined;
+var replica_client: replica_checks.Client = undefined;
+var endpoints: [1 + replica_checks.replicas_count]trompa.Endpoint = undefined;
 
 pub fn main(init: std.process.Init) !void {
     try common.start_loop(&loop, init);
@@ -88,12 +91,17 @@ pub fn main(init: std.process.Init) !void {
             try loss_checks.lose_server(&client);
             try client.close();
         },
-        .failover => try check_failover(io, config, try std.fmt.parseInt(u16, arguments.next() orelse return error.NoPort, 10)),
+        .failover => try check_failover(io, config, try next_port(&arguments)),
+        .replicas => try check_replicas(io, config, .{ try next_port(&arguments), try next_port(&arguments) }),
     }
 }
 
 fn next_of(comptime Enum: type, arguments: *std.process.Args.Iterator) !Enum {
     return std.meta.stringToEnum(Enum, arguments.next() orelse return error.MissingArgument) orelse error.UnknownArgument;
+}
+
+fn next_port(arguments: *std.process.Args.Iterator) !u16 {
+    return std.fmt.parseInt(u16, arguments.next() orelse return error.NoPort, 10);
 }
 
 /// Opens one session, and looks whether it is ready or why it is not.
@@ -137,7 +145,7 @@ fn check_requests(io: std.Io, config: *trompa.Config, checks: []const request_ch
 /// The standby comes first, so the pool must pass over it.
 fn check_failover(io: std.Io, config: *trompa.Config, standby_port: u16) !void {
     const primary_port = config.endpoints[0].port;
-    endpoints = .{ config.endpoints[0], config.endpoints[0] };
+    endpoints = @splat(config.endpoints[0]);
     endpoints[0].port = standby_port;
     config.endpoints = endpoints[0..1];
     config.require = .any;
@@ -145,9 +153,22 @@ fn check_failover(io: std.Io, config: *trompa.Config, standby_port: u16) !void {
     try loss_checks.read_standby(&client, standby_port);
     try client.close();
 
-    config.endpoints = &endpoints;
+    config.endpoints = endpoints[0..2];
     config.require = .primary;
     try client.open(io, &loop, config);
     try loss_checks.change_server(&client, primary_port, standby_port);
     try client.close();
+}
+
+/// The primary is one of the endpoints, and the pool finds out which.
+fn check_replicas(io: std.Io, config: *trompa.Config, ports: [replica_checks.replicas_count]u16) !void {
+    const primary_port = config.endpoints[0].port;
+    endpoints = @splat(config.endpoints[0]);
+    endpoints[0].port = ports[0];
+    endpoints[2].port = ports[1];
+    config.endpoints = &endpoints;
+    config.connection_age_ns = replica_checks.connection_age_ns;
+    try replica_client.open(io, &loop, config);
+    try replica_checks.run(&replica_client, primary_port, ports);
+    try replica_client.close();
 }

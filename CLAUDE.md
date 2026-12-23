@@ -34,7 +34,8 @@ consumer alone.
 6. **The server is untrusted.** Check each length against the end of the message before you read. A
    count in a message is never a reason to read. A bad message is an error, and never a crash.
 7. **An outcome is a claim.** trompa says `committed` or `not_committed` only on the evidence of §7. When
-   there is none, it says `unknown`. It never sends a request again by itself.
+   there is none, it says `unknown`. It never sends a request again by itself. The one exception
+   is a read for which a replica said that it is too late (§9).
 8. **Cite the source of each rule of the protocol** in the code: the section of PostgreSQL's
    documentation, or the RFC with its section. When the source is PostgreSQL's code, name the file and
    the function.

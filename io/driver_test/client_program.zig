@@ -17,9 +17,11 @@ const testing = std.testing;
 
 const pool_options: trompa.PoolOptions = .{ .statements = &.{ fixtures.Select, fixtures.SelectSlow, fixtures.Insert }, .connections = constants.client_connections, .requests = constants.client_requests, .listener = true };
 pub const Client = trompa_rotor.Client(pool_options);
+/// Its pool has a connection to the primary and one to a replica.
+pub const ReplicaClient = trompa_rotor.Client(.{ .statements = pool_options.statements, .connections = 1, .replica_connections = 1, .requests = constants.client_requests });
 pub const OtherClient = trompa_rotor.ClientWithTag(pool_options, constants.other_tag);
 
-const loop_options: rotor.Loop.Options = .{ .operations = Client.loop_operations + OtherClient.loop_operations + loopback.limits.server_operations_max + loopback.limits.name_server_operations_max };
+const loop_options: rotor.Loop.Options = .{ .operations = Client.loop_operations + OtherClient.loop_operations + constants.servers_count * loopback.limits.server_operations_max + loopback.limits.name_server_operations_max };
 /// The alignment is on the variable, because Zig 0.16 can drop that of a field.
 threadlocal var loop_memory: [rotor.Loop.memory_bytes(&loop_options)]u8 align(rotor.memory_alignment) = undefined;
 
@@ -30,12 +32,16 @@ pub const ClientProgram = struct {
     loop: rotor.Loop,
     events: [limits.events_per_tick_max]rotor.Event,
     server: loopback.Server,
+    /// A replica of `server`, in a test that starts it. It has applied the log up to `applied`.
+    replica: loopback.Server,
+    has_replica: bool,
+    applied: u64,
     name_server: loopback.NameServer,
     random: std.Random.DefaultCsprng,
     identity: sim.certificates.Identity,
     anchor_memory: [sim.limits.certificate_bytes_max]u8,
     anchors: [1]trompa.tls.Anchor,
-    endpoints: [1]trompa.Endpoint,
+    endpoints: [constants.servers_count]trompa.Endpoint,
     name_servers: [1]trompa_rotor.NameServer,
     config: trompa.Config,
     open_before: [limits.descriptors_max]bool,
@@ -54,13 +60,29 @@ pub const ClientProgram = struct {
         try self.server.init(&self.loop, options);
         try self.name_server.init(&self.loop, .{ .name = server_name, .ipv4 = loopback.constants.loopback_ipv4 });
         self.name_servers = .{.{ .address = constants.loopback_ipv4, .port = self.name_server.port }};
-        self.endpoints = .{.{ .host = .{ .name = server_name }, .port = self.server.port, .server_name = sim.certificates.host }};
+        self.endpoints[0] = .{ .host = .{ .name = server_name }, .port = self.server.port, .server_name = sim.certificates.host };
+        self.has_replica = false;
         self.config = .{
-            .endpoints = &self.endpoints,
+            .endpoints = self.endpoints[0..1],
             .user = "app",
             .auth = .{ .scram = .{ .password = password, .iterations_min = 1 } },
             .tls = .{ .verify = .{ .anchors = try trompa.tls.read_anchors(sim.certificates.root, .web, &self.anchor_memory, &self.anchors) } },
         };
+    }
+
+    /// Starts a replica, which is the second endpoint from now on.
+    pub fn start_replica(self: *ClientProgram) !void {
+        var options = self.server.options;
+        options.session.is_standby = true;
+        options.session.applied = &self.applied;
+        options.database = &self.server.database;
+        options.tag = loopback.constants.replica_tag;
+        self.applied = 0;
+        try self.replica.init(&self.loop, options);
+        self.has_replica = true;
+        self.endpoints[1] = self.endpoints[0];
+        self.endpoints[1].port = self.replica.port;
+        self.config.endpoints = &self.endpoints;
     }
 
     pub fn client_options(self: *ClientProgram) trompa_rotor.InitOptions {
@@ -72,6 +94,7 @@ pub const ClientProgram = struct {
         var limit: rotor.WaitLimit = .none;
         inline for (clients) |client| limit = limit.least(client.drive());
         try self.server.drive(now_ns());
+        if (self.has_replica) try self.replica.drive(now_ns());
         self.loop.wait_until(limit);
         const count = try self.loop.tick(&self.events, limits.tick_ns_max);
         for (self.events[0..count]) |event| try self.give(clients, event);
@@ -80,6 +103,7 @@ pub const ClientProgram = struct {
     fn give(self: *ClientProgram, clients: anytype, event: rotor.Event) !void {
         inline for (clients) |client| if (client.apply(event)) return;
         if (try self.server.apply(event, now_ns())) return;
+        if (self.has_replica and try self.replica.apply(event, now_ns())) return;
         if (try self.name_server.apply(event)) return;
         return error.Stranger;
     }
@@ -128,6 +152,7 @@ pub const ClientProgram = struct {
             try self.tick(clients);
         } else return error.Stuck;
         try self.server.stop();
+        if (self.has_replica) try self.replica.stop();
         try self.name_server.stop();
         for (0..limits.ticks_max) |_| {
             if (self.loop.in_flight() == 0) break;

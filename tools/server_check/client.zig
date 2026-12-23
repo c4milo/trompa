@@ -6,11 +6,6 @@ const trompa = @import("trompa");
 const trompa_rotor = @import("trompa_rotor");
 const statements = @import("statements.zig");
 
-const connections_count = 2;
-
-/// The second connection sees what the first one does. A request takes the first one that is free.
-const RotorClient = trompa_rotor.Client(.{ .statements = &statements.all, .connections = connections_count, .listener = true, .requests = 8 });
-
 /// The longest time that a check waits for a request. The request of a server that starts again takes a while.
 pub const request_timeout: std.Io.Duration = .fromSeconds(20);
 pub const options: trompa_rotor.RequestOptions = .{ .timeout = request_timeout };
@@ -21,6 +16,10 @@ const ticks_max: usize = 100_000;
 /// A client that shows nothing for this long is stuck. It is longer than a request has.
 const quiet_ns: u64 = 30 * std.time.ns_per_s;
 const events_per_tick = 64;
+
+pub fn Answer(comptime S: type) type {
+    return struct { value: @FieldType(S.Row, "value"), server: trompa.ServerRole };
+}
 
 /// How a request ended. The slices of its error are valid until the next request.
 pub const End = union(enum) {
@@ -34,149 +33,193 @@ pub const End = union(enum) {
     }
 };
 
-pub const Client = struct {
-    io: std.Io,
-    loop: *rotor.Loop,
-    events: [events_per_tick]rotor.Event,
-    /// The one of trompa.
-    inner: RotorClient,
+/// The second connection sees what the first one does. A request takes the first one that is free.
+pub const Client = ClientOf(.{ .statements = &statements.all, .connections = 2, .listener = true, .requests = 8 });
 
-    /// Starts a client where it lies. The loop and what the configuration points to stay until `close`.
-    pub fn open(self: *Client, io: std.Io, loop: *rotor.Loop, config: *const trompa.Config) !void {
-        self.io = io;
-        self.loop = loop;
-        try self.inner.init(.{ .io = io, .loop = loop, .config = config.* });
-    }
+/// The checks use clients of two sizes. What is long stands behind the struct, once for both.
+pub fn ClientOf(comptime pool_options: trompa.PoolOptions) type {
+    return struct {
+        const Self = @This();
 
-    /// Runs until each connection has a session. No request goes on.
-    pub fn wait_for_sessions(self: *Client) !void {
-        for (0..ticks_max) |_| {
-            // The pool reads what the server says in this call.
-            if (self.inner.take()) |_| return error.UnexpectedEvent;
-            const status = self.inner.status();
-            if (status.idle == connections_count and status.is_listener_ready) return;
-            try self.tick();
+        io: std.Io,
+        loop: *rotor.Loop,
+        events: [events_per_tick]rotor.Event,
+        /// The one of trompa.
+        inner: trompa_rotor.Client(pool_options),
+
+        /// Starts a client where it lies. The loop and what the configuration points to stay until `close`.
+        pub fn open(self: *Self, io: std.Io, loop: *rotor.Loop, config: *const trompa.Config) !void {
+            self.io = io;
+            self.loop = loop;
+            try self.inner.init(.{ .io = io, .loop = loop, .config = config.* });
         }
-        return error.Stuck;
-    }
 
-    /// Stands for the sessions that the server has, once each connection has one. It changes when a session ends.
-    pub fn sessions(self: *Client) !i64 {
-        try self.wait_for_sessions();
-        return self.read(statements.Sessions, .{});
-    }
-
-    pub fn close(self: *Client) !void {
-        self.inner.close();
-        for (0..ticks_max) |_| {
-            while (self.inner.take()) |_| {}
-            if (self.inner.closed()) return;
-            try self.tick();
+        /// Runs until each connection has a session. No request goes on.
+        pub fn wait_for_sessions(self: *Self) !void {
+            return find_sessions(self, &pool_options);
         }
-        return error.Stuck;
-    }
 
-    pub fn now_ns(self: *const Client) u64 {
-        return @intCast(std.Io.Clock.awake.now(self.io).nanoseconds);
-    }
-
-    pub fn submit(self: *Client, comptime S: type, parameters: S.Parameters) !trompa.Handle {
-        return self.inner.submit(S, parameters, options);
-    }
-
-    pub fn submit_sql(self: *Client, sql: []const u8) !trompa.Handle {
-        return self.inner.submit_dynamic(sql, &.{}, options);
-    }
-
-    /// Runs a statement whose text no program knows before, and expects that it commits.
-    pub fn execute(self: *Client, sql: []const u8) !void {
-        _ = try self.expect_done(try self.submit_sql(sql), .committed);
-    }
-
-    /// One round of the loop.
-    fn tick(self: *Client) !void {
-        self.loop.wait_until(self.inner.drive());
-        const count = try self.loop.tick(&self.events, tick_ns);
-        for (self.events[0..count]) |event| if (!self.inner.apply(event)) return error.UnexpectedEvent;
-    }
-
-    /// The next event. The loop runs until there is one.
-    pub fn next(self: *Client) !trompa.Event {
-        const end_ns = self.now_ns() + quiet_ns;
-        for (0..ticks_max) |_| {
-            if (self.inner.take()) |event| return event;
-            if (self.now_ns() >= end_ns) return error.Stuck;
-            try self.tick();
+        /// Stands for the sessions that the server has, once each connection has one. It changes when a session ends.
+        pub fn sessions(self: *Self) !i64 {
+            try self.wait_for_sessions();
+            return self.read(statements.Sessions, .{});
         }
-        return error.Stuck;
-    }
 
-    /// Runs the loop for this long. A request that ends in that time is an error.
-    pub fn wait(self: *Client, wait_ns: u64) !void {
-        const end_ns = self.now_ns() + wait_ns;
-        for (0..ticks_max) |_| {
-            if (self.inner.take()) |_| return error.EndedEarly;
-            if (self.now_ns() >= end_ns) return;
-            try self.tick();
+        pub fn close(self: *Self) !void {
+            return run_until_closed(self);
         }
-        return error.Stuck;
-    }
 
-    /// The final event of a request. Rows that come before are dropped.
-    pub fn end_of(self: *Client, handle: trompa.Handle) !End {
-        for (0..ticks_max) |_| {
-            const event = try self.next();
-            if (event.handle != handle) return error.OtherRequest;
-            switch (event.kind) {
-                .rows => {},
-                .copy_writable, .copy_data, .listening, .notification, .credential_wanted => return error.UnexpectedEvent,
-                .done => |done| return .{ .done = done },
-                .failed => |failure| return .{ .failed = failure },
-            }
+        pub fn now_ns(self: *const Self) u64 {
+            return @intCast(std.Io.Clock.awake.now(self.io).nanoseconds);
         }
-        return error.Stuck;
-    }
 
-    pub fn expect_done(self: *Client, handle: trompa.Handle, outcome: trompa.Outcome) !trompa.Done {
-        return check_done(try self.end_of(handle), outcome);
-    }
-
-    pub fn expect_failure(self: *Client, handle: trompa.Handle, cause: trompa.Cause, outcome: trompa.Outcome) !trompa.Failure {
-        return check_failure(try self.end_of(handle), cause, outcome);
-    }
-
-    pub fn expect_server_error(self: *Client, handle: trompa.Handle, sqlstate: trompa.SqlState) !trompa.ServerError {
-        return check_server_error(try self.end_of(handle), sqlstate);
-    }
-
-    /// The only row of a statement with one column. The value lies in the statement's own type, without a slice.
-    pub fn read(self: *Client, comptime S: type, parameters: S.Parameters) !@FieldType(S.Row, "value") {
-        const handle = try self.submit(S, parameters);
-        const first = try self.next();
-        if (first.handle != handle) return error.OtherRequest;
-        switch (first.kind) {
-            .rows => |rows| {
-                const row = try rows.next(S) orelse return error.NoRow;
-                if (try rows.next(S) != null) return error.SecondRow;
-                _ = try self.expect_done(handle, .committed);
-                return row.value;
-            },
-            .done, .copy_writable, .copy_data, .listening, .notification, .credential_wanted => return error.NoRow,
-            .failed => |failure| print_failure(&failure),
+        pub fn submit(self: *Self, comptime S: type, parameters: S.Parameters) !trompa.Handle {
+            return self.inner.submit(S, parameters, options);
         }
-        return error.UnexpectedEnd;
-    }
 
-    /// Runs until the client cannot start a connection, and says why.
-    pub fn connect_failure(self: *Client) !trompa.ConnectFailure {
-        for (0..ticks_max) |_| {
-            if (self.inner.status().last_failure) |failure| return failure;
-            if (self.inner.status().idle > 0) return error.Connected;
-            try self.tick();
+        pub fn submit_sql(self: *Self, sql: []const u8) !trompa.Handle {
+            return self.inner.submit_dynamic(sql, &.{}, options);
         }
-        return error.Stuck;
+
+        /// Runs a statement whose text no program knows before, and expects that it commits.
+        pub fn execute(self: *Self, sql: []const u8) !void {
+            _ = try self.expect_done(try self.submit_sql(sql), .committed);
+        }
+
+        /// One round of the loop.
+        fn tick(self: *Self) !void {
+            return run_once(self);
+        }
+
+        /// The next event. The loop runs until there is one.
+        pub fn next(self: *Self) !trompa.Event {
+            return run_until_event(self);
+        }
+
+        /// Runs the loop for this long. A request that ends in that time is an error.
+        pub fn wait(self: *Self, wait_ns: u64) !void {
+            return run_for(self, wait_ns);
+        }
+
+        /// The final event of a request. Rows that come before are dropped.
+        pub fn end_of(self: *Self, handle: trompa.Handle) !End {
+            return find_end(self, handle);
+        }
+
+        pub fn expect_done(self: *Self, handle: trompa.Handle, outcome: trompa.Outcome) !trompa.Done {
+            return check_done(try self.end_of(handle), outcome);
+        }
+
+        pub fn expect_failure(self: *Self, handle: trompa.Handle, cause: trompa.Cause, outcome: trompa.Outcome) !trompa.Failure {
+            return check_failure(try self.end_of(handle), cause, outcome);
+        }
+
+        pub fn expect_server_error(self: *Self, handle: trompa.Handle, sqlstate: trompa.SqlState) !trompa.ServerError {
+            return check_server_error(try self.end_of(handle), sqlstate);
+        }
+
+        /// The only row of a statement with one column. The value lies in the statement's own type, without a slice.
+        pub fn read(self: *Self, comptime S: type, parameters: S.Parameters) !@FieldType(S.Row, "value") {
+            return (try self.read_from(S, parameters, options)).value;
+        }
+
+        /// The same, with the server that answered.
+        pub fn read_from(self: *Self, comptime S: type, parameters: S.Parameters, request: trompa_rotor.RequestOptions) !Answer(S) {
+            return read_row(S, self, try self.inner.submit(S, parameters, request));
+        }
+
+        /// Runs until the client cannot start a connection, and says why.
+        pub fn connect_failure(self: *Self) !trompa.ConnectFailure {
+            return find_connect_failure(self);
+        }
+    };
+}
+
+fn find_sessions(client: anytype, sizes: *const trompa.PoolOptions) !void {
+    for (0..ticks_max) |_| {
+        // The pool reads what the server says in this call.
+        if (client.inner.take()) |_| return error.UnexpectedEvent;
+        const status = client.inner.status();
+        if (status.idle == sizes.connections and status.is_listener_ready == sizes.listener) return;
+        try client.tick();
     }
-};
+    return error.Stuck;
+}
+
+fn run_until_closed(client: anytype) !void {
+    client.inner.close();
+    for (0..ticks_max) |_| {
+        while (client.inner.take()) |_| {}
+        if (client.inner.closed()) return;
+        try client.tick();
+    }
+    return error.Stuck;
+}
+
+fn run_once(client: anytype) !void {
+    client.loop.wait_until(client.inner.drive());
+    const count = try client.loop.tick(&client.events, tick_ns);
+    for (client.events[0..count]) |event| if (!client.inner.apply(event)) return error.UnexpectedEvent;
+}
+
+fn run_until_event(client: anytype) !trompa.Event {
+    const end_ns = client.now_ns() + quiet_ns;
+    for (0..ticks_max) |_| {
+        if (client.inner.take()) |event| return event;
+        if (client.now_ns() >= end_ns) return error.Stuck;
+        try client.tick();
+    }
+    return error.Stuck;
+}
+
+fn run_for(client: anytype, wait_ns: u64) !void {
+    const end_ns = client.now_ns() + wait_ns;
+    for (0..ticks_max) |_| {
+        if (client.inner.take()) |_| return error.EndedEarly;
+        if (client.now_ns() >= end_ns) return;
+        try client.tick();
+    }
+    return error.Stuck;
+}
+
+fn find_end(client: anytype, handle: trompa.Handle) !End {
+    for (0..ticks_max) |_| {
+        const event = try client.next();
+        if (event.handle != handle) return error.OtherRequest;
+        switch (event.kind) {
+            .rows => {},
+            .copy_writable, .copy_data, .listening, .notification, .credential_wanted => return error.UnexpectedEvent,
+            .done => |done| return .{ .done = done },
+            .failed => |failure| return .{ .failed = failure },
+        }
+    }
+    return error.Stuck;
+}
+
+fn read_row(comptime S: type, client: anytype, handle: trompa.Handle) !Answer(S) {
+    const first = try client.next();
+    if (first.handle != handle) return error.OtherRequest;
+    switch (first.kind) {
+        .rows => |rows| {
+            const row = try rows.next(S) orelse return error.NoRow;
+            if (try rows.next(S) != null) return error.SecondRow;
+            const done = try client.expect_done(handle, .committed);
+            return .{ .value = row.value, .server = done.span.server.? };
+        },
+        .done, .copy_writable, .copy_data, .listening, .notification, .credential_wanted => return error.NoRow,
+        .failed => |failure| print_failure(&failure),
+    }
+    return error.UnexpectedEnd;
+}
+
+fn find_connect_failure(client: anytype) !trompa.ConnectFailure {
+    for (0..ticks_max) |_| {
+        if (client.inner.status().last_failure) |failure| return failure;
+        if (client.inner.status().idle > 0) return error.Connected;
+        try client.tick();
+    }
+    return error.Stuck;
+}
 
 pub fn check_done(end: End, outcome: trompa.Outcome) !trompa.Done {
     switch (end) {

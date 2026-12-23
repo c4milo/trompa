@@ -84,8 +84,7 @@ class Server:
                 file.write(f"oauth_validator_libraries = '{self.build_validator()}'\n")
         self.set_certificate()
         self.start()
-        for sql in ("CREATE DATABASE app", USERS):
-            self.run("psql", "-h", self.sockets, "-p", str(self.port), "-U", "app", "-d", "postgres", "-c", sql)
+        self.execute("CREATE DATABASE app", USERS)
 
     def build_validator(self):
         """It needs the headers of the server, which some packages have apart."""
@@ -99,6 +98,15 @@ class Server:
         address = f"host=127.0.0.1 port={primary.port} user=app password={PASSWORD} sslmode=require"
         self.run("pg_basebackup", "-D", self.data, "-R", "-c", "fast", "-d", address)
         self.start()
+
+    def follow(self, primary):
+        """A standby takes the log of another server from now on."""
+        address = f"host=127.0.0.1 port={primary.port} user=app password={PASSWORD} sslmode=require"
+        self.execute(f"ALTER SYSTEM SET primary_conninfo = '{address}'", "SELECT pg_reload_conf()")
+
+    def execute(self, *statements):
+        for sql in statements:
+            self.run("psql", "-h", self.sockets, "-p", str(self.port), "-U", "app", "-d", "postgres", "-c", sql)
 
     def set_certificate(self):
         for source, target, mode in (("good.pem", "server.crt", 0o644), ("good.key.pem", "server.key", 0o600)):
@@ -189,6 +197,24 @@ def check_starts(server, version):
     ]
 
 
+def check_replicas(primary, first, second):
+    """The replicas die and come back, and then the first one takes the place of the primary."""
+    def start_both():
+        first.start()
+        second.start()
+
+    def switch():
+        # The primary sends all of its log before it ends, so the replicas have the same.
+        primary.run("pg_ctl", "-D", primary.data, "-w", "-m", "fast", "stop")
+        first.run("pg_ctl", "-D", first.data, "-w", "promote")
+        second.follow(first)
+
+    for replica in (first, second):
+        replica.copy_from(primary)
+    orders = {"kill first": first.kill, "kill second": second.kill, "start both": start_both, "switch": switch}
+    return check(primary, "replicas", str(first.port), str(second.port), orders=orders)
+
+
 def check_version(programs):
     text = subprocess.run([os.path.join(programs, "postgres"), "--version"], stdout=subprocess.PIPE, text=True, check=True).stdout
     print(text.strip(), flush=True)
@@ -196,6 +222,7 @@ def check_version(programs):
     with tempfile.TemporaryDirectory() as directory:
         primary = Server(programs, version, directory, "primary")
         standby = Server(programs, version, directory, "standby")
+        replicas = [Server(programs, version, directory, name) for name in ("replica_1", "replica_2")]
         try:
             primary.create()
             results = check_starts(primary, version)
@@ -210,8 +237,9 @@ def check_version(programs):
                 standby.run("pg_ctl", "-D", standby.data, "-w", "promote")
 
             results.append(check(primary, "failover", str(standby.port), orders={"promote": promote}))
+            results.append(check_replicas(standby, *replicas))
         finally:
-            for server in (primary, standby):
+            for server in (primary, standby, *replicas):
                 server.stop()
     return all(results)
 

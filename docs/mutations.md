@@ -262,6 +262,12 @@ Run on 2026-12-22, with `zig build test-sim`. Each one was caught.
 | S57 | `server_token.zig` | the server takes each token | "a server refuses a token and says which one it wants, and it refuses a password" |
 | S58 | `server_token.zig` | the server says which token it wants also when it asked for a password | "a server refuses a token and says which one it wants, and it refuses a password" |
 | S59 | `server_token.zig` | the server takes each password | "a server refuses a token and says which one it wants, and it refuses a password" |
+| S60 | `server_run.zig` | a standby takes a write | "a standby refuses a write, and says when it becomes a primary" |
+| S61 | `server.zig` | a server that becomes the primary does not say so | "a standby refuses a write, and says when it becomes a primary" |
+| S62 | `server.zig` | a standby has more of the log than the primary | "a server sees the log up to its place" |
+| S63 | `script.zig` | a commit with changes leaves the position where it is | "a server sees the log up to its place" |
+| S64 | `script.zig` | a count does not keep the place of its commit | "a server sees the log up to its place" |
+| S65 | `server_run.zig` | a transaction that only reads takes a write | "a transaction that only reads refuses a write, and the next one takes it" |
 
 ## scram
 
@@ -468,6 +474,10 @@ caught. Where several tests fail, the table names the first.
 | N119 | `session_start.zig` | each message after the password starts the session | "a token goes to no server that asks for something else or asks for nothing" |
 | N120 | `session_start.zig` | a token that went out is not said to be shown | "a token that the server refuses is asked for again after the backoff" |
 | N121 | `session_start.zig` | the server's words on the token are cut in a character | "a demand that is too long is cut at a whole character" |
+| N122 | `connection_send.zig` | a request for the position does not run after a statement of the transaction fails | "each scenario comes to what it expects" |
+| N123 | `connection_end.zig` | a request for the position keeps the cause of the lost connection for itself | "the cause of a lost connection goes to the statement behind the request that reads the position" |
+| N124 | `connection_end.zig` | a commit counts only when it is the last request | "a stream from the server is cut and ended at each byte" |
+| N125 | `connection.zig` | a request for the position counts as the start of a new transaction | "a request that reads the position does not bring back a transaction that cannot commit" |
 
 Rows N34 and later were run on 2026-12-23, for what the pool needs of a connection. N1 to N33 were run again
 that day. N45, N66 and N71 need `zig build test-pool_test`, because only a pool makes such a request.
@@ -718,6 +728,55 @@ several tests fail, the table names the first.
 | Q234 | `pool_state.zig` | a pool that closes still asks | "a pool that has a token does not ask, and one that waits has nothing to do" |
 | Q235 | `pool_state.zig` | a new password keeps the keys of the old one | "the end of a cancel does not hide why the pool lacks a connection" |
 | Q236 | `credential.zig` | the time that the program gives is not used | "the pool asks once, keeps a credential for its time, and asks again after a refusal" |
+| Q237 | `replica_choice.zig` | a connection for a replica goes to the endpoint that has the primary | "a connection goes to an endpoint with the fewest, and chance picks among them" |
+| Q238 | `replica_choice.zig` | all connections try an endpoint that failed, and not one | "an endpoint that failed waits, and then one connection tries it" |
+| Q239 | `replica_choice.zig` | a connection goes to any endpoint, and not to one with the fewest | "an endpoint that failed waits, and then one connection tries it" |
+| Q240 | `replica_choice.zig` | each connection of one round counts as a failure | "an endpoint that failed waits, and then one connection tries it" |
+| Q241 | `replica_choice.zig` | an endpoint whose session was lost does not count as failed | "no replica can answer once each endpoint failed, was lost, or has the primary" |
+| Q242 | `replica_choice.zig` | an endpoint that has the primary still promises a replica | "no replica can answer once each endpoint failed, was lost, or has the primary" |
+| Q243 | `replica_choice.zig` | a connection that works does not end the failures | "an endpoint that failed waits, and then one connection tries it" |
+| Q244 | `pool_replica.zig` | the requests go to the queue of the primary while no primary works | "no program hears something false, and each request ends" |
+| Q245 | `pool_replica.zig` | the primary takes the requests while a replica works | "a read after a write goes to a replica that has the write, and else to the primary" |
+| Q246 | `pool_replica.zig` | `without_replica = .wait` does nothing | "a program can ask that its reads wait for a replica" |
+| Q247 | `pool_replica.zig` | a pool with no connection to a replica waits for one | "a pool with no connection to a replica gives its reads to the primary" |
+| Q248 | `pool_replica.zig` | a replica that works does not count while its endpoint counts as failed | "a replica that became the primary runs a request once, also when it looks behind" |
+| Q249 | `pool_replica.zig` | the connections of one round all go to one endpoint | "each replica has a connection, and a request goes to the server that it names" |
+| Q250 | `pool_replica.zig` | a primary that is a standby, as `require = .any` allows, is no primary | "a pool that takes any server gives it the reads for a replica" |
+| Q251 | `pool_connect.zig` | a primary counts as a replica | "no program hears something false, and each request ends" |
+| Q252 | `request_slot.zig` | a request that goes to the primary keeps the position that it must see | "a transaction that waits for the position of a replica ends in each way" |
+| Q253 | `pool_connect.zig` | replicas that do not answer take each handshake from the primary | "no program hears something false, and each request ends" |
+| Q254 | `pool_work.zig` | a replica that became the primary keeps its connection | "a replica that becomes the primary loses its connection, and the pool finds both servers again" |
+| Q255 | `pool_work.zig` | a replica that refuses a write counts as a primary that became read-only | "a write on a replica fails, and changes nothing" |
+| Q256 | `pool_work.zig` | a connection to a replica takes the requests of the primary | "no program hears something false, and each request ends" |
+| Q257 | `pool_state.zig` | the pool names no time for the next try at a replica | "the primary answers while no replica works, and a transaction still only reads there" |
+| Q258 | `event.zig` | a request for a replica can write | "each BEGIN fits in its limit" |
+| Q259 | `config.zig` | one replica connection is allowed with `require = .any` | "a pool with replicas knows its primary, and one without them waits for none" |
+| Q260 | `config.zig` | `without_replica = .wait` is allowed without a replica connection | "a pool with replicas knows its primary, and one without them waits for none" |
+| Q261 | `pool_work.zig` | a request goes to a replica without the question for its position | "no program hears something false, and each request ends" |
+| Q262 | `pool_position.zig` | each position has the write | "no program hears something false, and each request ends" |
+| Q263 | `pool_position.zig` | a replica that does not say its position has the write | "a transaction that waits for the position of a replica ends in each way" |
+| Q264 | `pool_work.zig` | the program gets the rows of a replica that is behind | "no program hears something false, and each request ends" |
+| Q265 | `pool_position.zig` | the pool runs a request again on a primary | "a replica that became the primary runs a request once, also when it looks behind" |
+| Q266 | `pool_position.zig` | the pool runs a request again that the program stopped | "a request that the program stopped, or whose replica is gone, does not go to the primary" |
+| Q267 | `pool_position.zig` | the pool runs a request again when its connection was lost | "a request that the program stopped, or whose replica is gone, does not go to the primary" |
+| Q268 | `pool_position.zig` | the pool runs a write again that a replica refused | "a write on a replica that is behind fails there, as on one that is not" |
+| Q269 | `pool_position.zig` | the span keeps the times of the first run | "a request that the primary runs again has the times and the server of its last run" |
+| Q270 | `pool_position.zig` | a request that runs again says that it lost rows | "a read after a write goes to a replica that has the write, and else to the primary" |
+| Q271 | `pool_position.zig` | a question for the position has no time limit | "a position that does not come holds up the end of its request for the time of a probe" |
+| Q272 | `pool_position.zig` | a commit that ends with a warning waits for the position | "a position comes with what did what it was for, and with nothing else" |
+| Q273 | `pool_position.zig` | a question that failed gives the position of an earlier one | "no program hears something false, and each request ends" |
+| Q274 | `pool_position.zig` | a transaction that the program ended goes to the primary | "a transaction that waits for the position of a replica ends in each way" |
+| Q275 | `pool_position.zig` | a transaction that ends before its BEGIN gets no end | "a transaction that waits for the position of a replica ends in each way" |
+| Q276 | `pool_stop.zig` | the pool rolls back a transaction that the server never heard of | "a replica rolls back no transaction that it never heard of" |
+| Q277 | `pool_work.zig` | a request goes out while the connection still waits for a position | "no program hears something false, and each request ends" |
+| Q278 | `pool_work.zig` | a transaction starts before the replica says its position | "a commit gives the position, and a transaction on a replica sees it" |
+| Q279 | `pool_log.zig` | the span says that the primary answered | "a read after a write goes to a replica that has the write, and else to the primary" |
+| Q280 | `pool_submit.zig` | a pool with `require = .any` takes a position | "a pool that takes any server knows no position" |
+| Q281 | `pool_submit.zig` | a request for the primary keeps the position | "a read after a write goes to a replica that has the write, and else to the primary" |
+| Q282 | `pool_submit.zig` | a request that is no commit asks for a position | "no program hears something false, and each request ends" |
+| Q283 | `pool_work.zig` | rows that were lost with the connection leave no trace | "a replica that became the primary runs a request once, also when it looks behind" |
+| Q284 | `pool_work.zig` | a connection that was behind once stays behind | "no program hears something false, and each request ends" |
+| Q286 | `pool_log.zig` | the log names the primary's next try after a replica failed | "another primary among the endpoints is no replica, and gets its next try later" |
 
 ## io
 
@@ -801,6 +860,12 @@ With the change, the comparison of `bench/competitors/` failed on such a machine
 | D72 | `client.zig` | a COPY is not in its transaction | "a load and a COPY take the options of the program" |
 | D73 | `client.zig` | a channel has no token | "a client hears a channel, and again after it lost the server" |
 | D74 | `client.zig` | `valid_for` is not used | "a client asks for a token, and asks again when its time has passed" |
+| D75 | `client.zig` | a request goes to the primary, whatever `server` says | "a client reads from a replica, and after its own write" |
+| D76 | `client.zig` | a request drops its position | "a client reads from a replica, and after its own write" |
+| D77 | `client.zig` | a request does not ask for a position | "a client reads from a replica, and after its own write" |
+| D78 | `client.zig` | a COPY goes to the primary, whatever `server` says | "a client reads from a replica, and after its own write" |
+| D79 | `client.zig` | a transaction starts on the primary, whatever `server` says | "a client reads from a replica, and after its own write" |
+| D80 | `client.zig` | a transaction drops its position | "a client reads from a replica, and after its own write" |
 
 ## Real servers
 
@@ -814,6 +879,7 @@ Run on 2026-12-23 against PostgreSQL 18.7, with `tools/check_servers.py`. Each o
 | S4 | `value/constants.zig` | the first day of PostgreSQL's time is one day later | `types` |
 | S5 | `wire/client.zig` | a cancel carries the first 4 bytes of its key alone | `requests` |
 | S6 | `wire/constants.zig` | the first message of OAuth ends with one separator and not two | `login bearer` |
+| S7 | `pool/pool_position.zig` | a replica that is late counts as one that has the write | `replicas` |
 
 ## The proofs
 

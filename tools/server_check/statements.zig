@@ -18,6 +18,9 @@ pub const Backend = trompa.Statement("SELECT pg_backend_pid() AS value", struct 
 pub const Sessions = trompa.Statement("SELECT sum(pid)::int8 AS value FROM pg_stat_activity WHERE backend_type = 'client backend'", struct {}, struct { value: i64 });
 /// A number of a session: the port of its server, and whether it is a standby.
 pub const Session = trompa.Statement("SELECT inet_server_port() * CASE WHEN pg_is_in_recovery() THEN -1 ELSE 1 END AS value", struct {}, struct { value: i32 });
+/// The same number, of a standby that applies no more changes, and of one that applies them again.
+pub const PauseReplay = trompa.Statement("SELECT -inet_server_port() AS value FROM pg_wal_replay_pause()", struct {}, struct { value: i32 });
+pub const ResumeReplay = trompa.Statement("SELECT -inet_server_port() AS value FROM pg_wal_replay_resume()", struct {}, struct { value: i32 });
 /// Whether a row is in one of the tables.
 pub const HasItem = trompa.Statement("SELECT EXISTS (SELECT FROM item WHERE id = $1 UNION ALL SELECT FROM slow WHERE id = $1) AS value", struct { id: i64 }, struct { value: bool });
 /// Whether another session waits for what `event` names.
