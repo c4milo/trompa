@@ -35,6 +35,9 @@ pub const Request = struct {
     /// The BEGIN that goes out before the first statement, with its options.
     begin: ?[]const u8 = null,
     is_in_transaction: bool = false,
+    /// Whether each part has an end of its own. The parts share one Sync all the same, so the server runs none
+    /// after one that fails, nor after a BEGIN that fails.
+    is_bundle: bool = false,
     parts: []const Part = &.{},
     /// The text of a script. It holds no zero byte.
     script: []const u8 = "",
@@ -43,6 +46,7 @@ pub const Request = struct {
     pub fn check(self: *const Request) void {
         assert(self.parts.len <= limits.batch_statements_max);
         assert((self.kind == .statements) == (self.parts.len > 0));
+        assert(!self.is_bundle or (self.is_in_transaction and self.kind == .statements));
         assert(self.begin == null or (self.is_in_transaction and self.kind == .statements));
         assert(self.is_in_transaction == (self.kind == .commit or self.kind == .rollback) or self.kind == .statements);
     }

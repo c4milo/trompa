@@ -41,6 +41,7 @@ pub fn proof_a_new_request_is_valid() void {
     const both = options.unprepared.unionWith(options.dynamic);
     sapo.assume(both.count() == 0 or both.findLastSet().? < options.part_count);
     sapo.assume(!options.begins or (options.kind == .statements and options.is_in_transaction));
+    sapo.assume(!options.is_bundle or (options.kind == .statements and options.is_in_transaction));
     sapo.assume(options.kind == .statements or options.is_in_transaction == (options.kind == .commit or options.kind == .rollback));
     const progress: Progress = .init(&options);
     sapo.assert(progress.is_valid(), "a new request is valid");
@@ -83,6 +84,17 @@ pub fn proof_a_lost_connection_claims_only_what_the_server_showed() void {
         .unknown => sapo.assert(could_commit or progress.has_commit, "unknown is said only when the server could have committed"),
     }
     sapo.assert(end.cause != null and !end.is_session_usable, "the request fails");
+}
+
+/// A statement of a transaction says that it ran only after the server's result, and with no error before it.
+pub fn proof_a_part_ends_only_with_a_result_in_a_transaction() void {
+    var progress = any_valid();
+    const message = sapo.any(Received);
+    const step = progress.receive(message) catch return;
+    if (step != .part_ended) return;
+    sapo.assert(message == .complete or message == .empty_query, "a part ends with a result");
+    sapo.assert(progress.is_in_transaction and !progress.has_error, "its transaction goes on");
+    sapo.assert(step.part_ended.part < progress.part_count, "the part is one of the request");
 }
 
 /// An error takes away the server's reason to go on, so only "ReadyForQuery" can follow it.

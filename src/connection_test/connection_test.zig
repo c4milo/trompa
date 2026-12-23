@@ -17,5 +17,6 @@ test {
     _ = @import("connection_every_byte_test.zig");
     _ = @import("connection_login_test.zig");
     _ = @import("connection_tls_test.zig");
+    _ = @import("connection_cancel_test.zig");
     _ = random;
 }

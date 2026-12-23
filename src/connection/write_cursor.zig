@@ -19,10 +19,13 @@ pub const WriteCursor = struct {
     next: enum { begin, describe, sync_describe, wait, run, sync, query, end },
     part: u8 = 0,
     unprepared: Parts,
+    /// Whether a commit must roll back, because a statement of its transaction did not run.
+    rolls_back: bool = false,
 
-    pub fn init(request: *const Request, unprepared: Parts) WriteCursor {
+    pub fn init(request: *const Request, unprepared: Parts, rolls_back: bool) WriteCursor {
+        assert(!rolls_back or request.kind == .commit);
         const after_begin = first_after_begin(request, unprepared);
-        return .{ .next = if (request.begin != null) .begin else after_begin, .unprepared = unprepared };
+        return .{ .next = if (request.begin != null) .begin else after_begin, .unprepared = unprepared, .rolls_back = rolls_back };
     }
 
     fn first_after_begin(request: *const Request, unprepared: Parts) @FieldType(WriteCursor, "next") {
@@ -58,7 +61,7 @@ pub const WriteCursor = struct {
                     self.next = .end;
                 },
                 .query => {
-                    try write_query(writer, request);
+                    try write_query(writer, request, self.rolls_back);
                     self.next = .end;
                 },
                 .wait, .end => return,
@@ -141,10 +144,10 @@ fn write_bind(writer: *Writer, statement: []const u8, parameters: *const request
     try bind.end();
 }
 
-fn write_query(writer: *Writer, request: *const Request) Error!void {
+fn write_query(writer: *Writer, request: *const Request, rolls_back: bool) Error!void {
     const sql = switch (request.kind) {
         .script => request.script,
-        .commit => "COMMIT",
+        .commit => if (rolls_back) "ROLLBACK" else "COMMIT",
         .rollback => "ROLLBACK",
         .statements, .probe => unreachable,
     };
@@ -185,7 +188,7 @@ const tested: Request = .{
 fn write_in_pieces(whole: []u8, room: usize) ![]const u8 {
     var unprepared: Parts = .empty;
     unprepared.set(1);
-    var cursor: WriteCursor = .init(&tested, unprepared);
+    var cursor: WriteCursor = .init(&tested, unprepared, false);
     var written: usize = 0;
     for (0..limits.write_steps_max) |_| {
         var writer = Writer.init(whole[written..][0..room]);

@@ -16,6 +16,12 @@ pub const Expected = struct {
     rows: u64 = 0,
     /// The rows that the program got.
     rows_seen: u64 = 0,
+    /// Why each statement of a bundle failed that had an end of its own.
+    parts: []const ?core.Cause = &.{},
+    /// How many of them ended with a warning.
+    parts_warned: usize = 0,
+    /// The statement of a bundle that `cause` is about.
+    part: u8 = 0,
     sqlstate: ?core.SqlState = null,
     warning: ?core.SqlState = null,
 };
@@ -121,8 +127,12 @@ pub const answers = [_]Answer{
     .{ .sql = "PREPARE TRANSACTION 'a'", .tag = "PREPARE TRANSACTION" },
     .{ .sql = "COPY in", .copy = .from_client },
     .{ .sql = "COPY out", .copy = .to_client, .rows = &.{ &.{"1\n"}, &.{"long" ** 512} }, .tag = "COPY 2", .writes = true },
+    .{ .sql = begin_serializable, .failure = .{ .stage = .execute, .report = .{ .code = "0A000", .message = "cannot use serializable mode in a hot standby" } } },
     .{ .sql = "INSERT warned", .tag = "INSERT 0 1", .writes = true, .warning = .{ .severity = .warning, .code = "01000", .message = "careful" } },
 };
+
+/// A standby refuses it.
+const begin_serializable = "BEGIN ISOLATION LEVEL SERIALIZABLE";
 
 fn declared(comptime statement: Declared) Part {
     const index = @intFromEnum(statement);
@@ -146,6 +156,11 @@ fn within(comptime parts: []const Part) Request {
     return .{ .kind = .statements, .is_in_transaction = true, .parts = parts };
 }
 
+/// The statements of a transaction that go out together, and have an end each.
+fn bundle(comptime begin: ?[]const u8, comptime parts: []const Part) Request {
+    return .{ .kind = .statements, .is_in_transaction = true, .is_bundle = true, .begin = begin, .parts = parts };
+}
+
 fn script(comptime sql: []const u8) Request {
     return .{ .kind = .script, .script = sql };
 }
@@ -163,6 +178,11 @@ const selected_in_transaction: Expected = .{ .outcome = .in_transaction, .rows =
 const mismatched: Expected = .{ .cause = .type_mismatch, .outcome = .not_committed };
 const violated: Expected = .{ .cause = .server, .outcome = .not_committed, .sqlstate = .unique_violation };
 const violated_later: Expected = .{ .cause = .server, .outcome = .not_committed, .rows = 1, .sqlstate = .unique_violation };
+/// The connection did not send it, or sent a rollback for it.
+const aborted_unsent: Expected = .{ .cause = .transaction_aborted, .outcome = .not_committed };
+const refused_begin: Expected = .{ .cause = .server, .outcome = .not_committed, .sqlstate = .feature_not_supported };
+/// The server warns when it has no transaction.
+const void_commit: Expected = .{ .cause = .transaction_aborted, .outcome = .not_committed, .warning = core.SqlState.from_text("25P01").? };
 const aborted: Expected = .{ .cause = .transaction_aborted, .outcome = .not_committed, .sqlstate = .in_failed_sql_transaction };
 
 pub const scenarios = [_]Scenario{
@@ -219,12 +239,38 @@ pub const scenarios = [_]Scenario{
     .{
         .name = "a transaction whose first statement fails",
         .requests = &.{ begins(&.{declared(.insert_twice)}), within(&.{declared(.insert_b)}), commit, alone(&.{declared(.insert_a)}) },
-        .expected = &.{ violated, aborted, .{ .cause = .transaction_aborted, .outcome = .not_committed }, inserted },
+        .expected = &.{ violated, aborted, aborted_unsent, inserted },
     },
     .{
-        .name = "a transaction with a wrong type goes on",
-        .requests = &.{ begins(&.{declared(.insert_b)}), within(&.{declared(.other_columns)}), commit },
-        .expected = &.{ inserted_in_transaction, mismatched, committed },
+        .name = "a transaction with a statement that did not run does not commit",
+        .requests = &.{ begins(&.{declared(.insert_b)}), within(&.{declared(.other_columns)}), within(&.{declared(.insert_d)}), commit, alone(&.{declared(.insert_a)}) },
+        .expected = &.{ inserted_in_transaction, mismatched, aborted_unsent, aborted_unsent, inserted },
+    },
+    .{
+        .name = "a bundle, whose statements end one by one",
+        .requests = &.{ bundle("BEGIN", &.{ dynamic("INSERT warned"), declared(.select_items), declared(.select_long) }), bundle(null, &.{declared(.insert_a)}), commit },
+        .expected = &.{ .{ .outcome = .in_transaction, .rows_seen = 3, .parts = &.{ null, null, .row_too_large }, .parts_warned = 1 }, .{ .outcome = .in_transaction, .parts = &.{null} }, committed },
+    },
+    .{
+        .name = "a bundle whose second statement fails",
+        .requests = &.{ bundle("BEGIN", &.{ declared(.insert_b), declared(.insert_twice), declared(.insert_d) }), commit, alone(&.{declared(.insert_a)}) },
+        .expected = &.{ .{ .cause = .server, .outcome = .not_committed, .sqlstate = .unique_violation, .parts = &.{null}, .part = 1 }, aborted_unsent, inserted },
+    },
+    .{
+        .name = "a bundle whose second statement has a wrong type",
+        .requests = &.{ bundle("BEGIN", &.{ declared(.insert_b), declared(.other_columns), declared(.other_parameters) }), commit, alone(&.{declared(.insert_a)}) },
+        .expected = &.{ .{ .cause = .type_mismatch, .outcome = .not_committed, .part = 1 }, aborted_unsent, inserted },
+    },
+    .{
+        .name = "a statement behind a BEGIN that fails does not run",
+        // The first transaction prepares each statement, so nothing waits for its types later.
+        .requests = &.{ begins(&.{ declared(.insert_b), declared(.select_items) }), rollback, .{ .kind = .statements, .is_in_transaction = true, .begin = begin_serializable, .parts = &.{declared(.select_items)} }, within(&.{declared(.insert_b)}), commit, alone(&.{declared(.insert_a)}) },
+        .expected = &.{ .{ .outcome = .in_transaction, .rows = 3, .rows_seen = 2 }, not_committed, refused_begin, aborted_unsent, void_commit, inserted },
+    },
+    .{
+        .name = "a transaction whose BEGIN fails, before the server describes and before it runs",
+        .requests = &.{ bundle(begin_serializable, &.{declared(.insert_b)}), commit, begins(&.{declared(.insert_b)}), rollback, bundle(begin_serializable, &.{ declared(.insert_b), declared(.insert_b) }), commit, alone(&.{declared(.insert_a)}) },
+        .expected = &.{ refused_begin, void_commit, inserted_in_transaction, not_committed, refused_begin, void_commit, inserted },
     },
     .{
         .name = "a transaction whose check fails at the commit",

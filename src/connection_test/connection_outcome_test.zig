@@ -25,6 +25,9 @@ fn expect_scenario(scenario: *const Scenario, options: *const link_module.Option
         try testing.expectEqual(expected.rows, result.rows);
         try testing.expectEqual(expected.rows_seen, result.rows_seen);
         try testing.expectEqual(expected.warning, result.warning);
+        try testing.expectEqualSlices(?core.Cause, expected.parts, result.parts[0..result.part_count]);
+        try testing.expectEqual(expected.parts_warned, result.parts_warned);
+        try testing.expectEqual(expected.part, result.part);
     }
     try link.check_claims();
 }
@@ -91,6 +94,38 @@ test "a statement that the server lost is prepared again, and one that failed is
     try testing.expect(!link.connection.prepared.isSet(@intFromEnum(fixtures.Declared.select_changed)));
     try link.run(find("a statement that fails, and the one after it"), &.{});
     try testing.expect(link.connection.prepared.isSet(@intFromEnum(fixtures.Declared.insert_twice)));
+}
+
+test "a commit that can only roll back is never unknown" {
+    var link: Link = undefined;
+    for ([_][]const u8{ "a transaction with a statement that did not run does not commit", "a transaction whose BEGIN fails, before the server describes and before it runs" }) |name| {
+        const scenario = find(name);
+        try link.run(scenario, &.{});
+        // The stream of the server ends at each byte, and the connection has sent the end of the transaction.
+        for (0..link.options.to_client.delivered) |byte| {
+            try link.run(scenario, &.{ .to_client = .{ .end_at = byte } });
+            for (link.results[0..link.ended], scenario.requests[0..link.ended]) |*result, *request| {
+                if (request.kind == .commit) try testing.expectEqual(.not_committed, result.outcome);
+            }
+        }
+    }
+}
+
+test "a statement is never unknown when the end of its transaction can only roll back" {
+    const scenario = find("a transaction whose check fails at the commit");
+    const last = for (scenario.requests, 0..) |*request, index| {
+        if (request.kind == .commit) break index;
+    } else unreachable;
+    const options: link_module.Options = .{ .is_pipelined = true, .spoils_before = last };
+    var link: Link = undefined;
+    try link.run(scenario, &options);
+    try testing.expectEqual(.transaction_aborted, link.results[last].cause);
+    for (0..link.options.to_client.delivered) |byte| {
+        var ended = options;
+        ended.to_client.end_at = byte;
+        try link.run(scenario, &ended);
+        for (link.results[0..@min(link.ended, last + 1)]) |*result| try testing.expect(result.outcome != .unknown and result.outcome != .committed);
+    }
 }
 
 test "a server that changes its encoding loses the session" {

@@ -52,16 +52,24 @@ pub const Step = union(enum) {
     run,
     /// The server waits for the data of a COPY.
     refuse_copy,
+    /// A statement of a bundle ran, and its transaction goes on.
+    part_ended: PartEnd,
     ended: End,
 };
+
+pub const PartEnd = struct { part: u8, cause: ?Cause, rows: u64 };
 
 pub const End = struct {
     /// Null when the request did what it was for.
     cause: ?Cause,
     outcome: Outcome,
     rows: u64,
+    /// The statement that the cause is about.
+    part: u8 = 0,
     /// False when the session is in a state that no other request can follow.
     is_session_usable: bool,
+    /// Whether the server is in a transaction, which may have failed.
+    is_transaction_open: bool = false,
 };
 
 /// What went to the socket before a connection ended.
@@ -97,8 +105,12 @@ pub const Progress = struct {
     expects: Expects,
     /// BEGIN is part of the request, and the server has not run it.
     begins: bool,
+    /// Each part is a statement that has an end of its own.
+    is_bundle: bool = false,
     part: u8 = 0,
     part_count: u8,
+    /// The first part whose types are not those that the program declares.
+    mismatched_part: ?u8 = null,
     /// The parts whose statement the connection prepares before it runs any of them.
     unprepared: Parts,
     /// The parts whose SQL is known only at run time. They are described while they run.
@@ -117,6 +129,7 @@ pub const Progress = struct {
         kind: Kind,
         is_in_transaction: bool = false,
         begins: bool = false,
+        is_bundle: bool = false,
         part_count: u8 = 0,
         unprepared: Parts = .initEmpty(),
         dynamic: Parts = .initEmpty(),
@@ -132,6 +145,7 @@ pub const Progress = struct {
             .stage = if (options.unprepared.count() > 0) .describing else .running,
             .expects = .ready,
             .begins = options.begins,
+            .is_bundle = options.is_bundle,
             .part = @intCast(options.unprepared.findFirstSet() orelse 0),
             .part_count = options.part_count,
             .unprepared = options.unprepared,
@@ -147,6 +161,7 @@ pub const Progress = struct {
     pub fn is_valid(self: *const Progress) bool {
         if (self.part > self.part_count or self.part_count > limits.batch_statements_max) return false;
         if ((self.kind == .statements) != (self.part_count > 0) or !self.are_flags_valid()) return false;
+        if (self.is_bundle and (self.kind != .statements or !self.is_in_transaction)) return false;
         if (self.kind != .statements) return self.is_simple_valid();
         if (!self.are_parts_valid() or !self.is_begin_valid()) return false;
         return if (self.stage == .describing) self.is_describing_valid() else self.is_running_valid();
@@ -245,6 +260,7 @@ pub const Progress = struct {
             .cause = self.cause orelse cause,
             .outcome = self.outcome_at_loss(sent),
             .rows = self.rows,
+            .part = self.mismatched_part orelse self.part,
             .is_session_usable = false,
         };
     }
@@ -280,6 +296,7 @@ pub const Progress = struct {
         self.expects = if (self.unprepared.count() > 0) .close else .ready;
         if (are_right and self.are_parameters_right) return .{ .prepared = part };
         if (self.cause == null) self.cause = .type_mismatch;
+        if (self.mismatched_part == null) self.mismatched_part = part;
         return .go_on;
     }
 
@@ -309,6 +326,7 @@ pub const Progress = struct {
             .statements => {
                 self.part += 1;
                 self.expects = self.start_of_part(self.part);
+                if (self.is_bundle) return self.end_part();
             },
             .script => {},
             .commit => {
@@ -323,6 +341,14 @@ pub const Progress = struct {
             .probe => unreachable,
         }
         return .go_on;
+    }
+
+    /// What a part came to does not touch the next one.
+    fn end_part(self: *Progress) Step {
+        const end: PartEnd = .{ .part = self.part - 1, .cause = self.cause, .rows = self.rows };
+        self.cause = null;
+        self.rows = 0;
+        return .{ .part_ended = end };
     }
 
     fn on_copy(self: *Progress, is_from_client: bool) Error!Step {
@@ -360,7 +386,14 @@ pub const Progress = struct {
         }
         const outcome = self.outcome_at_ready(is_usable);
         if (!is_usable and self.cause == null) self.cause = if (self.is_in_transaction) .protocol else .transaction_left_open;
-        return .{ .ended = .{ .cause = self.cause, .outcome = outcome, .rows = self.rows, .is_session_usable = is_usable } };
+        return .{ .ended = .{
+            .cause = self.cause,
+            .outcome = outcome,
+            .rows = self.rows,
+            .part = self.mismatched_part orelse self.part,
+            .is_session_usable = is_usable,
+            .is_transaction_open = status != .idle,
+        } };
     }
 
     /// Whether the transaction is in the state that the request leaves behind.

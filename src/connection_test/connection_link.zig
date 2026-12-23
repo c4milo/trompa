@@ -23,6 +23,10 @@ pub const Result = struct {
     outcome: core.Outcome,
     rows: u64,
     rows_seen: u64,
+    parts: [connection.limits.batch_statements_max]?core.Cause,
+    part_count: usize,
+    parts_warned: usize,
+    part: u8,
     sqlstate: ?core.SqlState,
     warning: ?core.SqlState,
 };
@@ -35,6 +39,8 @@ pub const Options = struct {
     login: ?Login = null,
     /// Whether the requests of a transaction go out together.
     is_pipelined: bool = false,
+    /// The program says before this request that a statement of its transaction did not run.
+    spoils_before: ?usize = null,
     output_bytes: usize = limits.output_bytes_max,
     /// Whether the connection hears that its bytes are out only after the server has answered them.
     is_sent_late: bool = false,
@@ -85,6 +91,9 @@ pub const Link = struct {
     results: [limits.scenario_requests_max]Result = undefined,
     ended: usize = 0,
     rows_seen: u64 = 0,
+    parts: [connection.limits.batch_statements_max]?core.Cause = @splat(null),
+    part_count: usize = 0,
+    parts_warned: usize = 0,
     has_started: bool = false,
     closed: ?connection.CloseCause = null,
     closed_by: ?core.SqlState = null,
@@ -207,6 +216,7 @@ pub const Link = struct {
             switch (event) {
                 .started => self.has_started = true,
                 .rows => |rows| try self.take_rows(rows),
+                .part_ended => |ended| try self.take_part_end(&ended),
                 .ended => |ended| try self.take_end(&ended),
                 .closed => |closed| {
                     self.closed = closed.cause;
@@ -231,6 +241,14 @@ pub const Link = struct {
         }
     }
 
+    fn take_part_end(self: *Link, ended: *const connection.PartEnded) !void {
+        try testing.expect(self.scenario.requests[self.ended].is_bundle);
+        try testing.expectEqual(self.part_count, ended.part);
+        self.parts[self.part_count] = ended.cause;
+        self.part_count += 1;
+        self.parts_warned += @intFromBool(ended.warning != null);
+    }
+
     fn take_end(self: *Link, ended: *const connection.Ended) !void {
         try testing.expect(self.ended < self.submitted);
         try testing.expectEqual(&self.scenario.requests[self.ended], ended.request);
@@ -239,11 +257,18 @@ pub const Link = struct {
             .outcome = ended.outcome,
             .rows = ended.rows,
             .rows_seen = self.rows_seen,
+            .parts = self.parts,
+            .part_count = self.part_count,
+            .parts_warned = self.parts_warned,
+            .part = if (ended.request.is_bundle and ended.cause != null) ended.part else 0,
             .sqlstate = if (ended.server) |*server| server.sqlstate else null,
             .warning = if (ended.warning) |*warning| warning.sqlstate else null,
         };
         self.ended += 1;
         self.rows_seen = 0;
+        self.parts = @splat(null);
+        self.part_count = 0;
+        self.parts_warned = 0;
     }
 
     /// Submits what the connection can take: one request, or the rest of its transaction too.
@@ -253,6 +278,7 @@ pub const Link = struct {
             if (self.connection.phase != .ready) return;
             const follows = self.options.is_pipelined and request.is_in_transaction and request.begin == null;
             if (!self.connection.is_idle() and !follows) return;
+            if (self.options.spoils_before == index) self.connection.spoil();
             self.connection.submit(request);
             self.submitted += 1;
         }

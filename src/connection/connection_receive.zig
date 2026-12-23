@@ -160,7 +160,14 @@ fn on_request(self: *Connection, message: *const Message) ?Event {
             // What is left of the request goes out behind the refusal. The server drops it, up to its Sync.
             self.fill();
         },
+        .part_ended => |end| return .{ .part_ended = .{ .part = end.part, .cause = end.cause, .rows = end.rows, .warning = self.take_warning() } },
         .ended => |end| {
+            // The server has no error to say that the transaction must not commit.
+            if (end.cause == .type_mismatch) self.spoil();
+            if (pending.request.kind == .statements and !end.is_transaction_open) {
+                self.lacks_transaction = true;
+                self.spoil();
+            }
             const event: Event = .{ .ended = self.pop(&end) };
             if (!end.is_session_usable) self.close(.unusable);
             // The next request can wait for this one, whose statements could not be described.

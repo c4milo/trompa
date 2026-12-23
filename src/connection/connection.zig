@@ -29,6 +29,7 @@ pub const Part = request_module.Part;
 pub const Request = request_module.Request;
 pub const Rows = @import("rows.zig").Rows;
 pub const ServerError = server_error.ServerError;
+pub const StoredError = server_error.StoredError;
 pub const Login = session_start.Login;
 pub const Security = session_start.Security;
 pub const StartOptions = session_start.Options;
@@ -82,14 +83,20 @@ pub const Event = union(enum) {
     started,
     /// Rows of the oldest request.
     rows: Rows,
+    /// A statement of the oldest request ran, and its transaction goes on. Only a bundle has this event.
+    part_ended: PartEnded,
     /// The oldest request has ended. It gets this event once, and no other event after it.
     ended: Ended,
     /// The connection takes and gives nothing more. It comes once, after the end of each request.
     closed: Closed,
 };
 
+pub const PartEnded = struct { part: u8, cause: ?core.Cause, rows: u64, warning: ?ServerError };
+
 pub const Ended = struct {
     request: *const Request,
+    /// The part that the cause is about. A bundle has no other end for it, nor for those behind it.
+    part: u8,
     /// Null when the request did what it was for.
     cause: ?core.Cause,
     outcome: core.Outcome,
@@ -161,6 +168,12 @@ pub const Connection = struct {
     has_ended_by_close: bool = false,
     warning: server_error.StoredError = .{},
     has_warning: bool = false,
+    /// Whether a statement of the transaction did not run, and the server does not know that it had to.
+    is_spoiled: bool = false,
+    /// Whether BEGIN failed. The server then runs what is behind it with no transaction.
+    lacks_transaction: bool = false,
+    /// Whether the first message can have reached the server.
+    has_asked: bool = false,
 
     pub fn init(options: *const Options) Connection {
         assert(options.statements.len <= limits.statements_max);
@@ -171,9 +184,25 @@ pub const Connection = struct {
     pub fn open(self: *Connection, options: *const StartOptions) core.Writer.StringError!void {
         assert(self.phase == .starting and self.output.is_empty());
         self.start = .init(options);
+        try self.begin(options.security);
+    }
+
+    /// Asks the server to cancel what another session runs. The caller then waits for the end of the stream,
+    /// because the server gives no answer.
+    pub fn open_cancel(self: *Connection, security: Security, key: *const wire.session.CancelKey) core.Writer.Error!void {
+        assert(self.phase == .starting and self.output.is_empty());
+        self.key.store(key);
+        self.start = .{ .cancels = self.key.view() };
+        self.begin(security) catch |err| switch (err) {
+            error.NoSpaceLeft => return error.NoSpaceLeft,
+            error.ZeroByteInText => unreachable,
+        };
+    }
+
+    fn begin(self: *Connection, security: Security) core.Writer.StringError!void {
         var writer = self.output.writer() orelse return error.NoSpaceLeft;
         try self.start.write(&writer);
-        switch (options.security) {
+        switch (security) {
             .cleartext => self.output.keep(&writer),
             // The message goes out after the handshake. It was written here so that a wrong text fails now.
             .tls => |session| {
@@ -190,6 +219,10 @@ pub const Connection = struct {
         assert(self.queue_count < self.queue.len);
         if (self.queue_count > 0) assert(self.takes_behind(request));
         request.check();
+        if (!request.is_in_transaction or request.begin != null) {
+            self.is_spoiled = false;
+            self.lacks_transaction = false;
+        }
         self.queue[self.queue_count] = self.plan(request);
         self.queue_count += 1;
         self.fill();
@@ -199,6 +232,12 @@ pub const Connection = struct {
     fn takes_behind(self: *const Connection, request: *const Request) bool {
         const last = self.queue[self.queue_count - 1].request;
         return last.is_in_transaction and last.kind == .statements and request.is_in_transaction and request.begin == null;
+    }
+
+    /// A statement of the open transaction did not run, and none of its others may commit without it. Those
+    /// that are not written fail, and a commit rolls back.
+    pub fn spoil(self: *Connection) void {
+        self.is_spoiled = true;
     }
 
     /// Whether the login has work that waits for `derive`, and for nothing else.
@@ -228,6 +267,7 @@ pub const Connection = struct {
     /// goodbye to the server: the caller can send them once more, and waits for no answer.
     pub fn send_buffer(self: *Connection) []const u8 {
         if (self.is_closing()) return self.farewell;
+        if (self.phase == .starting and !self.start.is_startup_due) self.has_asked = true;
         return self.output.give() catch {
             self.close(.tls);
             return self.farewell;
@@ -260,7 +300,7 @@ pub const Connection = struct {
         self.input.is_ended = true;
     }
 
-    fn is_closing(self: *const Connection) bool {
+    pub fn is_closing(self: *const Connection) bool {
         return self.phase == .closing or self.phase == .closed;
     }
 
@@ -281,7 +321,7 @@ pub const Connection = struct {
         if (self.phase == .tls_requested) connection_tls.take_answer(self);
         if (self.phase == .tls_handshake) connection_tls.shake_hands(self);
         if (self.phase == .starting or self.phase == .ready) {
-            if (receive.next(self)) |event| return event;
+            if (self.next_unwanted() orelse receive.next(self)) |event| return event;
         }
         return switch (self.phase) {
             .tls_requested, .tls_handshake, .starting, .ready, .closed => null,
@@ -292,19 +332,30 @@ pub const Connection = struct {
     /// Takes the oldest request from the queue, whose progress has come to `end`.
     pub fn pop(self: *Connection, end: *const progress.End) Ended {
         assert(self.queue_count > 0);
+        const lacks_commit = self.is_void(&self.queue[0]);
         const ended: Ended = .{
             .request = self.queue[0].request,
-            .cause = end.cause,
-            .outcome = end.outcome,
+            .part = end.part,
+            .cause = if (lacks_commit) end.cause orelse .transaction_aborted else end.cause,
+            .outcome = if (lacks_commit) .not_committed else end.outcome,
             .rows = end.rows,
             .server = if (self.has_error_of_oldest()) self.server_error.view() else null,
-            .warning = if (self.has_warning) self.warning.view() else null,
+            .warning = self.take_warning(),
         };
-        self.has_warning = false;
         self.queue_count -= 1;
         self.written_count -|= 1;
         std.mem.copyForwards(Pending, self.queue[0..self.queue_count], self.queue[1..][0..self.queue_count]);
         return ended;
+    }
+
+    pub fn take_warning(self: *Connection) ?ServerError {
+        defer self.has_warning = false;
+        return if (self.has_warning) self.warning.view() else null;
+    }
+
+    /// Whether the request is a commit that commits nothing: it rolls back, or the server has no transaction.
+    fn is_void(self: *const Connection, pending: *const Pending) bool {
+        return pending.request.kind == .commit and (pending.cursor.rolls_back or self.lacks_transaction);
     }
 
     fn has_error_of_oldest(self: *const Connection) bool {
@@ -336,10 +387,10 @@ pub const Connection = struct {
         return end_at <= self.output.given;
     }
 
-    /// The commit of a transaction is its last request.
+    /// Whether the server can have a commit that commits. It is the last request of its transaction.
     fn is_commit_given(self: *const Connection) bool {
         const last = &self.queue[self.queue_count - 1];
-        return last.request.kind == .commit and self.is_given(last);
+        return last.request.kind == .commit and self.is_given(last) and !self.is_void(last);
     }
 
     /// What the server must do for a request. A request that waits behind another one is planned again
@@ -360,12 +411,32 @@ pub const Connection = struct {
                 .kind = request.kind,
                 .is_in_transaction = request.is_in_transaction,
                 .begins = request.begin != null,
+                .is_bundle = request.is_bundle,
                 .part_count = @intCast(request.parts.len),
                 .unprepared = unprepared,
                 .dynamic = dynamic,
             }),
-            .cursor = .init(request, unprepared),
+            .cursor = .init(request, unprepared, self.is_spoiled and request.kind == .commit),
         };
+    }
+
+    /// Whether the request is a statement that must not run, because one before it did not.
+    fn is_unwanted(self: *const Connection, pending: *const Pending) bool {
+        return self.is_spoiled and !pending.has_started and pending.request.kind == .statements;
+    }
+
+    /// A statement behind a BEGIN that fails would run, and commit by itself.
+    fn waits_for_begin(self: *const Connection, index: usize) bool {
+        return index > 0 and self.queue[index].request.kind == .statements and self.queue[index - 1].request.begin != null;
+    }
+
+    /// The end of the oldest request when it must not run, or null.
+    fn next_unwanted(self: *Connection) ?Event {
+        if (self.queue_count == 0 or !self.is_unwanted(&self.queue[0])) return null;
+        assert(self.written_count == 0);
+        const ended = self.pop(&.{ .cause = .transaction_aborted, .outcome = .not_committed, .rows = 0, .is_session_usable = true });
+        self.fill();
+        return .{ .ended = ended };
     }
 
     /// Writes what the output has room for. A request waits here while the one before it is described.
@@ -384,6 +455,7 @@ pub const Connection = struct {
         try self.write_copy_refusal(writer);
         for (self.written_count..self.queue_count) |index| {
             const pending = &self.queue[index];
+            if (self.is_unwanted(pending) or self.waits_for_begin(index)) return;
             if (!pending.has_started) pending.* = self.plan(pending.request);
             pending.has_started = true;
             try pending.cursor.write(writer, pending.request, self.statements);

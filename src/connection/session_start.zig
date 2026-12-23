@@ -101,7 +101,9 @@ pub const SessionStart = struct {
     stage: enum { authenticating, challenged, deriving, proved, verified, greeting, started } = .authenticating,
     options: Options = .{ .security = .cleartext, .login = .trust, .user = "" },
     login: Login = .trust,
-    /// Whether the startup message waits for room in the output.
+    /// What the connection is for, when it is no session. The slice stays where it is.
+    cancels: ?wire.session.CancelKey = null,
+    /// Whether the first message waits for room in the output.
     is_startup_due: bool = false,
     /// A message of the login that waits too.
     due: ?Due = null,
@@ -119,6 +121,7 @@ pub const SessionStart = struct {
 
     /// Writes the startup message. The caller gives texts with no zero byte, and an output with room.
     pub fn write(self: *const SessionStart, writer: *core.Writer) core.Writer.StringError!void {
+        if (self.cancels) |*key| return wire.client.cancel_request(writer, key);
         const options = &self.options;
         var digits: [limits.timeout_digits_max]u8 = undefined;
         const timeout = std.fmt.bufPrint(&digits, "{d}", .{options.statement_timeout_ms}) catch unreachable;
