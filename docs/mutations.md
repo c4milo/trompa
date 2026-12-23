@@ -359,44 +359,44 @@ caught. Where several tests fail, the table names the first.
 | N31 | `connection_receive.zig` | a session goes on in another encoding than UTF-8 | "a server that changes its encoding loses the session" |
 | N32 | `connection.zig` | each request that a lost connection ends has the cause of the first | "the first request that a lost connection ends has the cause, and the others lost their connection" |
 | N33 | `connection_receive.zig` | a script that prepares its transaction says `committed` | "each scenario comes to what it expects" |
-| N34 | `connection.zig` | a new transaction keeps the mark of a statement that did not run | "test.each scenario comes to what it expects" |
-| N35 | `connection.zig` | a new transaction keeps the mark of a BEGIN that failed | "test.each scenario comes to what it expects" |
-| N36 | `connection.zig` | a CancelRequest that went out is not noted | "test.a cancel names the session, and its connection ends when the server ends it" |
-| N37 | `connection.zig` | a CancelRequest counts as sent before the TLS session starts | "test.a cancel names the session, and its connection ends when the server ends it" |
-| N38 | `connection.zig` | a commit that rolled back has no cause | "test.each scenario comes to what it expects" |
-| N39 | `connection.zig` | a commit with no transaction says `committed` | "test.each scenario comes to what it expects" |
-| N40 | `connection.zig` | the warning of one request appears at the next one | "test.each scenario comes to what it expects" |
-| N41 | `connection.zig` | a commit that rolls back is `unknown` at a loss | "test.a commit that can only roll back is never unknown" |
-| N42 | `connection.zig` | a commit with no transaction is `unknown` at a loss | "test.each scenario comes to what it expects" |
-| N43 | `connection.zig` | a statement is `unknown` at a loss when its transaction can only roll back | "test.a statement is never unknown when the end of its transaction can only roll back" |
-| N44 | `connection.zig` | a transaction commits without a statement that did not run | "test.each scenario comes to what it expects" |
-| N45 | `connection.zig` | a statement that went out ends as one that did not run | "test.no program hears something false, and each request ends" |
-| N46 | `connection.zig` | a commit after a statement that did not run never ends | "test.each scenario comes to what it expects" |
-| N47 | `connection.zig` | a statement goes out after one that did not run | "test.each scenario comes to what it expects" |
-| N48 | `connection.zig` | what waits behind a statement that did not run stays there | "test.each scenario comes to what it expects" |
-| N49 | `connection_receive.zig` | a wrong type does not stop the commit | "test.each scenario comes to what it expects" |
-| N50 | `connection_receive.zig` | a BEGIN that failed is not noted | "test.each scenario comes to what it expects" |
-| N51 | `connection_receive.zig` | a statement goes out after a BEGIN that failed | "test.each scenario comes to what it expects" |
-| N52 | `connection_receive.zig` | a statement of a bundle loses its warning | "test.each scenario comes to what it expects" |
-| N53 | `progress.zig` | the cause of a wrong type is about the last statement of a bundle | "test.each scenario comes to what it expects" |
-| N54 | `progress.zig` | the last wrong type of a bundle is the one that counts | "test.each scenario comes to what it expects" |
-| N55 | `progress.zig` | a statement of a bundle has no end of its own | "test.each scenario comes to what it expects" |
-| N56 | `progress.zig` | the end of a statement of a bundle names the next one | "test.each scenario comes to what it expects" |
-| N57 | `progress.zig` | the cause of one statement of a bundle appears at the next one | "test.each scenario comes to what it expects" |
-| N58 | `progress.zig` | the rows of one statement of a bundle count for the next one | "test.each scenario comes to what it expects" |
-| N59 | `progress.zig` | a transaction that failed counts as none | "test.each scenario comes to what it expects" |
-| N60 | `progress.zig` | a transaction that never started counts as one | "test.each scenario comes to what it expects" |
-| N61 | `session_start.zig` | the connection for a cancel sends a startup message | "test.a cancel names the session, and its connection ends when the server ends it" |
-| N62 | `write_cursor.zig` | a commit that must roll back sends COMMIT | "test.each scenario comes to what it expects" |
-| N63 | `connection.zig` | a cause is always about the first statement of a bundle | "test.each scenario comes to what it expects" |
-| N64 | `connection.zig` | a statement goes out behind a BEGIN with no answer yet | "test.each scenario comes to what it expects" |
-| N65 | `connection.zig` | a statement that must not run never ends | "test.each scenario comes to what it expects" |
+| N34 | `connection.zig` | a new transaction keeps the mark of a statement that did not run | "each scenario comes to what it expects" |
+| N35 | `connection.zig` | a new transaction keeps the mark of a BEGIN that failed | "each scenario comes to what it expects" |
+| N36 | `connection.zig` | a CancelRequest that went out is not noted | "a cancel names the session, and its connection ends when the server ends it" |
+| N37 | `connection.zig` | a CancelRequest counts as sent before the TLS session starts | "a cancel names the session, and its connection ends when the server ends it" |
+| N38 | `connection.zig` | a commit that rolled back has no cause | "each scenario comes to what it expects" |
+| N39 | `connection.zig` | a commit with no transaction says `committed` | "each scenario comes to what it expects" |
+| N40 | `connection.zig` | the warning of one request appears at the next one | "each scenario comes to what it expects" |
+| N41 | `connection.zig` | a commit that rolls back is `unknown` at a loss | "a commit that can only roll back is never unknown" |
+| N42 | `connection.zig` | a commit with no transaction is `unknown` at a loss | "each scenario comes to what it expects" |
+| N43 | `connection.zig` | a statement is `unknown` at a loss when its transaction can only roll back | "a statement is never unknown when the end of its transaction can only roll back" |
+| N44 | `connection.zig` | a transaction commits without a statement that did not run | "each scenario comes to what it expects" |
+| N45 | `connection.zig` | a statement that went out ends as one that did not run | "no program hears something false, and each request ends" |
+| N46 | `connection.zig` | a commit after a statement that did not run never ends | "each scenario comes to what it expects" |
+| N47 | `connection.zig` | a statement goes out after one that did not run | "each scenario comes to what it expects" |
+| N48 | `connection.zig` | what waits behind a statement that did not run stays there | "each scenario comes to what it expects" |
+| N49 | `connection_receive.zig` | a wrong type does not stop the commit | "each scenario comes to what it expects" |
+| N50 | `connection_receive.zig` | a BEGIN that failed is not noted | "each scenario comes to what it expects" |
+| N51 | `connection_receive.zig` | a statement goes out after a BEGIN that failed | "each scenario comes to what it expects" |
+| N52 | `connection_receive.zig` | a statement of a bundle loses its warning | "each scenario comes to what it expects" |
+| N53 | `progress.zig` | the cause of a wrong type is about the last statement of a bundle | "each scenario comes to what it expects" |
+| N54 | `progress.zig` | the last wrong type of a bundle is the one that counts | "each scenario comes to what it expects" |
+| N55 | `progress.zig` | a statement of a bundle has no end of its own | "each scenario comes to what it expects" |
+| N56 | `progress.zig` | the end of a statement of a bundle names the next one | "each scenario comes to what it expects" |
+| N57 | `progress.zig` | the cause of one statement of a bundle appears at the next one | "each scenario comes to what it expects" |
+| N58 | `progress.zig` | the rows of one statement of a bundle count for the next one | "each scenario comes to what it expects" |
+| N59 | `progress.zig` | a transaction that failed counts as none | "each scenario comes to what it expects" |
+| N60 | `progress.zig` | a transaction that never started counts as one | "each scenario comes to what it expects" |
+| N61 | `session_start.zig` | the connection for a cancel sends a startup message | "a cancel names the session, and its connection ends when the server ends it" |
+| N62 | `write_cursor.zig` | a commit that must roll back sends COMMIT | "each scenario comes to what it expects" |
+| N63 | `connection.zig` | a cause is always about the first statement of a bundle | "each scenario comes to what it expects" |
+| N64 | `connection.zig` | a statement goes out behind a BEGIN with no answer yet | "each scenario comes to what it expects" |
+| N65 | `connection.zig` | a statement that must not run never ends | "each scenario comes to what it expects" |
 | N66 | `input.zig` | a connection that runs nothing does not hear that the stream ended | "pool_connect_test.test.the server ends an idle connection, and the pool makes another one" |
-| N67 | `input.zig` | a connection that runs nothing does not hear a record | "test.the server's last record ends the session while the stream is open" |
-| N68 | `input.zig` | a connection that runs nothing does not hear a message | "test.a connection that runs nothing hears the server while the stream is open" |
-| N69 | `connection.zig` | a connection with no bytes says nothing of its requests | "test.each scenario comes to what it expects" |
-| N70 | `connection.zig` | a busy connection with no bytes does not end a statement that must not run | "test.each scenario comes to what it expects" |
-| N71 | `connection.zig` | a connection that closed with no bytes gives no end | "test.no program hears something false, and each request ends" |
+| N67 | `input.zig` | a connection that runs nothing does not hear a record | "the server's last record ends the session while the stream is open" |
+| N68 | `input.zig` | a connection that runs nothing does not hear a message | "a connection that runs nothing hears the server while the stream is open" |
+| N69 | `connection.zig` | a connection with no bytes says nothing of its requests | "each scenario comes to what it expects" |
+| N70 | `connection.zig` | a busy connection with no bytes does not end a statement that must not run | "each scenario comes to what it expects" |
+| N71 | `connection.zig` | a connection that closed with no bytes gives no end | "no program hears something false, and each request ends" |
 | N72 | `room.zig` | each room of a load starts with the header of the binary format | "the header comes before the first row, and the trailer behind the last one" |
 | N73 | `room.zig` | the binary format has no end | "the header comes before the first row, and the trailer behind the last one" |
 | N74 | `room.zig` | a room takes the rows of another load | "the header comes before the first row, and the trailer behind the last one" |
@@ -404,30 +404,30 @@ caught. Where several tests fail, the table names the first.
 | N76 | `room.zig` | a room with nothing in it sends an empty message | "a load with no row is whole, and a room with nothing sends nothing" |
 | N77 | `room.zig` | no Sync goes out behind the end of the data | "the header comes before the first row, and the trailer behind the last one" |
 | N78 | `room.zig` | a room leaves no place for the end of the data | "a row that is too long for one room is too long for each" |
-| N79 | `room.zig` | a room that the program left empty comes again at once | "test.a program that has nothing for a room gets another one after `more`" |
-| N80 | `connection_copy.zig` | a room comes before the socket has taken what came before | "test.no program hears something false, and each request ends" |
-| N81 | `connection_copy.zig` | a stopped COPY keeps its room | "test.no program hears something false, and each request ends" |
-| N82 | `connection_copy.zig` | a stopped COPY sends no CopyFail | "test.a program that stops a COPY keeps nothing of it, and its connection goes on" |
-| N83 | `progress_copy.zig` | a Sync goes out behind the Execute of a COPY | "test.each scenario comes to what it expects" |
-| N84 | `progress_copy.zig` | no Sync goes out behind an error of a COPY | "test.each scenario comes to what it expects" |
-| N85 | `progress_copy.zig` | a COPY that was stopped early still gives its data | "test.each scenario comes to what it expects" |
-| N86 | `progress_copy.zig` | a load with wrong types still gives its rows | "test.each scenario comes to what it expects" |
-| N87 | `progress_copy.zig` | a stop that comes before the server asks for the data is forgotten | "test.no program hears something false, and each request ends" |
-| N88 | `progress.zig` | the server's error hides that the types of a load are wrong | "test.each scenario comes to what it expects" |
-| N89 | `connection.zig` | a load with wrong types shows the error of its own refusal | "test.each scenario comes to what it expects" |
+| N79 | `room.zig` | a room that the program left empty comes again at once | "a program that has nothing for a room gets another one after `more`" |
+| N80 | `connection_copy.zig` | a room comes before the socket has taken what came before | "no program hears something false, and each request ends" |
+| N81 | `connection_copy.zig` | a stopped COPY keeps its room | "no program hears something false, and each request ends" |
+| N82 | `connection_copy.zig` | a stopped COPY sends no CopyFail | "a program that stops a COPY keeps nothing of it, and its connection goes on" |
+| N83 | `progress_copy.zig` | a Sync goes out behind the Execute of a COPY | "each scenario comes to what it expects" |
+| N84 | `progress_copy.zig` | no Sync goes out behind an error of a COPY | "each scenario comes to what it expects" |
+| N85 | `progress_copy.zig` | a COPY that was stopped early still gives its data | "each scenario comes to what it expects" |
+| N86 | `progress_copy.zig` | a load with wrong types still gives its rows | "each scenario comes to what it expects" |
+| N87 | `progress_copy.zig` | a stop that comes before the server asks for the data is forgotten | "no program hears something false, and each request ends" |
+| N88 | `progress.zig` | the server's error hides that the types of a load are wrong | "each scenario comes to what it expects" |
+| N89 | `connection.zig` | a load with wrong types shows the error of its own refusal | "each scenario comes to what it expects" |
 | N90 | `connection_receive.zig` | a load goes on in the text format | "a load goes on only in the binary format, with each of its columns" |
-| N91 | `progress_copy.zig` | data that is too long is no failure | "test.each scenario comes to what it expects" |
-| N92 | `progress_copy.zig` | data still comes to the program after a part of it was dropped | "test.each scenario comes to what it expects" |
-| N93 | `write_cursor.zig` | a COPY sends no Flush | "test.each scenario comes to what it expects" |
-| N94 | `write_cursor.zig` | a load does not ask for the types of its columns | "test.each scenario comes to what it expects" |
-| N95 | `progress_copy.zig` | a load ends with no data | "test.a message that the state does not allow breaks the protocol" |
-| N96 | `progress_copy.zig` | a load can give data of the server | "test.a message that the state does not allow breaks the protocol" |
-| N97 | `progress_copy.zig` | a request has two COPYs | "test.a message that the state does not allow breaks the protocol" |
-| N98 | `connection.zig` | a room that the program left empty comes again in the next event | "test.a program that has its data late changes nothing" |
-| N99 | `connection.zig` | a connection with no bytes gives no room | "test.rooms come one after the other with no word of the program" |
-| N100 | `connection.zig` | a connection that closed keeps its room | "test.a room that the program did not take is gone when the request is stopped or the pool closes" |
-| N101 | `connection_receive.zig` | the Sync of a COPY waits for the next write | "test.a load, a COPY of text and a COPY to the program" |
-| N102 | `connection_copy.zig` | the last byte of a COPY is not noted | "test.no program hears something false, and each request ends" |
+| N91 | `progress_copy.zig` | data that is too long is no failure | "each scenario comes to what it expects" |
+| N92 | `progress_copy.zig` | data still comes to the program after a part of it was dropped | "each scenario comes to what it expects" |
+| N93 | `write_cursor.zig` | a COPY sends no Flush | "each scenario comes to what it expects" |
+| N94 | `write_cursor.zig` | a load does not ask for the types of its columns | "each scenario comes to what it expects" |
+| N95 | `progress_copy.zig` | a load ends with no data | "a message that the state does not allow breaks the protocol" |
+| N96 | `progress_copy.zig` | a load can give data of the server | "a message that the state does not allow breaks the protocol" |
+| N97 | `progress_copy.zig` | a request has two COPYs | "a message that the state does not allow breaks the protocol" |
+| N98 | `connection.zig` | a room that the program left empty comes again in the next event | "a program that has its data late changes nothing" |
+| N99 | `connection.zig` | a connection with no bytes gives no room | "rooms come one after the other with no word of the program" |
+| N100 | `connection.zig` | a connection that closed keeps its room | "a room that the program did not take is gone when the request is stopped or the pool closes" |
+| N101 | `connection_receive.zig` | the Sync of a COPY waits for the next write | "a load, a COPY of text and a COPY to the program" |
+| N102 | `connection_copy.zig` | the last byte of a COPY is not noted | "no program hears something false, and each request ends" |
 | N103 | `room.zig` | a room with nothing counts as the start of the binary format | "a load with no row is whole, and a room with nothing sends nothing" |
 | N104 | `room.zig` | a load with no row sends no data | "a load with no row is whole, and a room with nothing sends nothing" |
 
@@ -444,78 +444,78 @@ several tests fail, the table names the first.
 
 | Id | File | Change | The test that fails |
 | --- | --- | --- | --- |
-| Q1 | `pool_submit.zig` | a pool that closed takes a request | "test.a request that the pool cannot take is refused at once" |
-| Q2 | `pool_submit.zig` | SQL at run time can start or end a transaction | "test.a request that the pool cannot take is refused at once" |
-| Q3 | `pool_submit.zig` | a transaction that has ended takes a statement | "test.a transaction commits its statements, which the program can send without a wait" |
-| Q4 | `pool_submit.zig` | the commit of a transaction with a statement that never ran goes to the server as it is | "test.after a failure, a transaction takes no more statements" |
-| Q5 | `pool_submit.zig` | the commit of a lost transaction does not fail | "test.no program hears something false, and each request ends" |
-| Q6 | `pool_submit.zig` | a rollback leaves the statements that wait | "test.a rollback drops the statements that wait, and an abandon gives no event" |
-| Q7 | `pool_submit.zig` | a rollback of a lost transaction fails | "test.the deadline of a transaction ends its statement that runs" |
-| Q8 | `pool_submit.zig` | a transaction that ended by itself keeps its place in the queue | "test.no program hears something false, and each request ends" |
-| Q9 | `pool_submit.zig` | a statement waits in a transaction that cannot commit | "test.no program hears something false, and each request ends" |
-| Q10 | `pool_submit.zig` | `abandon` gives an event | "test.no program hears something false, and each request ends" |
-| Q11 | `pool_submit.zig` | a transaction can be canceled by the handle of its end before that end | "test.a cancel of one statement ends its transaction" |
-| Q12 | `pool_submit.zig` | `more` changes nothing | "test.a manual flow reads the next rows when the program asks for them" |
-| Q13 | `pool_submit.zig` | `more` is lost while the program holds the rows | "test.a program can ask for the next rows before it lets go of the last ones" |
-| Q14 | `pool_submit.zig` | the deadline of a request does not wake the pool | "test.no program hears something false, and each request ends" |
-| Q15 | `pool_submit.zig` | the deadline of the end of a transaction does not wake the pool | "test.no program hears something false, and each request ends" |
-| Q16 | `pool_work.zig` | a connection takes a request while its cancel is on its way | "test.no program hears something false, and each request ends" |
-| Q17 | `pool_work.zig` | a connection takes a request while it waits for the end of a stopped one | "test.a commit does not follow a statement that the server may never end" |
-| Q18 | `pool_work.zig` | a connection has no age | "test.no program hears something false, and each request ends" |
-| Q19 | `pool_work.zig` | a connection that must go takes the next request | "test.no program hears something false, and each request ends" |
-| Q20 | `pool_work.zig` | an idle connection sends no probe | "test.no program hears something false, and each request ends" |
-| Q21 | `pool_work.zig` | a second bundle goes out before the first one has ended | "test.no program hears something false, and each request ends" |
-| Q22 | `pool_work.zig` | the end of a transaction goes out before its statements | "test.no program hears something false, and each request ends" |
-| Q23 | `pool_work.zig` | the connection does not hear that a statement never ran | "test.no program hears something false, and each request ends" |
-| Q24 | `pool_work.zig` | each bundle of a transaction starts with BEGIN | "test.no program hears something false, and each request ends" |
-| Q25 | `pool_work.zig` | the statements of a bundle have one end | "test.no program hears something false, and each request ends" |
-| Q26 | `pool_work.zig` | a manual flow does not wait for `more` | "test.a manual flow reads the next rows when the program asks for them" |
-| Q27 | `pool_work.zig` | an event replaces one that the program has not taken | "test.no program hears something false, and each request ends" |
-| Q28 | `pool_work.zig` | rows that were dropped are not missed | "test.no program hears something false, and each request ends" |
-| Q29 | `pool_work.zig` | the time limit of a probe stays after its answer | "test.an idle connection asks the server whether it is there" |
-| Q30 | `pool_work.zig` | a commit that passed its deadline waits without a limit | "test.a late commit still ends in time when the statements before it end" |
-| Q31 | `pool_work.zig` | the wait for a cancel goes on for a commit that nothing stopped | "test.a statement that ends before its cancel arrives leaves its commit alone" |
-| Q32 | `pool_work.zig` | the statements that wait do not end when one before them fails | "test.after a failure, a transaction takes no more statements" |
-| Q33 | `pool_work.zig` | a request that the program stopped does not say so | "test.what ends one statement ends those that went out with it" |
-| Q34 | `pool_work.zig` | an error of the server hides behind the stop that came with it | "test.an error of the server says more than a cancel that came with it" |
-| Q35 | `pool_work.zig` | a stopped request says `connection`, and not why it was stopped | "test.a statement with its commit behind it can still be canceled" |
-| Q36 | `pool_work.zig` | `require = .any` closes the connection to a standby | "test.a primary that became a standby loses its connection" |
-| Q37 | `pool_work.zig` | a write in a read-only transaction closes the connection | "test.a transaction that only reads says nothing of the server" |
-| Q38 | `pool_stop.zig` | a connection waits for the answer to a cancel without a limit | "test.no program hears something false, and each request ends" |
-| Q39 | `pool_stop.zig` | a statement that never ran does not stop the commit | "test.no program hears something false, and each request ends" |
-| Q40 | `pool_stop.zig` | what stops one statement of a transaction leaves those sent with it | "test.a statement with its commit behind it can still be canceled" |
-| Q41 | `pool_stop.zig` | the deadline of a transaction leaves its statement that runs | "test.the deadline of a transaction ends its statement that runs" |
-| Q42 | `pool_stop.zig` | a transaction that passed its deadline is not rolled back | "test.no program hears something false, and each request ends" |
-| Q43 | `pool_stop.zig` | a cancel starts when only the end of the transaction is left | "test.a commit is never canceled, and it can be unknown" |
-| Q44 | `pool_stop.zig` | a second cancel starts the wait again | "test.no program hears something false, and each request ends" |
-| Q45 | `pool_stop.zig` | a stopped request still gives the rows that wait | "test.no program hears something false, and each request ends" |
-| Q46 | `pool_stop.zig` | a stop takes away the event that the program holds | "test.a pool closes a request that waits for its cancel, while the program keeps rows of it" |
-| Q47 | `pool_stop.zig` | a stop takes away the last event of another request | "test.a cancel of the commit leaves the last event of a statement" |
-| Q48 | `pool_stop.zig` | rows that a stop dropped are not missed | "test.a cancel drops rows that the program did not take, and the request says so" |
-| Q49 | `pool_connect.zig` | each connection tries a server that is down | "test.after a failure one connection tries at a time" |
-| Q50 | `pool_connect.zig` | a new try does not wait | "test.the server ends an idle connection, and the pool makes another one" |
-| Q51 | `pool_connect.zig` | the second address of a name is not tried | "test.each address of a name gets a try" |
-| Q52 | `pool_connect.zig` | an address that does not answer ends the try of its name | "test.each address of a name gets a try" |
-| Q53 | `pool_connect.zig` | a login has no limit | "test.no program hears something false, and each request ends" |
-| Q54 | `pool_connect.zig` | a standby is taken as a primary | "test.the pool goes to the next endpoint at once, and stays with the one that works" |
-| Q55 | `pool_connect.zig` | a login keeps its handshake memory | "test.no program hears something false, and each request ends" |
-| Q56 | `pool_connect.zig` | the pool does not wait after it lost a session | "test.the server ends an idle connection, and the pool makes another one" |
-| Q57 | `pool_connect.zig` | a cancel that can still act leaves the connection that it names | "test.no program hears something false, and each request ends" |
-| Q58 | `pool_connect.zig` | a connection stays busy after its cancel | "test.no program hears something false, and each request ends" |
-| Q59 | `pool_connect.zig` | a cancel that nobody needs goes on | "test.a cancel that never asked leaves the connection to the next request" |
-| Q60 | `pool_connect.zig` | a cancel that the server can have is cut off | "test.each session and each cancel uses TLS, and each has a handshake of its own" |
-| Q61 | `pool_connect.zig` | a cancel goes to the first address of the name | "test.no program hears something false, and each request ends" |
-| Q62 | `pool_connect.zig` | a pool that closes waits for `more` | "test.no program hears something false, and each request ends" |
-| Q63 | `pool_connect.zig` | a cancel that fails counts as a server that fails | "test.the end of a cancel does not hide why the pool lacks a connection" |
-| Q64 | `connection_slot.zig` | a connection closes before its last words are out | "test.each session says goodbye before its socket closes" |
-| Q65 | `connection_slot.zig` | the last words wait for the socket without a limit | "test.no program hears something false, and each request ends" |
-| Q66 | `connection_slot.zig` | a send that failed counts as sent | "test.no program hears something false, and each request ends" |
-| Q67 | `pool_state.zig` | `take` gives the event of the last connection first | "test.the events of two connections come in the order in which they happened" |
-| Q68 | `pool_state.zig` | `take` gives the ends of waiting requests first | "test.a statement that fails ends its transaction, and the commit says so" |
-| Q69 | `pool_state.zig` | a stopped request of a manual flow still waits for `more` | "test.a cancel ends a manual flow while the program reads its rows" |
-| Q70 | `pool_state.zig` | `deadline` does not know of an event that waits | "test.no program hears something false, and each request ends" |
-| Q71 | `connection_slot.zig` | the time for the last words does not start with the close | "test.an old connection leaves in time when the socket takes no bytes" |
-| Q72 | `pool_state.zig` | the end of an abandoned transaction gives an event | "test.no program hears something false, and each request ends" |
+| Q1 | `pool_submit.zig` | a pool that closed takes a request | "a request that the pool cannot take is refused at once" |
+| Q2 | `pool_submit.zig` | SQL at run time can start or end a transaction | "a request that the pool cannot take is refused at once" |
+| Q3 | `pool_submit.zig` | a transaction that has ended takes a statement | "a transaction commits its statements, which the program can send without a wait" |
+| Q4 | `pool_submit.zig` | the commit of a transaction with a statement that never ran goes to the server as it is | "after a failure, a transaction takes no more statements" |
+| Q5 | `pool_submit.zig` | the commit of a lost transaction does not fail | "no program hears something false, and each request ends" |
+| Q6 | `pool_submit.zig` | a rollback leaves the statements that wait | "a rollback drops the statements that wait, and an abandon gives no event" |
+| Q7 | `pool_submit.zig` | a rollback of a lost transaction fails | "the deadline of a transaction ends its statement that runs" |
+| Q8 | `pool_submit.zig` | a transaction that ended by itself keeps its place in the queue | "no program hears something false, and each request ends" |
+| Q9 | `pool_submit.zig` | a statement waits in a transaction that cannot commit | "no program hears something false, and each request ends" |
+| Q10 | `pool_submit.zig` | `abandon` gives an event | "no program hears something false, and each request ends" |
+| Q11 | `pool_submit.zig` | a transaction can be canceled by the handle of its end before that end | "a cancel of one statement ends its transaction" |
+| Q12 | `pool_submit.zig` | `more` changes nothing | "a manual flow reads the next rows when the program asks for them" |
+| Q13 | `pool_submit.zig` | `more` is lost while the program holds the rows | "a program can ask for the next rows before it lets go of the last ones" |
+| Q14 | `pool_submit.zig` | the deadline of a request does not wake the pool | "no program hears something false, and each request ends" |
+| Q15 | `pool_submit.zig` | the deadline of the end of a transaction does not wake the pool | "no program hears something false, and each request ends" |
+| Q16 | `pool_work.zig` | a connection takes a request while its cancel is on its way | "no program hears something false, and each request ends" |
+| Q17 | `pool_work.zig` | a connection takes a request while it waits for the end of a stopped one | "a commit does not follow a statement that the server may never end" |
+| Q18 | `pool_work.zig` | a connection has no age | "no program hears something false, and each request ends" |
+| Q19 | `pool_work.zig` | a connection that must go takes the next request | "no program hears something false, and each request ends" |
+| Q20 | `pool_work.zig` | an idle connection sends no probe | "no program hears something false, and each request ends" |
+| Q21 | `pool_work.zig` | a second bundle goes out before the first one has ended | "no program hears something false, and each request ends" |
+| Q22 | `pool_work.zig` | the end of a transaction goes out before its statements | "no program hears something false, and each request ends" |
+| Q23 | `pool_work.zig` | the connection does not hear that a statement never ran | "no program hears something false, and each request ends" |
+| Q24 | `pool_work.zig` | each bundle of a transaction starts with BEGIN | "no program hears something false, and each request ends" |
+| Q25 | `pool_work.zig` | the statements of a bundle have one end | "no program hears something false, and each request ends" |
+| Q26 | `pool_work.zig` | a manual flow does not wait for `more` | "a manual flow reads the next rows when the program asks for them" |
+| Q27 | `pool_work.zig` | an event replaces one that the program has not taken | "no program hears something false, and each request ends" |
+| Q28 | `pool_work.zig` | rows that were dropped are not missed | "no program hears something false, and each request ends" |
+| Q29 | `pool_work.zig` | the time limit of a probe stays after its answer | "an idle connection asks the server whether it is there" |
+| Q30 | `pool_work.zig` | a commit that passed its deadline waits without a limit | "a late commit still ends in time when the statements before it end" |
+| Q31 | `pool_work.zig` | the wait for a cancel goes on for a commit that nothing stopped | "a statement that ends before its cancel arrives leaves its commit alone" |
+| Q32 | `pool_work.zig` | the statements that wait do not end when one before them fails | "after a failure, a transaction takes no more statements" |
+| Q33 | `pool_work.zig` | a request that the program stopped does not say so | "what ends one statement ends those that went out with it" |
+| Q34 | `pool_work.zig` | an error of the server hides behind the stop that came with it | "an error of the server says more than a cancel that came with it" |
+| Q35 | `pool_work.zig` | a stopped request says `connection`, and not why it was stopped | "a statement with its commit behind it can still be canceled" |
+| Q36 | `pool_work.zig` | `require = .any` closes the connection to a standby | "a primary that became a standby loses its connection" |
+| Q37 | `pool_work.zig` | a write in a read-only transaction closes the connection | "a transaction that only reads says nothing of the server" |
+| Q38 | `pool_stop.zig` | a connection waits for the answer to a cancel without a limit | "no program hears something false, and each request ends" |
+| Q39 | `pool_stop.zig` | a statement that never ran does not stop the commit | "no program hears something false, and each request ends" |
+| Q40 | `pool_stop.zig` | what stops one statement of a transaction leaves those sent with it | "a statement with its commit behind it can still be canceled" |
+| Q41 | `pool_stop.zig` | the deadline of a transaction leaves its statement that runs | "the deadline of a transaction ends its statement that runs" |
+| Q42 | `pool_stop.zig` | a transaction that passed its deadline is not rolled back | "no program hears something false, and each request ends" |
+| Q43 | `pool_stop.zig` | a cancel starts when only the end of the transaction is left | "a commit is never canceled, and it can be unknown" |
+| Q44 | `pool_stop.zig` | a second cancel starts the wait again | "no program hears something false, and each request ends" |
+| Q45 | `pool_stop.zig` | a stopped request still gives the rows that wait | "no program hears something false, and each request ends" |
+| Q46 | `pool_stop.zig` | a stop takes away the event that the program holds | "a pool closes a request that waits for its cancel, while the program keeps rows of it" |
+| Q47 | `pool_stop.zig` | a stop takes away the last event of another request | "a cancel of the commit leaves the last event of a statement" |
+| Q48 | `pool_stop.zig` | rows that a stop dropped are not missed | "a cancel drops rows that the program did not take, and the request says so" |
+| Q49 | `pool_connect.zig` | each connection tries a server that is down | "after a failure one connection tries at a time" |
+| Q50 | `pool_connect.zig` | a new try does not wait | "the server ends an idle connection, and the pool makes another one" |
+| Q51 | `pool_connect.zig` | the second address of a name is not tried | "each address of a name gets a try" |
+| Q52 | `pool_connect.zig` | an address that does not answer ends the try of its name | "each address of a name gets a try" |
+| Q53 | `pool_connect.zig` | a login has no limit | "no program hears something false, and each request ends" |
+| Q54 | `pool_connect.zig` | a standby is taken as a primary | "the pool goes to the next endpoint at once, and stays with the one that works" |
+| Q55 | `pool_connect.zig` | a login keeps its handshake memory | "no program hears something false, and each request ends" |
+| Q56 | `pool_connect.zig` | the pool does not wait after it lost a session | "the server ends an idle connection, and the pool makes another one" |
+| Q57 | `pool_connect.zig` | a cancel that can still act leaves the connection that it names | "no program hears something false, and each request ends" |
+| Q58 | `pool_connect.zig` | a connection stays busy after its cancel | "no program hears something false, and each request ends" |
+| Q59 | `pool_connect.zig` | a cancel that nobody needs goes on | "a cancel that never asked leaves the connection to the next request" |
+| Q60 | `pool_connect.zig` | a cancel that the server can have is cut off | "each session and each cancel uses TLS, and each has a handshake of its own" |
+| Q61 | `pool_connect.zig` | a cancel goes to the first address of the name | "no program hears something false, and each request ends" |
+| Q62 | `pool_connect.zig` | a pool that closes waits for `more` | "no program hears something false, and each request ends" |
+| Q63 | `pool_connect.zig` | a cancel that fails counts as a server that fails | "the end of a cancel does not hide why the pool lacks a connection" |
+| Q64 | `connection_slot.zig` | a connection closes before its last words are out | "each session says goodbye before its socket closes" |
+| Q65 | `connection_slot.zig` | the last words wait for the socket without a limit | "no program hears something false, and each request ends" |
+| Q66 | `connection_slot.zig` | a send that failed counts as sent | "no program hears something false, and each request ends" |
+| Q67 | `pool_state.zig` | `take` gives the event of the last connection first | "the events of two connections come in the order in which they happened" |
+| Q68 | `pool_state.zig` | `take` gives the ends of waiting requests first | "a statement that fails ends its transaction, and the commit says so" |
+| Q69 | `pool_state.zig` | a stopped request of a manual flow still waits for `more` | "a cancel ends a manual flow while the program reads its rows" |
+| Q70 | `pool_state.zig` | `deadline` does not know of an event that waits | "no program hears something false, and each request ends" |
+| Q71 | `connection_slot.zig` | the time for the last words does not start with the close | "an old connection leaves in time when the socket takes no bytes" |
+| Q72 | `pool_state.zig` | the end of an abandoned transaction gives an event | "no program hears something false, and each request ends" |
 | Q73 | `config.zig` | a wait can be zero | "a configuration that cannot work is refused" |
 | Q74 | `config.zig` | an address needs no name for its certificate | "an endpoint that is an address must say the name of its certificate" |
 | Q75 | `reconnect.zig` | one lost server counts once for each connection to it | "the wait doubles up to its bound, and a connection that works resets it" |
@@ -523,44 +523,44 @@ several tests fail, the table names the first.
 | Q77 | `rows.zig` | a column can be read as another type | "a column of SQL that is known at run time is read by its index and its type" |
 | Q78 | `rows.zig` | rows can be read as those of a statement with other SQL | "the rows of a statement read as its type, and as no other" |
 | Q79 | `rows.zig` | rows can be read as those of a statement with other columns | "the rows of a statement read as its type, and as no other" |
-| Q80 | `pool_connect.zig` | a cancel that never went out closes the connection that it names | "test.a cancel that never asked leaves the connection to the next request" |
-| Q81 | `pool_connect.zig` | a cancel with no answer counts as one that is over | "test.each address of a name gets a try" |
-| Q82 | `pool_state.zig` | `deadline` does not know of the next try | "test.no program hears something false, and each request ends" |
-| Q83 | `pool_state.zig` | an old password stays in memory | "test.a new password is for the logins that come" |
-| Q84 | `pool_connect.zig` | the last failure stays after a server took a session | "test.while no server works the pool waits longer each time, and a request keeps its place" |
-| Q85 | `pool_work.zig` | a connection takes a request during its probe | "test.no program hears something false, and each request ends" |
-| Q86 | `pool_work.zig` | a connection takes a request inside a transaction of another | "test.no program hears something false, and each request ends" |
-| Q87 | `pool_work.zig` | a cancel starts for a request that has ended | "test.no program hears something false, and each request ends" |
-| Q88 | `pool_work.zig` | a busy connection counts as idle since its start | "test.no program hears something false, and each request ends" |
-| Q89 | `pool_state.zig` | `deadline` says "now" for the event that the program holds | "test.a manual flow reads the next rows when the program asks for them" |
-| Q90 | `pool_stop.zig` | a connection that closes is closed again | "test.a pool closes a request that waits for its cancel, while the program keeps rows of it" |
-| Q91 | `pool_connect.zig` | a cancel outlives its connection, and touches the next session there | "test.a connection that closed starts again while its cancel still waits" |
-| Q92 | `pool_connect.zig` | a connection whose cancel outlives it never starts again | "test.no program hears something false, and each request ends" |
-| Q93 | `pool_connect.zig` | the end of a cancel hides why the pool lacks a connection | "test.the end of a cancel does not hide why the pool lacks a connection" |
-| Q94 | `pool_connect.zig` | two logins share one handshake memory | "test.no program hears something false, and each request ends" |
-| Q95 | `pool_connect.zig` | a cancel shares the handshake memory of a login | "test.no program hears something false, and each request ends" |
-| Q96 | `pool_stop.zig` | the last reason to stop a request replaces the first one | "test.the first reason to stop a request is the one that it gives" |
-| Q97 | `pool_stop.zig` | a transaction that passed its deadline keeps its place in the queue | "test.no program hears something false, and each request ends" |
-| Q98 | `pool_stop.zig` | the deadline of a lost transaction comes again | "test.a transaction says why it was lost, also after its deadline" |
-| Q99 | `pool_stop.zig` | `deadline` does not know of the next deadline of a request | "test.no program hears something false, and each request ends" |
-| Q100 | `pool_state.zig` | the events have no order | "test.a statement that fails ends its transaction, and the commit says so" |
+| Q80 | `pool_connect.zig` | a cancel that never went out closes the connection that it names | "a cancel that never asked leaves the connection to the next request" |
+| Q81 | `pool_connect.zig` | a cancel with no answer counts as one that is over | "each address of a name gets a try" |
+| Q82 | `pool_state.zig` | `deadline` does not know of the next try | "no program hears something false, and each request ends" |
+| Q83 | `pool_state.zig` | an old password stays in memory | "a new password is for the logins that come" |
+| Q84 | `pool_connect.zig` | the last failure stays after a server took a session | "while no server works the pool waits longer each time, and a request keeps its place" |
+| Q85 | `pool_work.zig` | a connection takes a request during its probe | "no program hears something false, and each request ends" |
+| Q86 | `pool_work.zig` | a connection takes a request inside a transaction of another | "no program hears something false, and each request ends" |
+| Q87 | `pool_work.zig` | a cancel starts for a request that has ended | "no program hears something false, and each request ends" |
+| Q88 | `pool_work.zig` | a busy connection counts as idle since its start | "no program hears something false, and each request ends" |
+| Q89 | `pool_state.zig` | `deadline` says "now" for the event that the program holds | "a manual flow reads the next rows when the program asks for them" |
+| Q90 | `pool_stop.zig` | a connection that closes is closed again | "a pool closes a request that waits for its cancel, while the program keeps rows of it" |
+| Q91 | `pool_connect.zig` | a cancel outlives its connection, and touches the next session there | "a connection that closed starts again while its cancel still waits" |
+| Q92 | `pool_connect.zig` | a connection whose cancel outlives it never starts again | "no program hears something false, and each request ends" |
+| Q93 | `pool_connect.zig` | the end of a cancel hides why the pool lacks a connection | "the end of a cancel does not hide why the pool lacks a connection" |
+| Q94 | `pool_connect.zig` | two logins share one handshake memory | "no program hears something false, and each request ends" |
+| Q95 | `pool_connect.zig` | a cancel shares the handshake memory of a login | "no program hears something false, and each request ends" |
+| Q96 | `pool_stop.zig` | the last reason to stop a request replaces the first one | "the first reason to stop a request is the one that it gives" |
+| Q97 | `pool_stop.zig` | a transaction that passed its deadline keeps its place in the queue | "no program hears something false, and each request ends" |
+| Q98 | `pool_stop.zig` | the deadline of a lost transaction comes again | "a transaction says why it was lost, also after its deadline" |
+| Q99 | `pool_stop.zig` | `deadline` does not know of the next deadline of a request | "no program hears something false, and each request ends" |
+| Q100 | `pool_state.zig` | the events have no order | "a statement that fails ends its transaction, and the commit says so" |
 | Q101 | `request_slot.zig` | an old handle names the next request in its slot | "each use of a slot has an id of its own" |
-| Q102 | `pool_connect.zig` | one login too many runs at one time | "test.after a failure one connection tries at a time" |
-| Q103 | `pool_state.zig` | the password stays in memory after the pool closed | "test.a new password is for the logins that come" |
-| Q104 | `pool_state.zig` | the connections stay open after the pool closed | "test.no program hears something false, and each request ends" |
-| Q105 | `pool_connect.zig` | a connection of a closing pool tries its next address | "test.a pool that closes tries no other address" |
-| Q106 | `connection_slot.zig` | a cancel whose stream failed counts as one that is over | "test.a connection whose cancel can still act runs nothing more" |
+| Q102 | `pool_connect.zig` | one login too many runs at one time | "after a failure one connection tries at a time" |
+| Q103 | `pool_state.zig` | the password stays in memory after the pool closed | "a new password is for the logins that come" |
+| Q104 | `pool_state.zig` | the connections stay open after the pool closed | "no program hears something false, and each request ends" |
+| Q105 | `pool_connect.zig` | a connection of a closing pool tries its next address | "a pool that closes tries no other address" |
+| Q106 | `connection_slot.zig` | a cancel whose stream failed counts as one that is over | "a connection whose cancel can still act runs nothing more" |
 | Q107 | `rows.zig` | the address of an empty list of columns says whose the rows are | "the rows of a statement with no column read as its type" |
-| Q108 | `pool_state.zig` | `take` does not read a connection whose operation ended | "test.an event comes with the call that made it, and waits for no turn" |
-| Q109 | `pool_state.zig` | `take` does not read what a turn started | "test.no program hears something false, and each request ends" |
-| Q110 | `pool_state.zig` | `take` does not read the connections of a pool that closed | "test.an event comes with the call that made it, and waits for no turn" |
-| Q111 | `pool_stop.zig` | `take` does not read a connection whose request was stopped | "test.an event comes with the call that made it, and waits for no turn" |
-| Q112 | `pool_submit.zig` | `take` does not read a connection after `more` | "test.an event comes with the call that made it, and waits for no turn" |
-| Q113 | `pool_state.zig` | `take` forgets a connection that has more events | "test.no program hears something false, and each request ends" |
-| Q114 | `pool_state.zig` | an open transaction with no statement is a request that goes on | "test.a transaction commits its statements, which the program can send without a wait" |
-| Q115 | `pool_state.zig` | a request in the queue does not go on | "test.a transaction commits its statements, which the program can send without a wait" |
-| Q116 | `pool_state.zig` | a rollback does not go on | "test.a rollback drops the statements that wait, and an abandon gives no event" |
-| Q117 | `pool_state.zig` | a request that went out does not go on | "test.a program can ask for the next rows before it lets go of the last ones" |
+| Q108 | `pool_state.zig` | `take` does not read a connection whose operation ended | "an event comes with the call that made it, and waits for no turn" |
+| Q109 | `pool_state.zig` | `take` does not read what a turn started | "no program hears something false, and each request ends" |
+| Q110 | `pool_state.zig` | `take` does not read the connections of a pool that closed | "an event comes with the call that made it, and waits for no turn" |
+| Q111 | `pool_stop.zig` | `take` does not read a connection whose request was stopped | "an event comes with the call that made it, and waits for no turn" |
+| Q112 | `pool_submit.zig` | `take` does not read a connection after `more` | "an event comes with the call that made it, and waits for no turn" |
+| Q113 | `pool_state.zig` | `take` forgets a connection that has more events | "no program hears something false, and each request ends" |
+| Q114 | `pool_state.zig` | an open transaction with no statement is a request that goes on | "a transaction commits its statements, which the program can send without a wait" |
+| Q115 | `pool_state.zig` | a request in the queue does not go on | "a transaction commits its statements, which the program can send without a wait" |
+| Q116 | `pool_state.zig` | a rollback does not go on | "a rollback drops the statements that wait, and an abandon gives no event" |
+| Q117 | `pool_state.zig` | a request that went out does not go on | "a program can ask for the next rows before it lets go of the last ones" |
 | Q118 | `connection_url.zig` | the user can hold a slash | "a text that is no such URL is refused" |
 | Q119 | `connection_url.zig` | a URL has one host fewer than a pool takes | "a URL can have several hosts, and an address of IPv6 is in brackets" |
 | Q120 | `connection_url.zig` | a setting without a value is passed over | "a text that is no such URL is refused" |
@@ -583,20 +583,20 @@ several tests fail, the table names the first.
 | Q137 | `connection_url.zig` | `target_session_attrs=any` takes a primary alone | "a URL with each part gives a configuration" |
 | Q138 | `connection_url.zig` | `min_protocol_version=3.2` takes 3.0 | "a URL with each part gives a configuration" |
 | Q139 | `connection_url.zig` | `channel_binding=require` does not refuse a server without it | "a URL with each part gives a configuration" |
-| Q140 | `pool_submit.zig` | text that is no COPY is taken as one | "test.text that is no COPY is refused at once" |
-| Q141 | `event.zig` | a COPY has no manual flow | "test.with a manual flow, each room and each part of the data wait for `more`" |
-| Q142 | `pool_work.zig` | a COPY goes out together with the statements of its transaction | "test.no program hears something false, and each request ends" |
-| Q143 | `pool_work.zig` | a COPY of a transaction counts as a part of a bundle | "test.no program hears something false, and each request ends" |
-| Q144 | `pool_work.zig` | a COPY that fails does not end the statements behind it | "test.a COPY that fails ends the statements of its transaction" |
-| Q145 | `pool_stop.zig` | a stopped COPY waits for the data of the program | "test.no program hears something false, and each request ends" |
-| Q146 | `pool_state.zig` | a room stays for the program after its connection closed | "test.a room that the program did not take is gone when the request is stopped or the pool closes" |
-| Q147 | `pool_state.zig` | a room with a manual flow does not wait for `more` | "test.with a manual flow, each room and each part of the data wait for `more`" |
-| Q148 | `connection_slot.zig` | a room that the program left empty comes again at once | "test.a program that has nothing for a room gets another one after `more`" |
-| Q149 | `connection_slot.zig` | a `more` that comes before the room is back is forgotten | "test.`more` counts when it comes before the program lets go of an empty room" |
-| Q150 | `pool_submit.zig` | `more` gives no room | "test.a program that has nothing for a room gets another one after `more`" |
-| Q151 | `pool_work.zig` | a stopped COPY still gives data to the program | "test.no program hears something false, and each request ends" |
-| Q152 | `pool_work.zig` | a stopped COPY that lost data says that it is done | "test.no program hears something false, and each request ends" |
-| Q153 | `pool_submit.zig` | a COPY runs outside its transaction | "test.no program hears something false, and each request ends" |
+| Q140 | `pool_submit.zig` | text that is no COPY is taken as one | "text that is no COPY is refused at once" |
+| Q141 | `event.zig` | a COPY has no manual flow | "with a manual flow, each room and each part of the data wait for `more`" |
+| Q142 | `pool_work.zig` | a COPY goes out together with the statements of its transaction | "no program hears something false, and each request ends" |
+| Q143 | `pool_work.zig` | a COPY of a transaction counts as a part of a bundle | "no program hears something false, and each request ends" |
+| Q144 | `pool_work.zig` | a COPY that fails does not end the statements behind it | "a COPY that fails ends the statements of its transaction" |
+| Q145 | `pool_stop.zig` | a stopped COPY waits for the data of the program | "no program hears something false, and each request ends" |
+| Q146 | `pool_state.zig` | a room stays for the program after its connection closed | "a room that the program did not take is gone when the request is stopped or the pool closes" |
+| Q147 | `pool_state.zig` | a room with a manual flow does not wait for `more` | "with a manual flow, each room and each part of the data wait for `more`" |
+| Q148 | `connection_slot.zig` | a room that the program left empty comes again at once | "a program that has nothing for a room gets another one after `more`" |
+| Q149 | `connection_slot.zig` | a `more` that comes before the room is back is forgotten | "`more` counts when it comes before the program lets go of an empty room" |
+| Q150 | `pool_submit.zig` | `more` gives no room | "a program that has nothing for a room gets another one after `more`" |
+| Q151 | `pool_work.zig` | a stopped COPY still gives data to the program | "no program hears something false, and each request ends" |
+| Q152 | `pool_work.zig` | a stopped COPY that lost data says that it is done | "no program hears something false, and each request ends" |
+| Q153 | `pool_submit.zig` | a COPY runs outside its transaction | "no program hears something false, and each request ends" |
 
 ## io
 
