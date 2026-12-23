@@ -1,6 +1,6 @@
 //! Runs each example program against a simulated server on the loopback, and compares what it prints.
 //!
-//!     check_examples <backend> <root.pem> <one_query> <answer_later> <compare_and_swap>
+//!     check_examples <backend> <root.pem> <one_query> <answer_later> <compare_and_swap> <load_items>
 //!
 //! The programs get the server from the environment, as they get a real one. The servers run on this thread, and
 //! another one starts the programs and waits for them.
@@ -13,12 +13,21 @@ const stdx = @import("stdx");
 const uuid_id = 2950;
 const text_id = 25;
 const int8_id = 20;
+const int4_id = 23;
 const timestamptz_id = 1184;
 
 const first_id = "\x00" ** 15 ++ "\x01";
 const second_id = "\x00" ** 15 ++ "\x02";
 const record_place = 2;
 const advance_place = 3;
+const load_place = 4;
+const item_columns: []const sim.script.Column = &.{ .{ .name = "id", .type_id = int8_id }, .{ .name = "name", .type_id = text_id }, .{ .name = "stock", .type_id = int4_id } };
+/// The items in the binary format of COPY (docs/specs/copy.sgml, "Binary Format").
+const item_data = "PGCOPY\n\xff\r\n\x00" ++ "\x00" ** 8 ++
+    item_start ++ "\x01" ++ "\x00\x00\x00\x05anvil" ++ "\x00\x00\x00\x04\x00\x00\x00\x03" ++
+    item_start ++ "\x02" ++ "\x00\x00\x00\x0arope, 10 m" ++ "\x00\x00\x00\x04\x00\x00\x00\x28" ++
+    item_start ++ "\x03" ++ "\x00\x00\x00\x04bell" ++ "\x00\x00\x00\x04\x00\x00\x00\x00" ++ "\xff\xff";
+const item_start = "\x00\x03" ++ "\x00\x00\x00\x08" ++ "\x00" ** 7;
 const script: []const sim.Answer = &.{
     .{
         .sql = "SELECT id, email, last_seen FROM users WHERE created_at >= $1 ORDER BY created_at LIMIT 20",
@@ -48,6 +57,21 @@ const script: []const sim.Answer = &.{
         .tag = "UPDATE 1",
         .writes = true,
     },
+    .{
+        .sql = "COPY items (\"id\", \"name\", \"stock\") FROM STDIN (FORMAT binary)",
+        .copy = .from_client,
+        .columns = item_columns,
+        .data = item_data,
+        .writes = true,
+    },
+    .{ .sql = "SELECT \"id\", \"name\", \"stock\" FROM items", .columns = item_columns },
+    .{
+        .sql = "COPY items TO STDOUT (FORMAT csv, HEADER)",
+        .copy = .to_client,
+        .columns = item_columns,
+        .rows = &.{ &.{"id,name,stock\n"}, &.{"1,anvil,3\n"}, &.{"2,\"rope, 10 m\",40\n"}, &.{"3,bell,0\n"} },
+        .tag = "COPY 3",
+    },
 };
 
 /// The lines that each program prints, in the order of the arguments. Two calls of `answer_later` can end in either
@@ -56,6 +80,7 @@ const outputs = [_][]const u8{
     "00000000-0000-0000-0000-000000000001 ada@example.com\n00000000-0000-0000-0000-000000000002 alan@example.com\n2 users\n",
     "ada@example.com\n200 \nada@example.com\n200 \n",
     "advanced\n",
+    "3 items loaded\nid,name,stock\n1,anvil,3\n2,\"rope, 10 m\",40\n3,bell,0\n",
 };
 /// The program that finds its server by its name.
 const program_with_name = 1;
@@ -105,7 +130,7 @@ pub fn main(init: std.process.Init) !void {
     try serve(init.io, &shared);
     thread.join();
     try shared.result;
-    for ([_]usize{ record_place, advance_place }) |place| {
+    for ([_]usize{ record_place, advance_place, load_place }) |place| {
         if (server.database.committed[place] != 1) return error.NotCommittedOnce;
     }
 }

@@ -38,6 +38,7 @@ The name is Spanish for an elephant's trunk. The elephant is PostgreSQL's animal
 | PostgreSQL | 15, 16, 17, 18 and 19, with protocol 3.0 and 3.2 |
 | Security | TLS 1.3, with trusted authorities or pinned keys. SCRAM-SHA-256 and SCRAM-SHA-256-PLUS |
 | Queries | Prepared statements, batches in one round trip, transactions, SQL built at run time, and scripts for migrations |
+| Many rows | COPY in both directions: rows as Zig structs into a table, and text or CSV into a table and out of it |
 | Types | [23 types of PostgreSQL](#types), your own enums, arrays of all these, and NULL |
 | Control | A timeout on each request, cancel, and a flow that waits until you ask for more rows |
 | Pool | A fixed count of connections, with health checks, reconnects and failover to another server |
@@ -202,6 +203,40 @@ Give each request a `token`, such as the index of its caller. Each event of the 
 | [one_query.zig](examples/one_query.zig) | One query and its rows |
 | [answer_later.zig](examples/answer_later.zig) | Many callers on one loop, as in an HTTP server, with cancel |
 | [compare_and_swap.zig](examples/compare_and_swap.zig) | A transaction that takes effect once, also when a connection dies in its commit |
+| [load_items.zig](examples/load_items.zig) | Many rows into a table with COPY, and the table as CSV |
+
+### Many rows at once
+
+COPY is PostgreSQL's command for many rows. It is the fastest way to fill a table, because the client waits for no
+answer between two rows. Describe the table once. The name of each field is the name of its column:
+
+```zig
+const Item = struct { id: i64, name: []const u8, stock: i32 };
+/// The name of each field is the name of its column.
+const LoadItems = trompa.Load("items", Item);
+```
+
+Then submit the load, and put a row each time that the connection has room for one:
+
+```zig
+var next: usize = 0;
+_ = try client.submit_load(LoadItems, .{ .timeout = .fromSeconds(60) });
+while (try client.wait()) |event| switch (event.kind) {
+    // The connection has room for more rows. One room can hold many of them.
+    .room => |room| {
+        while (next < items.len and try room.put(LoadItems, items[next])) next += 1;
+        if (next == items.len) room.finish();
+    },
+    .done => |done| return done.rows_affected,
+    .failed => |failure| return report(&failure),
+    .rows, .data => unreachable,
+};
+```
+
+The table gets every row or none of them. trompa compares the types of the columns before the first row goes out.
+
+`submit_copy` runs a COPY that you write yourself, with a file format such as CSV. It takes data from your program or
+gives you that of the server. [load_items.zig](examples/load_items.zig) does both.
 
 ### Types
 
@@ -262,7 +297,7 @@ design](docs/design.md#4-the-public-api) has the rules.
 
 - **You want a call that blocks until the rows arrive.** [pg.zig](https://github.com/karlseguin/pg.zig) and
   [libpq](https://www.postgresql.org/docs/current/libpq.html) have that.
-- **You need COPY, LISTEN and NOTIFY, or replication.** trompa does not have them yet.
+- **You need LISTEN and NOTIFY, or replication.** trompa does not have them yet.
 - **You read a type that is not [in the table](#types),** such as a range or a type of PostGIS. Cast it to `text`
   in the SQL, or use another client.
 - **Your server is reached through a Unix socket,** or it logs in with GSSAPI, LDAP or a cleartext password.
