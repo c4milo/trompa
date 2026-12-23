@@ -160,8 +160,7 @@ fn server_timeout(client: *Client) !void {
 
 /// Ends a statement that sleeps, and looks whether each session goes on.
 fn stop(client: *Client, cause: trompa.Cause, timeout: std.Io.Duration) !void {
-    try client.wait_for_sessions();
-    const sessions = try client.read(statements.Sessions, .{});
+    const sessions = try client.sessions();
     const begin_ns = client.now_ns();
     const handle = try client.inner.submit(statements.Sleep, .{ .seconds = sleep_seconds }, .{ .timeout = timeout });
     if (cause == .canceled) {
@@ -170,7 +169,7 @@ fn stop(client: *Client, cause: trompa.Cause, timeout: std.Io.Duration) !void {
     }
     _ = try client.expect_failure(handle, cause, .not_committed);
     try testing.expect(client.now_ns() - begin_ns < stop_ns_max);
-    try testing.expectEqual(sessions, try client.read(statements.Sessions, .{}));
+    try testing.expectEqual(sessions, try client.sessions());
 }
 
 fn cancel(client: *Client) !void {
@@ -218,8 +217,7 @@ pub const idle_probe_ns: u64 = 100 * std.time.ns_per_ms;
 
 /// A session whose probe has no answer is replaced. So the sessions stay the same only when the server answers.
 pub fn idle(client: *Client) !void {
-    try client.wait_for_sessions();
-    const sessions = try client.read(statements.Sessions, .{});
+    const sessions = try client.sessions();
     try client.wait(std.time.ns_per_s);
-    try testing.expectEqual(sessions, try client.read(statements.Sessions, .{}));
+    try testing.expectEqual(sessions, try client.sessions());
 }

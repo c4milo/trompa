@@ -55,6 +55,12 @@ pub const Client = struct {
         return error.Stuck;
     }
 
+    /// Stands for the sessions that the server has, once each connection has one. It changes when a session ends.
+    pub fn sessions(self: *Client) !i64 {
+        try self.wait_for_sessions();
+        return self.read(statements.Sessions, .{});
+    }
+
     pub fn close(self: *Client) !void {
         self.inner.close();
         for (0..ticks_max) |_| {

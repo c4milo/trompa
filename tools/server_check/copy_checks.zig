@@ -167,10 +167,10 @@ fn many_rows(client: *Client) !void {
 const WrongType = trompa.Load("loaded", struct { id: i64, at: i64 });
 
 fn wrong_type(client: *Client) !void {
-    const sessions = try client.read(statements.Sessions, .{});
+    const sessions = try client.sessions();
     const handle = try client.inner.submit_load(WrongType, options);
     _ = try client.expect_failure(handle, .type_mismatch, .not_committed);
-    try testing.expectEqual(sessions, try client.read(statements.Sessions, .{}));
+    try testing.expectEqual(sessions, try client.sessions());
 }
 
 const NoTable = trompa.Load("nowhere", struct { id: i64 });
@@ -197,14 +197,14 @@ fn refused(index: usize) Refusing.Row {
 }
 
 fn trigger_error(client: *Client) !void {
-    const sessions = try client.read(statements.Sessions, .{});
+    const sessions = try client.sessions();
     // One load gives its rows at once, and the other one has none.
     for ([_]usize{ rows_count, 0 }) |count| {
         const handle = try client.inner.submit_load(Refusing, options);
         const failure = try client_module.check_server_error(try load(client, handle, Refusing, count, refused), .raise_exception);
         try testing.expectEqualStrings("no rows today", failure.message);
     }
-    try testing.expectEqual(sessions, try client.read(statements.Sessions, .{}));
+    try testing.expectEqual(sessions, try client.sessions());
 }
 
 /// Starts a load that has given one row, and has no other one now.
@@ -218,23 +218,21 @@ fn start_load(client: *Client, timeout: std.Io.Duration) !trompa.Handle {
 }
 
 fn cancel_load(client: *Client) !void {
-    try client.wait_for_sessions();
-    const sessions = try client.read(statements.Sessions, .{});
+    const sessions = try client.sessions();
     const handle = try start_load(client, client_module.request_timeout);
     try client.wait(start_ns);
     try testing.expect(client.inner.cancel(handle));
     _ = try client.expect_failure(handle, .canceled, .not_committed);
     try expect_loaded(client, 0);
-    try testing.expectEqual(sessions, try client.read(statements.Sessions, .{}));
+    try testing.expectEqual(sessions, try client.sessions());
 }
 
 fn deadline_load(client: *Client) !void {
-    try client.wait_for_sessions();
-    const sessions = try client.read(statements.Sessions, .{});
+    const sessions = try client.sessions();
     const handle = try start_load(client, .fromNanoseconds(start_ns));
     _ = try client.expect_failure(handle, .deadline, .not_committed);
     try expect_loaded(client, 0);
-    try testing.expectEqual(sessions, try client.read(statements.Sessions, .{}));
+    try testing.expectEqual(sessions, try client.sessions());
 }
 
 fn terminated_load(client: *Client) !void {
@@ -295,12 +293,12 @@ fn csv(client: *Client) !void {
 }
 
 fn wrong_csv(client: *Client) !void {
-    const sessions = try client.read(statements.Sessions, .{});
+    const sessions = try client.sessions();
     const from = try client.inner.submit_copy("COPY loaded (id) FROM STDIN (FORMAT csv)", options);
     const failure = try client_module.check_server_error(try give_text(client, from, "1\nmany\n3\n"), .invalid_text_representation);
     try testing.expectEqualStrings("invalid input syntax for type bigint: \"many\"", failure.message);
     try expect_loaded(client, 0);
-    try testing.expectEqual(sessions, try client.read(statements.Sessions, .{}));
+    try testing.expectEqual(sessions, try client.sessions());
 }
 
 fn manual_flow(client: *Client) !void {
@@ -327,13 +325,12 @@ fn manual_flow(client: *Client) !void {
 }
 
 fn cancel_copy(client: *Client) !void {
-    try client.wait_for_sessions();
-    const sessions = try client.read(statements.Sessions, .{});
+    const sessions = try client.sessions();
     const handle = try client.inner.submit_copy("COPY (SELECT pg_sleep(60)) TO STDOUT", options);
     try client.wait(start_ns);
     try testing.expect(client.inner.cancel(handle));
     _ = try client.expect_failure(handle, .canceled, .not_committed);
-    try testing.expectEqual(sessions, try client.read(statements.Sessions, .{}));
+    try testing.expectEqual(sessions, try client.sessions());
 }
 
 fn transactions(client: *Client) !void {
