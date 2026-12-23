@@ -889,7 +889,7 @@ Each step ends when its gate passes. `zig build test` runs the lint first in eve
     `not_committed` for a transaction that committed, and no cancel that hits another request. Done on
     2026-12-23.
 12. **Cost.** Benchmarks, an instruction count for each decode, and a first release. The benchmarks and the
-    counts were done on 2026-12-23. The release waits for the owner.
+    counts were done on 2026-12-23. The first release is 0.1.0.
 
 Steps 1 to 5 and 8 and 9 let another program start against a server without TLS on a development
 machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any other use.

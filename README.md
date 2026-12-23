@@ -3,9 +3,8 @@
 trompa is a PostgreSQL client library for Zig 0.16. It is for a program that runs an event loop: a
 query never blocks the loop, and its result arrives as an event.
 
-**Status: under construction.** The client runs: a program can connect over TLS, log in, and run queries and
-transactions. It passes its checks against real servers of PostgreSQL 15 to 19. There is no release, and the
-API can change.
+**Status: 0.1.0, the first release.** It passes its checks against real servers of PostgreSQL 15 to 19. The API
+can change before 1.0.
 
 What the design holds:
 
@@ -32,6 +31,12 @@ with [common.zig](examples/common.zig), which makes the loop, the clocks and the
 - [answer_later.zig](examples/answer_later.zig) has many callers on one loop, as an HTTP server has.
 - [compare_and_swap.zig](examples/compare_and_swap.zig) runs a transaction that happens once, also when a
   connection is lost.
+
+Add trompa to `build.zig.zon`:
+
+```bash
+zig fetch --save git+https://github.com/c4milo/trompa#v0.1.0
+```
 
 A program gives trompa's driver the rotor of its own build, so that it links one rotor:
 
