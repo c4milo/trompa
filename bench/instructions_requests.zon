@@ -1,0 +1,17 @@
+// What each case's operations cost, written by pepegrillo's instructions tool. Write it anew
+// with --rewrite, in a commit that says why the counts moved.
+.{
+    .counter = "cachegrind 3.22.0",
+    .zig = "0.16.0",
+    .target = "x86_64-linux",
+    .cases = .{
+        .{ .name = "query-0-rows", .rounds = 1000, .instructions = 16931000 },
+        .{ .name = "query-1-row", .rounds = 1000, .instructions = 19640000 },
+        .{ .name = "query-100-rows", .rounds = 1000, .instructions = 81337000 },
+        .{ .name = "query-dynamic", .rounds = 1000, .instructions = 24329000 },
+        .{ .name = "batch-of-3", .rounds = 1000, .instructions = 29024000 },
+        .{ .name = "transaction", .rounds = 1000, .instructions = 55413000 },
+        .{ .name = "connect", .rounds = 1000, .instructions = 55971000 },
+        .{ .name = "connect-tls-scram", .rounds = 2, .instructions = 112396672 },
+    },
+}

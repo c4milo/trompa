@@ -129,6 +129,7 @@ The build declares each module with its imports, so the build enforces the direc
   `read_anchors`, and the types of an anchor and of a pin.
 - `io/` holds `trompa_rotor`, the driver on a rotor loop, and its tests. It is the one place that opens a
   socket.
+- `bench/` holds the benchmarks (§12). They import the modules and no driver.
 - `wire` imports no `stdx`, so the decoder of the protocol builds with no TLS.
 - Each module has its own `limits.zig` and `constants.zig`.
 
@@ -734,6 +735,33 @@ measured, unless the reason says otherwise.
 TLS opens a record where it lies in the input buffer. The plaintext then moves down to join the part
 of the message before it. That is one copy for each byte, and rows are read in place after it.
 
+**Cost, measured.** `bench/` runs a pool against recorded words of a server. So the numbers hold the work of
+trompa alone, with no socket and no server. They are of the machine of §2 on 2026-12-23, in
+ReleaseSafe. A request goes from `submit` to its last event, on a pool of the default sizes with all its
+connections open, in cleartext. A row has four columns.
+
+| Work | Instructions | Fastest time |
+| --- | --- | --- |
+| Read a row with no column | 153 | 12 ns |
+| Each scalar of §11 in a row, beside that | 53 to 103 | 2 to 5 ns |
+| An array of 8 `int8`, beside that | 709 | 32 ns |
+| A statement with no row | 16,931 | 0.88 µs |
+| A statement with one row | 19,640 | 1.1 µs |
+| A statement with 100 rows | 81,337 | 5.1 µs |
+| SQL that is known only at run time, with one row | 24,329 | 1.2 µs |
+| A batch of three statements | 29,024 | 1.5 µs |
+| A transaction of two statements, in three round trips | 55,413 | 3.0 µs |
+| A new pool of one connection, in cleartext | 55,971 | 34 µs |
+| The same with TLS and SCRAM, at 4,096 iterations | 56,198,336 | 4.0 ms |
+
+The times are the fastest of three runs, because other work on that machine slowed the medians by up to half.
+The counts are for the oldest x86-64 processor, and the times are for that machine's own.
+
+The first count of a statement was 45,857. A pool asks each connection for its next event on each turn, and
+the answer "nothing" filled 344 bytes with zeros. A connection that runs nothing and has no bytes now says so
+first. The key of the password is almost all of a login's time. The pool keeps the key, so a reconnect does not
+pay for it again (§10).
+
 ## 13. Tests and proofs
 
 - **The simulated server.** `sim` holds a server of the protocol on a virtual clock and one seed. It runs a
@@ -758,6 +786,9 @@ of the message before it. That is one copy for each byte, and rows are read in p
   found.
 - **Fuzz.** The decoder of `wire` takes any bytes, and so do the array and SCRAM parsers. Nothing may
   halt, and nothing may read past its input. A seed corpus holds one of each message.
+- **Cost.** `zig build bench` times each case of `bench/`. A time says something of one machine, so nothing
+  checks it. `zig build instructions` counts the instructions of each case under valgrind, and a count that
+  moves by 2% fails. valgrind is a tool of that check alone, and nothing links it.
 - **Mutations.** Each check has a mutation that breaks it and a test that fails, in
   `docs/mutations.md`.
 - **Real servers.** `tools/check_servers.py` starts PostgreSQL 15, 16, 17, 18 and 19, each with TLS and a
@@ -857,7 +888,8 @@ Each step ends when its gate passes. `zig build test` runs the lint first in eve
 11. **The model.** A TLA+ model of a commit, a cancel and a lost connection. Gate: TLC finds no
     `not_committed` for a transaction that committed, and no cancel that hits another request. Done on
     2026-12-23.
-12. **Cost.** Benchmarks, an instruction count for each decode, and a first release.
+12. **Cost.** Benchmarks, an instruction count for each decode, and a first release. The benchmarks and the
+    counts were done on 2026-12-23. The release waits for the owner.
 
 Steps 1 to 5 and 8 and 9 let another program start against a server without TLS on a development
 machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any other use.

@@ -1,0 +1,24 @@
+//! What a benchmark measures, and how often.
+
+pub const picoseconds_per_nanosecond: u64 = 1000;
+
+/// The samples of each case. The count is odd, so the median is one of them.
+pub const samples_count: usize = 21;
+
+/// How long the program spins before the first case, so that the machine has done with what ran before.
+pub const settle_ns: u64 = 1_000_000_000;
+
+/// The width of the column with the names.
+pub const name_columns: usize = 20;
+
+/// The time that a round has, on the clock that the benchmark gives the pool. It never passes.
+pub const deadline_ns: u64 = 1_000_000_000;
+
+/// The rows of `query-100-rows`, and their columns.
+pub const rows_count: usize = 100;
+
+/// The elements of each array.
+pub const elements_count: usize = 8;
+
+/// The iterations that PostgreSQL uses for a password by default.
+pub const password_iterations: u32 = 4096;

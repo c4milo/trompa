@@ -10,6 +10,8 @@
 //! - `zig build fuzz` gives the decoder broken messages.
 //! - `zig build fuzz-connection` and `zig build fuzz-pool` run random sessions and random programs.
 //! - `zig build verify` proves the sapo proofs of spec/sapo.
+//! - `zig build bench` times a query, a row and a connection, and `zig build instructions` holds each to its count of
+//!   instructions. The count needs Linux and valgrind.
 //! - `zig build tla` checks the TLA+ models of spec/tla. It needs Java.
 //! - `zig build lint-commits` checks the commit messages that this branch adds, and `zig build hooks`
 //!   makes git run that check before each push.
@@ -19,6 +21,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const modules = @import("build/modules.zig");
+const bench = @import("build/bench.zig");
 const lint = @import("build/lint.zig");
 const commits = @import("build/commits.zig");
 const fuzz = @import("build/fuzz.zig");
@@ -27,7 +30,7 @@ const refused_statements = @import("build/refused_statements.zig");
 const verify = @import("build/verify.zig");
 
 /// Each directory that the complexity score reads and `zig build fmt` checks, beside build.zig.
-const source_directories = [_][]const u8{ "build", "examples", "io", "src", "tools", "spec" };
+const source_directories = [_][]const u8{ "bench", "build", "examples", "io", "src", "tools", "spec" };
 
 /// Each directory that the rules of tools/lint read.
 const lint_rule_directories = source_directories ++ [_][]const u8{"docs"};
@@ -67,6 +70,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(refused_step);
     add_tool_tests(b, pepegrillo, test_step);
     io.add(b, .{ .target = target, .optimize = optimize, .graph = graph, .test_step = test_step, .narrow_step = add_narrow_test_step(b, "io") });
+    bench.add(b, .{ .target = target, .graph = graph, .pepegrillo = pepegrillo, .test_step = test_step, .narrow_step = add_narrow_test_step(b, "bench") });
     add_tla_step(b, tool_module(b, pepegrillo, "tools/tla.zig"));
     fuzz.add(b, target, test_step);
     test_step.dependOn(commits.add_hook_check(b, pepegrillo_dependency));

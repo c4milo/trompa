@@ -5,6 +5,7 @@
 #   - `servers`: `tools/check_servers.py`, against PostgreSQL 15 to 19 from the PostgreSQL project's packages.
 #   - `verify`: `zig build verify`, the sapo proofs. sapo's build fetches the model checker CBMC.
 #   - `tla`: `zig build tla`, the TLA+ models. The Java of the runner runs TLC, whose SHA-256 is pinned.
+#   - `instructions`: `zig build instructions`, the count of each case of the benchmark, under valgrind.
 #   - `commits`: the commit linter over the commits of the push or of the pull request.
 #
 # `.github/actions/zig` installs Zig and checks its SHA-256. No third-party action runs here.
@@ -72,6 +73,17 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/zig
       - run: zig build tla
+
+  instructions:
+    name: zig build instructions
+    # The valgrind of this system counted the files of bench/. Another version is refused.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/zig
+      - run: sudo apt-get install -y valgrind
+      - run: zig build instructions
 
   commits:
     name: Commit messages

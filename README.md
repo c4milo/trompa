@@ -57,6 +57,8 @@ trompa needs Zig 0.16.0.
 - `zig build examples` builds the example programs into `zig-out/bin`.
 - `zig build server-check`, then `python3 tools/check_servers.py <directory of initdb>...`, checks trompa
   against real servers.
+- `zig build bench` times a query, a row and a connection, and `zig build instructions` holds each to its count
+  of instructions.
 - `zig build verify` proves properties of the code for every input, up to a bound, with
   [sapo](https://github.com/c4milo/sapo).
 - `zig build tla` checks a TLA+ model of commits, cancels and lost connections.

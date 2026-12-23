@@ -1,0 +1,23 @@
+// What each case's operations cost, written by pepegrillo's instructions tool. Write it anew
+// with --rewrite, in a commit that says why the counts moved.
+.{
+    .counter = "cachegrind 3.22.0",
+    .zig = "0.16.0",
+    .target = "x86_64-linux",
+    .cases = .{
+        .{ .name = "decode-empty", .rounds = 1000, .instructions = 153000 },
+        .{ .name = "decode-bool", .rounds = 1000, .instructions = 216000 },
+        .{ .name = "decode-int2", .rounds = 1000, .instructions = 206000 },
+        .{ .name = "decode-int4", .rounds = 1000, .instructions = 206000 },
+        .{ .name = "decode-int8", .rounds = 1000, .instructions = 206000 },
+        .{ .name = "decode-float8", .rounds = 1000, .instructions = 207000 },
+        .{ .name = "decode-text", .rounds = 1000, .instructions = 247000 },
+        .{ .name = "decode-bytea", .rounds = 1000, .instructions = 209000 },
+        .{ .name = "decode-uuid", .rounds = 1000, .instructions = 209000 },
+        .{ .name = "decode-timestamptz", .rounds = 1000, .instructions = 222000 },
+        .{ .name = "decode-jsonb", .rounds = 1000, .instructions = 256000 },
+        .{ .name = "decode-int8-array", .rounds = 1000, .instructions = 862000 },
+        .{ .name = "decode-text-array", .rounds = 1000, .instructions = 1391000 },
+        .{ .name = "decode-dynamic", .rounds = 1000, .instructions = 321000 },
+    },
+}

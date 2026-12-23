@@ -88,6 +88,7 @@ consumer alone.
 - `io/trompa_rotor.zig` is the driver. `io/loopback/` is the simulated server on real sockets, and
   `io/driver_test/` is the driver's tests. Only the tests import those two.
 - `examples/` holds whole programs. Each one uses the library as any program does.
+- `bench/` holds the cases of the benchmark, and the counts of their instructions in `bench/*.zon`.
 - `tools/` holds the linters, the recorders, and the checks of the examples and of real servers. The library
   never links them. `spec/` holds the proofs.
 - Each module has its own `limits.zig` and `constants.zig` when it has limits or constants.
@@ -118,6 +119,9 @@ consumer alone.
 - `zig build tla`: the TLA+ models of `spec/tla/`, checked by TLC. It needs Java. Run it after a change to a
   model, and change the model first when you change a rule of §6 to §8. `zig build tla -- <configuration>...`
   runs those alone.
+- `zig build bench [-- <text>]`: the time of each case of `bench/`, or of those whose names hold the text.
+- `zig build instructions`: each case, held to its count of instructions. It needs Linux and valgrind 3.22, which
+  counted the files. `zig build instructions-rewrite` writes them anew, and the commit then says why they moved.
 - `zig build fuzz -- [<count> [<first seed>]]`: gives the decoder of `wire` broken messages. Run it for
   an hour after a change to `wire`. `zig build test` runs the first 20,000 seeds.
 - `zig build fuzz-connection -- [<count> [<first seed>]]`: joins a connection with the simulated server,
