@@ -113,6 +113,7 @@ consumer alone.
 
 - `zig build test`: the lint, each module's tests, the tools' tests, the hook check and the format
   check. Each change passes it before a commit. `zig build test-<module>` runs one module's tests.
+  CI runs it on Linux alone, so run it on a Mac before each release.
 - `zig build lint`: the complexity score and the rules of `tools/lint/`, over the tree and over a canary
   tree that breaks each rule once.
 - `zig build test-io`: the tests of the client and the driver on real sockets, once for each backend of rotor, and the

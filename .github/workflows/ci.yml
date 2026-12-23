@@ -1,8 +1,9 @@
 # What runs on each push to main, on each pull request, and when a person starts it by hand. Each job is
 # the command that a developer runs by hand.
 #
-#   - `test`: `zig build test`, on macOS arm64, Linux x86-64 and Linux arm64, in Debug and ReleaseSafe. On Linux
-#     also the tests of `bench/competitors/`, which need Python alone.
+#   - `test`: `zig build test`, on Linux x86-64 and Linux arm64, in Debug and ReleaseSafe, and the tests of
+#     `bench/competitors/`, which need Python alone. macOS is not here, because GitHub often has no machine for it. A
+#     developer runs `zig build test` on a Mac before each release.
 #   - `install`: `zig build` in `examples/consumer/`, as the first build of a new project. `zig build test` builds it too,
 #     but trompa's own build has fetched rotor and cocuyo by then.
 #   - `servers`: `tools/check_servers.py`, against PostgreSQL 15 to 19 from the PostgreSQL project's packages.
@@ -30,7 +31,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS arm64, runner: macos-latest }
           - { name: Linux x86-64, runner: ubuntu-26.04 }
           - { name: Linux arm64, runner: ubuntu-26.04-arm }
     runs-on: ${{ matrix.runner }}
@@ -43,7 +43,6 @@ jobs:
       - name: ReleaseSafe
         run: zig build test -Drelease
       - name: The charts of the comparison
-        if: runner.os == 'Linux'
         run: python3 -B -m unittest discover -s bench/competitors
 
   install:
