@@ -51,7 +51,7 @@ jobs:
           done
           export MANY_SQL='SELECT id, email, name, is_active, created_at FROM bench_users WHERE id >= $1 ORDER BY id LIMIT 100'
           export RAW_SQL='SELECT id, email, name, is_active, created_at FROM bench_users WHERE id = $1'
-          for mode in x o of p um umB; do
+          for mode in x o of p umB; do
             printf '#!/bin/sh\nif [ "$2" = many ]; then export RAW_SQL="$MANY_SQL"; fi\nRAW=%s exec "%s" "$@" 2>/dev/null\n' "$mode" "$PWD/out/raw" > "out/raw-$mode"
             chmod +x "out/raw-$mode"; epoll+=("raw-$mode=out/raw-$mode")
           done
