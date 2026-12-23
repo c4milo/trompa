@@ -182,14 +182,19 @@ test "a wait on a loop that has something else fails, and the time is that of th
 
 test "a wait that fails loses no event of the client" {
     try init_alone("127.0.0.1");
-    // This part connects to the same port first, so its event comes before those of the client, and in the same tick.
-    const other_socket = try rotor.sync.open_socket(.ipv4);
-    defer rotor.sync.close_now(other_socket);
-    const address: rotor.Address = .ipv4(constants.loopback_ipv4.bytes[0..rotor.Address.ipv4_bytes].*, endpoints[0].port);
-    try testing.expectEqual(1, loop.submit(&.{.connect(constants.other_tag, other_socket, &address)}, &.{}));
     _ = try client.submit(fixtures.Select, .{}, .{ .timeout = .fromSeconds(5) });
+    // The client asks for the address first. Then it has connections for the next tick.
+    var events: [1]rotor.Event = undefined;
+    for (0..limits.ticks_max) |_| {
+        loop.wait_until(client.drive());
+        if (loop.in_flight() > 0) break;
+        try testing.expectEqual(0, try loop.tick(&events, 0));
+    } else return error.Stuck;
+    // A tick gives a timer that is due before the events of sockets. So on Linux, the refusals of the server come behind
+    // it. kqueue can give them one tick later.
+    try testing.expectEqual(1, loop.submit(&.{.timer(constants.other_tag, 0, 0)}, &.{}));
     try testing.expectError(error.EventOfAnotherPart, client.wait());
-    try testing.expectEqual(0, loop.in_flight());
+    // This ends only when the client has each of its events.
     try finish_alone();
 }
 
