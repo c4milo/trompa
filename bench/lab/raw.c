@@ -25,7 +25,22 @@ static void build(int describe) {
     if (describe) put("D\0\0\0\6P\0", 7);
     put("E\0\0\0\11\0\0\0\0\0", 10); put("S\0\0\0\4", 5);
 }
+/* What a library adds: RAW_CODE lines of code run once a statement, and RAW_DATA lines of data, of which half are written. */
+#define SLED 1024
+#if defined(__aarch64__)
+__asm__(".text\n.balign 4096\nsled:\n.rept 1024\n b 1f\n .balign 64\n1:\n.endr\n ret\n");
+#else
+__asm__(".text\n.balign 4096\nsled:\n.rept 1024\n jmp 1f\n .balign 64, 0x90\n1:\n.endr\n ret\n");
+#endif
+extern const char sled[];
+static char touched[N][16384] __attribute__((aligned(4096))); static int code_lines, data_lines; static unsigned turn; static volatile char seen;
+static void act_as_library(void) {
+    if (code_lines) ((void (*)(void))(sled + (SLED - code_lines) * 64))();
+    char *own = touched[turn++ % N];
+    for (int i = 0; i < data_lines; i++) { if (i & 1) own[i * 64] = (char)i; else seen = own[i * 64]; }
+}
 static void give(int fd) {
+    act_as_library();
     key = (key * 1103515245 + 12345) & 0x7fffffff; int k = key % 10000 + 1;
     for (int i = 0; i < 4; i++) message[21 + i] = (char)(k >> (24 - 8 * i));
     if (send(fd, message, length, MSG_NOSIGNAL) != length) { perror("send"); exit(1); }
@@ -92,6 +107,7 @@ int main(int argc, char **argv) {
     double seconds = argc > 4 ? atof(argv[4]) : 1;
     int e = epoll_create1(0), fds[N];
     build(!!strchr(raw, 'd'));
+    code_lines = getenv("RAW_CODE") ? atoi(getenv("RAW_CODE")) : 0; data_lines = getenv("RAW_DATA") ? atoi(getenv("RAW_DATA")) : 0;
     for (int i = 0; i < N; i++) {
         PGconn *c = PQconnectdb("");
         if (PQstatus(c) != CONNECTION_OK) { fprintf(stderr, "%s", PQerrorMessage(c)); return 1; }

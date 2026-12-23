@@ -65,5 +65,12 @@ jobs:
             names+=("$name=$directory/bin/trompa_client")
           done
           export RAW_SQL='SELECT id, email, name, is_active, created_at FROM bench_users WHERE id = $1'
+          for cost in "0 0" "300 0" "600 0" "0 40" "600 40"; do
+            read -r code data <<< "$cost"
+            file="out/raw-c$code-d$data"
+            printf '#!/bin/sh\nRAW=x RAW_CODE=%s RAW_DATA=%s exec "%s" "$@"\n' "$code" "$data" "$PWD/out/raw" > "$file"
+            chmod +x "$file"
+            epoll+=("raw-c$code-d$data=$file")
+          done
           # shellcheck disable=SC2086 # Each word is a work.
           python3 bench/receive_cost/clients.py /usr/lib/postgresql/18/bin 13 1 $WORKS -- "${names[@]}" "${epoll[@]}" libpq=out/libpq_client
