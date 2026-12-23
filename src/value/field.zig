@@ -51,6 +51,18 @@ pub fn read_column(comptime Type: type, bytes: ?[]const u8) ReadError!Type {
     return try NonNull(Type).parse(present);
 }
 
+/// The next column of a row. Most types have one size, and then the length and the bytes of a value are one read.
+pub inline fn take_column(comptime Type: type, reader: *core.Reader) ReadError!Type {
+    if (comptime sized_bytes(Type)) |count| {
+        if (reader.sized_value(count)) |bytes| return read_column(Type, bytes);
+    }
+    return read_column(Type, try reader.value());
+}
+
+fn sized_bytes(comptime Type: type) ?usize {
+    return if (array.is_element(Type)) scalar.sized_bytes(NonNull(Type)) else null;
+}
+
 fn NonNull(comptime Type: type) type {
     return switch (@typeInfo(Type)) {
         .optional => |optional| optional.child,

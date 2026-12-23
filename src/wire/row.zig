@@ -7,23 +7,26 @@ const Tag = @import("frame.zig").Tag;
 
 pub const Error = core.Reader.Error;
 
-/// A row whose every value lies in its message. `parse` checks that once, so a read of a value cannot
-/// fail.
+/// A row whose every value lies in its message, once `parse` or `holds_its_values` has said so. A read of a value then
+/// cannot fail.
 pub const Row = struct {
     column_count: u16,
     values: []const u8,
 
     pub fn parse(body: []const u8) Error!Row {
-        var reader = core.Reader.init(body);
-        const column_count = try reader.int(u16);
-        const values = reader.rest();
-        if (!values_are_whole(values, column_count)) return error.Malformed;
-        return .{ .column_count = column_count, .values = values };
+        if (body.len < @sizeOf(u16)) return error.Malformed;
+        const row: Row = .of(body);
+        return if (row.holds_its_values()) row else error.Malformed;
     }
 
-    /// The row of a body that `parse` took before.
-    pub fn of_checked(body: []const u8) Row {
+    /// The row of a body that has its count of columns, with no look at its values.
+    fn of(body: []const u8) Row {
         return .{ .column_count = std.mem.readInt(u16, body[0..@sizeOf(u16)], .big), .values = body[@sizeOf(u16)..] };
+    }
+
+    /// Whether it has as many values as it says, and no byte more.
+    pub fn holds_its_values(self: *const Row) bool {
+        return values_are_whole(self.values, self.column_count);
     }
 
     pub fn columns(self: *const Row) Columns {
@@ -44,19 +47,27 @@ pub const Columns = struct {
     }
 };
 
-/// The bytes of the message at the start of `input`, when it is a row that is whole and right and that has `column_count`
-/// columns. Null says that it is not, or that more of it must arrive: `frame.next` then says which. A long result is rows
-/// alone, so this is what a connection asks for each of them.
-pub fn whole_len(input: []const u8, body_bytes_max: usize, column_count: usize) ?usize {
+/// The bytes of the message at the start of `input`, when it is a row that has arrived whole. It does not look at the values.
+/// Null says that it is no row, or that more of it must arrive: `frame.next` then says which. A long result is rows alone,
+/// so this is what a connection asks for each of them.
+pub fn whole_len(input: []const u8, body_bytes_max: usize) ?usize {
     if (input.len < least_bytes or input[0] != @intFromEnum(Tag.data_row)) return null;
     const length = std.mem.readInt(i32, input[constants.tag_bytes..constants.header_bytes], .big);
     if (length < constants.length_bytes + @sizeOf(u16)) return null;
     const body_bytes = @as(usize, @intCast(length)) - constants.length_bytes;
     if (body_bytes > body_bytes_max or body_bytes > input.len - constants.header_bytes) return null;
-    const body = input[constants.header_bytes..][0..body_bytes];
-    const count = std.mem.readInt(u16, body[0..@sizeOf(u16)], .big);
-    if (count != column_count or !values_are_whole(body[@sizeOf(u16)..], count)) return null;
     return constants.header_bytes + body_bytes;
+}
+
+/// A row, and the bytes behind it.
+pub const Taken = struct { row: Row, rest: []const u8 };
+
+/// Takes the row at the start of `input`, which `whole_len` found before. Nothing has looked at its values.
+pub inline fn take(input: []const u8) Taken {
+    assert(input[0] == @intFromEnum(Tag.data_row));
+    const length: usize = @intCast(std.mem.readInt(i32, input[constants.tag_bytes..constants.header_bytes], .big));
+    const message = input[0 .. constants.tag_bytes + length];
+    return .{ .row = .of(message[constants.header_bytes..]), .rest = input[message.len..] };
 }
 
 /// The bytes of a row with no column.
@@ -98,17 +109,30 @@ test "a row gives each value in order, with NULL apart from an empty value" {
 test "a row that is whole has its length, and each other start of a stream has none" {
     const row = "D\x00\x00\x00\x10\x00\x02\x00\x00\x00\x02ab\xff\xff\xff\xff";
     const body_bytes = row.len - constants.header_bytes;
-    for (0..row.len) |cut| try testing.expectEqual(null, whole_len(row[0..cut], body_bytes, 2));
-    try testing.expectEqual(row.len, whole_len(row ++ "D", body_bytes, 2));
-    try testing.expectEqual(null, whole_len(row, body_bytes - 1, 2));
-    for ([_]usize{ 1, 3 }) |columns| try testing.expectEqual(null, whole_len(row, body_bytes, columns));
-    for ([_]usize{ 0, 1, constants.header_bytes + 1, row.len - 1 }) |at| {
+    for (0..row.len) |cut| try testing.expectEqual(null, whole_len(row[0..cut], body_bytes));
+    try testing.expectEqual(row.len, whole_len(row ++ "D", body_bytes));
+    try testing.expectEqual(null, whole_len(row, body_bytes - 1));
+    for ([_]usize{ 0, 1 }) |at| {
         var changed = row.*;
         changed[at] ^= 0x80;
-        try testing.expectEqual(null, whole_len(&changed, body_bytes, 2));
+        try testing.expectEqual(null, whole_len(&changed, body_bytes));
     }
-    try testing.expectEqual(null, whole_len("D\x00\x00\x00\x05\x00\x00", body_bytes, 0));
-    try testing.expectEqual(least_bytes, whole_len("D\x00\x00\x00\x06\x00\x00", body_bytes, 0));
+    try testing.expectEqual(null, whole_len("D\x00\x00\x00\x05\x00\x00", body_bytes));
+    try testing.expectEqual(least_bytes, whole_len("D\x00\x00\x00\x06\x00\x00", body_bytes));
+}
+
+test "a row that is taken has its values and no more, and says whether they are right" {
+    const row = "D\x00\x00\x00\x10\x00\x02\x00\x00\x00\x02ab\xff\xff\xff\xff";
+    const taken = take(row ++ "rest");
+    try testing.expectEqual(2, taken.row.column_count);
+    try testing.expectEqualStrings("\x00\x00\x00\x02ab\xff\xff\xff\xff", taken.row.values);
+    try testing.expectEqualStrings("rest", taken.rest);
+    try testing.expect(taken.row.holds_its_values());
+    for ([_]usize{ constants.header_bytes + 1, row.len - 1 }) |at| {
+        var changed = row.*;
+        changed[at] ^= 0x01;
+        try testing.expect(!take(&changed).row.holds_its_values());
+    }
 }
 
 test "a row with no columns is a row" {

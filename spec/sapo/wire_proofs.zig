@@ -86,8 +86,12 @@ pub fn proof_a_cut_changes_no_frame() void {
 // The loops over a count that the server chose. The invariant of each one is that the reader is in its
 // bytes. The pass that lowers `left` shows that the loop ends.
 
+fn is_end_of(rest: []const u8, bytes: []const u8) bool {
+    return rest.len <= bytes.len and rest.ptr == bytes[bytes.len - rest.len ..].ptr;
+}
+
 fn reader_is_in(reader: core.Reader, bytes: []const u8) bool {
-    return reader.bytes.ptr == bytes.ptr and reader.bytes.len == bytes.len and reader.index <= bytes.len;
+    return is_end_of(reader.left, bytes);
 }
 
 fn counted_holds(reader: core.Reader, left: u16, bytes: []const u8) bool {
@@ -105,7 +109,7 @@ const counted_values: []const []const u8 = &.{ "reader", "left", "bytes" };
 
 fn values_hold(rest: []const u8, left: u16, bytes: []const u8) bool {
     _ = left;
-    return rest.len <= bytes.len and rest.ptr == bytes[bytes.len - rest.len ..].ptr;
+    return is_end_of(rest, bytes);
 }
 
 fn values_fall(rest: []const u8, left: u16, bytes: []const u8) u16 {
@@ -124,13 +128,16 @@ pub fn proof_a_row_of_any_count_is_read_in_its_body() void {
     sapo.assert(row.columns().left == row.column_count, "the values are ready to read");
 }
 
-pub const proof_a_whole_row_lies_in_its_input_and_its_limit_options = proof_a_row_of_any_count_is_read_in_its_body_options;
 pub fn proof_a_whole_row_lies_in_its_input_and_its_limit() void {
     const input = any_body();
     const limit_bytes = sapo.any(usize);
-    const len = wire.row.whole_len(input, limit_bytes, sapo.any(u16)) orelse return;
+    const len = wire.row.whole_len(input, limit_bytes) orelse return;
     sapo.assert(len <= input.len, "a row ends in its input");
     sapo.assert(len - wire.constants.header_bytes <= limit_bytes, "a row is in its limit");
+    const taken = wire.row.take(input);
+    sapo.assert(taken.rest.ptr == input[len..].ptr and taken.rest.len == input.len - len, "the rest is what is behind the row");
+    sapo.assert(taken.row.values.len + wire.constants.header_bytes + @sizeOf(u16) == len, "the values are what is left of the row");
+    sapo.assert(taken.row.values.ptr == input[wire.constants.header_bytes + @sizeOf(u16) ..].ptr, "the values are behind the count");
 }
 
 pub const proof_a_row_description_of_any_count_is_read_in_its_body_options: sapo.Options = .{
@@ -287,7 +294,7 @@ pub fn proof_a_message_counts_its_length() void {
         return sapo.assert(writer.index == start, "a message that is taken back leaves nothing");
     };
     message.end();
-    var reader: core.Reader = .{ .bytes = writer.written(), .index = start };
+    var reader = core.Reader.init(writer.written()[start..]);
     sapo.assert((reader.int(u8) catch unreachable) == 'Q', "a message starts with its tag");
     sapo.assert((reader.int(i32) catch unreachable) == body_bytes + wire.constants.length_bytes, "a length counts the body");
     sapo.assert(reader.rest().len == body_bytes, "a message ends with its body");

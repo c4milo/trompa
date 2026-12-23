@@ -207,7 +207,7 @@ fn on_rows(state: *State, index: u8, slot: *ConnectionSlot, rows: *const connect
                 .dynamic => null,
                 .copy => unreachable,
             },
-            .rows = rows.*,
+            .rows = &slot.connection.event.rows,
         },
     };
     stash_event(state, index, request, .{ .rows = &slot.rows });

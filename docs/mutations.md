@@ -7,7 +7,7 @@ To run a row again, make its change, and run `zig build test-<module>`.
 
 ## core
 
-Run on 2026-12-22, with `zig build test-core`, and C11 to C20 on 2026-12-23. Each one was caught.
+Run on 2026-12-22, with `zig build test-core`, and C11 to C24 on 2026-12-23. Each one was caught.
 
 | Id | File | Change | What fails |
 | --- | --- | --- | --- |
@@ -31,11 +31,15 @@ Run on 2026-12-22, with `zig build test-core`, and C11 to C20 on 2026-12-23. Eac
 | C18 | `writer.zig` | a `value` can be longer than its length can count | "a value whose length no Int32 counts does not fit" |
 | C19 | `writer.zig` | an integer needs no space for its length | "an integer as a value is the same as its bytes as one" |
 | C20 | `writer.zig` | each integer has the length 4 | "an integer as a value is the same as its bytes as one" |
+| C21 | `reader.zig` | `sized_value` takes a value whose last byte is not there | "a value of one size is the next value, or it takes nothing" |
+| C22 | `reader.zig` | `sized_value` takes a longer value | "a value of one size is the next value, or it takes nothing" |
+| C23 | `reader.zig` | `sized_value` takes a shorter value | "a value of one size is the next value, or it takes nothing" |
+| C24 | `reader.zig` | `sized_value` leaves the length behind it | "a value of one size is the next value, or it takes nothing" |
 
 ## wire
 
 Run on 2026-12-22, with `zig build test-wire`, and W24 to W26 and W42 to W56 on 2026-12-23. Each one was
-caught. W52 needs `zig build test-connection`.
+caught.
 
 | Id | File | Change | What fails |
 | --- | --- | --- | --- |
@@ -85,12 +89,10 @@ caught. W52 needs `zig build test-connection`.
 | W44 | `row.zig` | `whole_len` takes a row that is not there to its end | "a row that is whole has its length, and each other start of a stream has none" |
 | W45 | `row.zig` | `whole_len` takes a row over the limit | "a row that is whole has its length, and each other start of a stream has none" |
 | W46 | `row.zig` | `whole_len` takes a length with no place for the count of columns | "a row that is whole has its length, and each other start of a stream has none" |
-| W47 | `row.zig` | `whole_len` takes a row with fewer columns than the statement has | "a row that is whole has its length, and each other start of a stream has none" |
-| W48 | `row.zig` | `whole_len` takes a row with more columns than the statement has | "a row that is whole has its length, and each other start of a stream has none" |
 | W49 | `row.zig` | a value of the length -2 is NULL | "a row that is whole has its length, and each other start of a stream has none" |
 | W50 | `row.zig` | a value can go past the end of its row | "a row whose values are not exactly its bytes is malformed" |
 | W51 | `frame.zig` | the table of tags lacks one | "a message with no fields has no body" |
-| W52 | `frame.zig` | `found_before` gives a body one byte too long | "the rows of a statement read as its type, and as no other" |
+| W52 | `row.zig` | `take` gives a row one byte too long | "a row that is taken has its values and no more, and says whether they are right" |
 | W53 | `bind.zig` | the name of the statement can hold a zero byte | "a bind of parameters that are in their form on the wire is the same, or it writes nothing" |
 | W54 | `bind.zig` | the message counts its length without the format of the results | "a bind of parameters that are in their form on the wire is the same, or it writes nothing" |
 | W55 | `bind.zig` | the count of the parameters has its least significant byte first | "a bind of parameters that are in their form on the wire is the same, or it writes nothing" |
@@ -219,6 +221,11 @@ and V104 were not caught at first, and their tests were then added. Each one is 
 | V113 | `load.zig` | the name of a table can hold a zero byte | the build of `zero_byte_in_table` |
 | V114 | `load.zig` | a load can have no column | the build of `load_with_no_column` |
 | V115 | `scalar.zig` | a number can have bytes after it | "a value of the wrong size or the wrong bytes is malformed" |
+| V116 | `scalar.zig` | the last bytes of a short text are not looked at | "one byte that is not ASCII makes a text no UTF-8, wherever it is" |
+| V117 | `scalar.zig` | the first bytes of a short text are not looked at | "one byte that is not ASCII makes a text no UTF-8, wherever it is" |
+| V118 | `scalar.zig` | two reads are to cover a text that is one byte longer than both | "one byte that is not ASCII makes a text no UTF-8, wherever it is" |
+| V119 | `scalar.zig` | a text of three bytes is not looked at | "one byte that is not ASCII makes a text no UTF-8, wherever it is" |
+| V120 | `scalar.zig` | a `date` is to have 8 bytes | "each type whose values have one size says that size" |
 
 ## sim
 
@@ -509,6 +516,14 @@ caught. Where several tests fail, the table names the first.
 | N131 | `connection_send.zig` | a COPY that is refused is not refused at once | "each scenario comes to what it expects" |
 | N132 | `write_cursor.zig` | two statements have one name | "each scenario comes to what it expects" |
 | N133 | `server_error.zig` | the address of an error leads to the error before it | "each scenario comes to what it expects" |
+| N134 | `rows.zig` | a row can have another count of columns than the statement | "each scenario comes to what it expects" |
+| N135 | `rows.zig` | a row whose values are not exactly its bytes is right | "a row that breaks the protocol ends the session, whether or not the program reads it" |
+| N136 | `rows.zig` | the connection does not hear of a broken row | "each scenario comes to what it expects" |
+| N137 | `connection.zig` | the rows that the program did not read are not checked | "each scenario comes to what it expects" |
+| N138 | `connection.zig` | a broken row does not end the session | "each scenario comes to what it expects" |
+| N139 | `connection_receive.zig` | a first row with no count of columns stays in the input | "a row that breaks the protocol ends the session, whether or not the program reads it" |
+| N140 | `connection_receive.zig` | a row that nobody gets is not checked | "a row that nobody gets must be right too" |
+| N141 | `connection_receive.zig` | a row that nobody gets can have another count of columns | "a row that nobody gets must be right too" |
 
 Rows N34 and later were run on 2026-12-23, for what the pool needs of a connection. N1 to N33 were run again
 that day. N45, N66 and N71 need `zig build test-pool_test`, because only a pool makes such a request.
@@ -827,6 +842,11 @@ several tests fail, the table names the first.
 | Q303 | `pool_state.zig` | `deadline` does not know of a login that derives its keys | "a pool wants its next turn at once while a login has more of its keys to derive" |
 | Q304 | `pool_state.zig` | the end of a request goes before each event that came earlier | "a statement that fails ends its transaction, and the commit says so" |
 | Q305 | `pool_stop.zig` | a deadline ends its request one nanosecond too late | "no program hears something false, and each request ends" |
+| Q306 | `rows.zig` | the program gets the error of a value for a row that breaks the protocol | "a row that breaks the protocol ends the rows, and a value of another form does not" |
+| Q307 | `rows.zig` | a row comes after one that broke the protocol | "a row that breaks the protocol ends the rows, and a value of another form does not" |
+| Q308 | `rows.zig` | after the first row, the rows are those of each statement | "the rows of a statement read as its type, and as no other" |
+| Q309 | `pool_state.zig` | the next request takes the slot that is unused the longest | "the next request takes the slot of the one that ended last" |
+| Q310 | `pool.zig` | the buffers of two connections have nothing between them | "two buffers of a kind do not begin at one place of the processor's cache" |
 
 ## io
 

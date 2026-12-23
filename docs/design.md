@@ -1219,25 +1219,26 @@ measured, unless the reason says otherwise.
 | `resolv_conf_bytes_max` | 16,384 | the client's; cocuyo reads 256 lines of that file |
 | `questions_per_name_max` | 2 | one for each family |
 | `datagram_buffers_max`, `stream_buffers_max` | 8 and 2 | the client's, for the answers of name servers |
+| `buffer_gap_bytes` | 192 | the space behind each output and each request's parameters. Without it, those buffers begin at one place of the processor's first cache, which has 4 to 8 places for them |
 | `log_entries` | 64, option | at most 4,096; more is dropped and counted |
 | `log_message_bytes_max` | 256 | the server's words in an entry of the log, then cut |
 | `events_per_tick_max` | 64 | what `wait` takes from the loop at one time |
 
-**Memory at the defaults, measured.** `Pool(.{})` takes 2,090,272 bytes, which is 1.99 MiB:
+**Memory at the defaults, measured.** `Pool(.{})` takes 2,104,576 bytes, which is 2.01 MiB:
 
 | Part | Bytes for each | Count | Bytes |
 | --- | --- | --- | --- |
 | A connection's input, for a message and a record | 82,181 | 8 | 657,448 |
-| A connection's output | 32,768 | 8 | 262,144 |
-| A connection's state, with 24,208 for its TLS session | 41,792 | 9 | 376,128 |
+| A connection's output, and the gap behind it | 32,960 | 8 | 263,680 |
+| A connection's state, with 24,208 for its TLS session | 41,728 | 9 | 375,552 |
 | The room of a handshake | 40,960 | 3 | 122,880 |
-| A request and its parameters | 9,544 | 64 | 610,816 |
+| A request, its parameters and the gap behind them | 9,736 | 64 | 623,104 |
 | An entry of the log | 336 | 64 | 21,504 |
 | The input and the output of the connection for a cancel | 21,114 | 1 | 21,114 |
 | The password or the token | 8,192 | 1 | 8,192 |
-| The rest of the pool | | | 10,046 |
+| The rest of the pool | | | 11,102 |
 
-A connection to a replica takes 156,741 bytes more. For their handshakes, the pool has up to `handshakes` rooms more.
+A connection to a replica takes 156,869 bytes more. For their handshakes, the pool has up to `handshakes` rooms more.
 
 TLS opens a record where it lies in the input buffer. The plaintext then moves down to join the part
 of the message before it. That is one copy for each byte, and rows are read in place after it.
@@ -1249,19 +1250,19 @@ connections open, in cleartext. A row has four columns.
 
 | Work | Instructions | Fastest time |
 | --- | --- | --- |
-| Read a row with no column | 80 | 4 ns |
-| Each scalar of §11 in a row, beside that | 22 to 113 | 1 to 10 ns |
-| A `numeric` of 10 digits, beside that | 334 | 18 ns |
-| An array of 8 `int8`, beside that | 566 | 23 ns |
-| A statement with no row | 6,480 | 0.38 µs |
-| A statement with one row | 7,579 | 0.45 µs |
-| A statement with 100 rows | 41,289 | 2.6 µs |
-| SQL that is known only at run time, with one row | 11,069 | 0.66 µs |
-| A batch of three statements | 11,129 | 0.65 µs |
-| A transaction of two statements, in three round trips | 22,797 | 1.4 µs |
-| A load of 500 rows of five columns | 159,771 | 6.5 µs |
-| A new pool of one connection, in cleartext | 62,571 | 35 µs |
-| The same with TLS and SCRAM, at 4,096 iterations | 56,217,997 | 4.1 ms |
+| Read a row with no column | 43 | 2 ns |
+| Each scalar of §11 in a row, beside that | 12 to 117 | 1 to 9 ns |
+| A `numeric` of 10 digits, beside that | 349 | 20 ns |
+| An array of 8 `int8`, beside that | 477 | 18 ns |
+| A statement with no row | 6,389 | 0.37 µs |
+| A statement with one row | 7,409 | 0.43 µs |
+| A statement with 100 rows | 24,676 | 1.3 µs |
+| SQL that is known only at run time, with one row | 10,675 | 0.65 µs |
+| A batch of three statements | 10,842 | 0.62 µs |
+| A transaction of two statements, in three round trips | 22,413 | 1.4 µs |
+| A load of 500 rows of five columns | 154,645 | 6.7 µs |
+| A new pool of one connection, in cleartext | 62,587 | 35 µs |
+| The same with TLS and SCRAM, at 4,096 iterations | 56,217,751 | 4.0 ms |
 
 The times are the fastest of three runs, because other work on that machine slowed the medians by up to half.
 The counts are for the oldest x86-64 processor, and the times are for that machine's own.
@@ -1269,8 +1270,13 @@ The counts are for the oldest x86-64 processor, and the times are for that machi
 These rules keep the counts low:
 
 - **A turn looks at the connections with work alone** (§9), and an event stays in its connection until `take`.
-- **A row is read once when it comes.** One pass checks its length, its count of columns and each value. `Rows` then
-  reads it with no second check.
+- **A row is read once.** When it comes, trompa looks at its length alone. The read of a row checks its count of columns
+  and the place of each value. The next event does the same for each row that the program did not read. A row that breaks
+  the protocol ends the rows, and then the session. A row is written where it stays, because the processor waits for a
+  value that is copied right after its write.
+- **A value of one size is one read.** Its length and its bytes get one look at the end of the row. A short text of ASCII
+  is two reads that overlap, and any other text goes to stdx.
+- **The next request takes the slot of the one that ended last**, because the processor still has that slot in its cache.
 - **The messages that never change are made at compile time**, such as the names of the statements and "Execute".
 - **A request is planned once**, when it can go out.
 

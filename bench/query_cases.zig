@@ -116,15 +116,38 @@ fn finish(link: *Link, finals: usize, rows_count: usize) void {
 
 /// Reads each row of an event, and returns their count.
 fn read(event_rows: *pool.Rows) usize {
+    const statement = event_rows.internal.statement orelse return read_dynamic(event_rows);
+    return if (statement.sql.ptr == One.description.sql.ptr) read_all(One, event_rows) else read_all(Hundred, event_rows);
+}
+
+/// Reads each row and each column, as a program does.
+fn read_all(comptime S: type, event_rows: *pool.Rows) usize {
+    var count: usize = 0;
+    while (event_rows.next(S) catch unreachable) |found_row| {
+        count += 1;
+        var sum: usize = 0;
+        inline for (@typeInfo(S.Row).@"struct".fields) |field| sum +%= number_of(@field(found_row, field.name));
+        std.mem.doNotOptimizeAway(sum);
+        if (count > constants.rows_count) unreachable;
+    }
+    return count;
+}
+
+fn number_of(column: anytype) usize {
+    return switch (@typeInfo(@TypeOf(column))) {
+        .float => @intFromFloat(column),
+        .int => @truncate(@as(u64, @bitCast(@as(i64, column)))),
+        .pointer => column.len +% column[column.len - 1],
+        .optional => if (column) |found| number_of(found) else 0,
+        .@"struct" => number_of(@field(column, @typeInfo(@TypeOf(column)).@"struct".fields[0].name)),
+        else => @compileError(@typeName(@TypeOf(column))),
+    };
+}
+
+fn read_dynamic(event_rows: *pool.Rows) usize {
     for (0..constants.rows_count + 1) |count| {
-        const statement = event_rows.internal.statement orelse {
-            if (!event_rows.advance()) return count;
-            std.mem.doNotOptimizeAway(event_rows.get(i64, 0) catch unreachable);
-            continue;
-        };
-        const is_one = statement.sql.ptr == One.description.sql.ptr;
-        const account = (if (is_one) event_rows.next(One) else event_rows.next(Hundred)) catch unreachable;
-        std.mem.doNotOptimizeAway(&(account orelse return count));
+        if (!event_rows.advance()) return count;
+        std.mem.doNotOptimizeAway(event_rows.get(i64, 0) catch unreachable);
     }
     unreachable;
 }

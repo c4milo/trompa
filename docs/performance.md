@@ -137,10 +137,10 @@ on a cloud x86-64 machine:
 
 | Work | Time | Instructions |
 | --- | --- | --- |
-| A statement with one row of four columns | 0.45 µs | 7,579 |
-| A statement with 100 rows | 2.6 µs | 41,289 |
-| A transaction of two statements | 1.4 µs | 22,797 |
-| A load of 500 rows of five columns | 6.5 µs | 159,771 |
+| A statement with one row of four columns | 0.43 µs | 7,409 |
+| A statement with 100 rows | 1.3 µs | 24,676 |
+| A transaction of two statements | 1.4 µs | 22,413 |
+| A load of 500 rows of five columns | 6.7 µs | 154,645 |
 
 `zig build bench` measures them on your machine. CI fails when a count of instructions moves by 2%.
 [Section 12 of the design](design.md#12-named-limits-and-memory) has the whole table.

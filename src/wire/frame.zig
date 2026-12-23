@@ -69,13 +69,6 @@ pub const Next = union(enum) {
     too_long: TooLong,
 };
 
-/// The message at the start of `input`, which `next` found before.
-pub fn found_before(input: []const u8) Frame {
-    const length = std.mem.readInt(i32, input[constants.tag_bytes..constants.header_bytes], .big);
-    const body_bytes = @as(usize, @intCast(length)) - constants.length_bytes;
-    return .{ .tag = tags[input[0]].?, .body = input[constants.header_bytes..][0..body_bytes] };
-}
-
 /// The message at the start of `input`. A shorter part of the same input gives the same answer or
 /// `incomplete`, so the place where a read ends changes nothing.
 pub fn next(input: []const u8, body_bytes_max: usize) Error!Next {
