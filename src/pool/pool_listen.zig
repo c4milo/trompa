@@ -7,6 +7,7 @@ const core = @import("core");
 const connection_slot = @import("connection_slot.zig");
 const event_module = @import("event.zig");
 const limits = @import("limits.zig");
+const pool_log = @import("pool_log.zig");
 const request_slot = @import("request_slot.zig");
 const submit = @import("pool_submit.zig");
 const work = @import("pool_work.zig");
@@ -75,6 +76,7 @@ pub fn serve(state: *State, slot: *ConnectionSlot) void {
     request.connection = state.memory.listener.?;
     request.request = .{ .kind = .script, .script = if (request.stop == null) channel.listen else channel.unlisten };
     slot.running[0] = index;
+    pool_log.on_sent(state, state.memory.listener.?, request);
     work.submit_own(state, slot, .command, &request.request, state.config.probe_wait_ns);
 }
 
@@ -87,7 +89,8 @@ pub fn on_ended(state: *State, slot: *ConnectionSlot, ended: *const connection_m
     if (ended.cause != null) {
         work.retire_standby(state, slot, ended);
         if (slot.is_retired) return ask(state, index);
-        return work.give_end(state, state.memory.listener.?, index, .{ .failed = .{ .cause = .server, .outcome = .not_committed, .server = ended.server } });
+        pool_log.on_answer(state, request);
+        return work.give_end(state, state.memory.listener.?, index, .{ .failed = .{ .cause = .server, .outcome = .not_committed, .server = ended.server, .span = &request.span } });
     }
     if (request.request.script.ptr == request.channel.?.unlisten.ptr) return state.end_request(index, request.stop, .not_committed);
     // The program stopped it while the LISTEN ran.

@@ -55,6 +55,7 @@ pub const RequestSlot = struct {
     transaction: Transaction = .{},
     /// What a slot holds that listens to a channel.
     channel: ?Channel = null,
+    span: event.Span = .{},
 
     /// The two commands hold the name in quotes.
     pub const Channel = struct { name: []const u8, listen: []const u8, unlisten: []const u8 };

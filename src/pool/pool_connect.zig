@@ -9,6 +9,7 @@ const config_module = @import("config.zig");
 const connection_slot = @import("connection_slot.zig");
 const constants = @import("constants.zig");
 const listen = @import("pool_listen.zig");
+const pool_log = @import("pool_log.zig");
 const request_slot = @import("request_slot.zig");
 const stop = @import("pool_stop.zig");
 const ConnectCause = connection_slot.ConnectCause;
@@ -59,11 +60,13 @@ fn is_listener(state: *const State, slot: *const ConnectionSlot) bool {
 fn start(state: *State, slot: *ConnectionSlot, endpoint: u8) void {
     assert(slot.phase == .closed);
     slot.endpoint = endpoint;
+    slot.started_ns = state.now.monotonic_ns;
     slot.connection = .init(&.{
         .input = slot.input,
         .output = slot.output,
         .statements = state.memory.statements,
         .hears_notifications = is_listener(state, slot),
+        .hears_notices = state.log.entries.len > 0 and !slot.is_canceler,
     });
     switch (state.config.endpoints[endpoint].host) {
         .name => slot.phase = .resolving,
@@ -88,21 +91,21 @@ pub fn complete_opening(state: *State, index: u8, result: *const connection_slot
         },
         .resolving => {
             const addresses = if (result.* == .resolved) result.resolved else &.{};
-            if (addresses.len == 0) return fail_start(state, slot, .resolve);
+            if (addresses.len == 0) return fail_start(state, index, .resolve, null);
             slot.address_count = @intCast(@min(addresses.len, slot.addresses.len));
             @memcpy(slot.addresses[0..slot.address_count], addresses[0..slot.address_count]);
             slot.phase = .connecting;
         },
         .connecting => {
             if (result.* != .connected) {
-                if (slot.address + 1 == slot.address_count) return fail_start(state, slot, .connect);
+                if (slot.address + 1 == slot.address_count) return fail_start(state, index, .connect, null);
                 slot.address += 1;
                 return;
             }
             slot.has_socket = true;
             slot.phase = .open;
             slot.limit_ns = state.now.monotonic_ns +| state.config.startup_ns;
-            open_session(state, slot) catch return fail_start(state, slot, .tls);
+            open_session(state, slot) catch return fail_start(state, index, .tls, null);
         },
     }
 }
@@ -177,11 +180,16 @@ pub fn check_start(state: *State) config_module.InitError!void {
     }
 }
 
-/// The connection did not start a session, or could not carry its cancel.
-fn fail_start(state: *State, slot: *ConnectionSlot, cause: ConnectCause) void {
-    if (!slot.is_canceler and !state.is_closing) {
+/// The connection did not start a session, or its cancel is over. `closed` says why, when a session did.
+fn fail_start(state: *State, index: u8, cause: ConnectCause, closed: ?*const connection.Closed) void {
+    const slot = &state.memory.connections[index];
+    if (slot.is_canceler) {
+        pool_log.on_cancel_over(state, index, cause);
+    } else if (!state.is_closing) {
         state.last_failure = .{ .endpoint = slot.endpoint, .cause = cause, .has_error = false, .tls = null };
+        if (closed) |end| keep_reason(state, slot, end);
         state.reconnect.fail(slot.round, state.crypto.random.int(u64), state.now.monotonic_ns);
+        pool_log.on_start_failed(state, index, cause, closed);
     }
     slot.start_closing(state.now.monotonic_ns);
 }
@@ -192,7 +200,7 @@ pub fn on_started(state: *State, index: u8) void {
     assert(!slot.is_canceler);
     const settings = &slot.connection.settings;
     if (state.config.require == .primary and (settings.is_standby or settings.is_read_only)) {
-        fail_start(state, slot, .not_primary);
+        fail_start(state, index, .not_primary, null);
         return slot.connection.close(.closed);
     }
     free_room(state, slot);
@@ -205,6 +213,7 @@ pub fn on_started(state: *State, index: u8) void {
     if (!is_listener(state, slot)) slot.retire_at_ns = state.now.monotonic_ns +| (age_ns - jitter_ns);
     state.last_failure = null;
     state.reconnect.succeed();
+    pool_log.on_opened(state, index);
 }
 
 /// The session is over, and each of its requests has its end.
@@ -229,15 +238,15 @@ pub fn on_closed(state: *State, index: u8, closed: *const connection.Closed) voi
     if (slot.is_ready) {
         slot.is_ready = false;
         if (closed.cause != .closed) state.reconnect.lose(state.crypto.random.int(u64), state.now.monotonic_ns);
+        pool_log.on_ended(state, index, closed);
     } else if (closed.cause != .closed) {
-        fail_start(state, slot, cause_of(closed.cause));
-        if (!slot.is_canceler) keep_reason(state, slot, closed);
+        fail_start(state, index, cause_of(closed.cause), closed);
     }
     slot.start_closing(state.now.monotonic_ns);
 }
 
 fn keep_reason(state: *State, slot: *const ConnectionSlot, closed: *const connection.Closed) void {
-    const last = if (state.last_failure) |*last| last else return;
+    const last = &state.last_failure.?;
     last.tls = closed.tls;
     last.has_error = closed.server != null;
     if (last.has_error) state.last_error = slot.connection.server_error;
@@ -262,15 +271,16 @@ pub fn on_limit(state: *State, index: u8) void {
     const slot = &state.memory.connections[index];
     switch (slot.phase) {
         .closed => unreachable,
-        .resolving => fail_start(state, slot, .resolve),
+        .resolving => fail_start(state, index, .resolve, null),
         .connecting => {
-            if (slot.address + 1 == slot.address_count) return fail_start(state, slot, .connect);
+            if (slot.address + 1 == slot.address_count) return fail_start(state, index, .connect, null);
             slot.address += 1;
             slot.tries_next_address = true;
             slot.start_closing(state.now.monotonic_ns);
         },
         .open => {
             slot.limit_ns = never;
+            slot.is_probe_lost = slot.own == .probe;
             slot.close(.deadline, state.now.monotonic_ns);
         },
         // The close goes out with the next operations.

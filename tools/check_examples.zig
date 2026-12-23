@@ -1,6 +1,7 @@
 //! Runs each example program against a simulated server on the loopback, and compares what it prints.
 //!
 //!     check_examples <backend> <root.pem> <one_query> <answer_later> <compare_and_swap> <load_items> <job_queue>
+//!         <logs_and_traces>
 //!
 //! The programs get the server from the environment, as they get a real one. The servers run on this thread, and
 //! another one starts the programs and waits for them.
@@ -102,9 +103,15 @@ const outputs = [_][]const u8{
     "3 items loaded\nid,name,stock\n1,anvil,3\n2,\"rope, 10 m\",40\n3,bell,0\n",
     // The script has one answer for each job that the program takes.
     "send the welcome mail\nsend the welcome mail\n",
+    "info(trompa): connection N, endpoint N, server process N: opened in N ms\n" ++
+        "span from N to N\n  db.system.name = postgresql\n  db.query.text = SELECT email FROM users WHERE id = $N\n" ++
+        "  server.address = " ++ sim.certificates.host ++ "\n  waited for N ns\n  answered after N ns\n" ++
+        "info(trompa): connection N, endpoint N, server process N: ended (closed)\n",
 };
 /// The program that finds its server by its name.
 const program_with_name = 1;
+/// The program that prints times. Each number of its output is an `N` here.
+const program_with_times = 5;
 
 const password = "pencil";
 /// PostgreSQL's own count, which is the least that trompa takes by default.
@@ -206,9 +213,19 @@ fn run_program(shared: *const Shared, index: usize, expected: []const u8) !void 
         .timeout = .{ .duration = .{ .raw = .fromMilliseconds(program_limit_ms), .clock = .awake } },
     });
     const has_succeeded = result.term == .exited and result.term.exited == 0;
-    if (has_succeeded and std.mem.eql(u8, try sort_lines(allocator, result.stderr), try sort_lines(allocator, expected))) return;
+    const printed = if (index == program_with_times) try hide_numbers(allocator, result.stderr) else result.stderr;
+    if (has_succeeded and std.mem.eql(u8, try sort_lines(allocator, printed), try sort_lines(allocator, expected))) return;
     std.debug.print("{s} ended with {any}, and printed:\n{s}\n", .{ path, result.term, result.stderr });
     return error.ExampleFailed;
+}
+
+fn hide_numbers(allocator: std.mem.Allocator, text: []const u8) ![]const u8 {
+    var hidden: std.ArrayList(u8) = .empty;
+    for (text, 0..) |byte, index| {
+        const is_in_number = std.ascii.isDigit(byte) and index > 0 and std.ascii.isDigit(text[index - 1]);
+        if (!is_in_number) try hidden.append(allocator, if (std.ascii.isDigit(byte)) 'N' else byte);
+    }
+    return hidden.items;
 }
 
 fn sort_lines(allocator: std.mem.Allocator, text: []const u8) ![]const u8 {

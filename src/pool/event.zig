@@ -92,11 +92,34 @@ pub const Event = struct {
     };
 };
 
+/// What a trace needs of one request. Each time is on the clock of `Now.monotonic_ns`. The pool reads the next answer once
+/// the program has taken the event before it, so a program that is slow with its events is in these times too.
+pub const Span = struct {
+    /// The SQL of the request, and of a batch that of its first statement. It never has the value of a parameter. SQL
+    /// that the program wrote with a value in its text has that value.
+    sql: []const u8 = "",
+    /// How many statements a batch has. Each other request counts as one.
+    statement_count: u8 = 1,
+    submitted_ns: u64 = 0,
+    /// When a connection took the request. Null: none did, so the server never saw it.
+    sent_ns: ?u64 = null,
+    /// When the pool read the first rows, the first data, or the end. Null: the server gave no answer to it.
+    answered_ns: ?u64 = null,
+    ended_ns: u64 = 0,
+    /// The rows that the server counted: those that it sent, or those that it changed. Zero after a failure.
+    rows: u64 = 0,
+    /// The place in `Config.endpoints` of the server that had the request.
+    endpoint: ?u8 = null,
+    /// The process of that server, which the server's own log names too.
+    process_id: ?u32 = null,
+};
+
 pub const Done = struct {
     outcome: core.Outcome,
     rows_affected: u64,
     /// The last warning of the server. It can say that a commit is on no standby.
     warning: ?ServerError,
+    span: *const Span,
 };
 
 pub const Failure = struct {
@@ -104,6 +127,7 @@ pub const Failure = struct {
     outcome: core.Outcome,
     /// What the server said, when `cause` is `server` or `transaction_aborted`.
     server: ?ServerError,
+    span: *const Span,
 };
 
 pub const SubmitError = error{

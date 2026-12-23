@@ -8,6 +8,7 @@ const connection_slot = @import("connection_slot.zig");
 const event_module = @import("event.zig");
 const limits = @import("limits.zig");
 const listen = @import("pool_listen.zig");
+const pool_log = @import("pool_log.zig");
 const request_slot = @import("request_slot.zig");
 const stop = @import("pool_stop.zig");
 const ConnectionSlot = connection_slot.ConnectionSlot;
@@ -61,6 +62,7 @@ fn give_work(state: *State, index: u8) void {
         return serve_transaction(state, index, request);
     }
     next.phase = .sent;
+    pool_log.on_sent(state, index, next);
     start_running(slot, &.{request}, false);
     slot.connection.submit(&next.request);
 }
@@ -96,6 +98,7 @@ fn serve_transaction(state: *State, index: u8, owner: Index) void {
     if (!is_end_due or slot.is_end_sent) return;
     slot.is_end_sent = true;
     state.memory.requests[owner].phase = .sent;
+    pool_log.on_sent(state, index, &state.memory.requests[owner]);
     if (transaction.is_spoiled) slot.connection.spoil();
     slot.connection.submit(&state.memory.requests[owner].request);
 }
@@ -116,6 +119,7 @@ fn submit_bundle(state: *State, index: u8, owner: Index) void {
         stop.leave_queue(state, statement);
         statement.phase = .sent;
         statement.connection = index;
+        pool_log.on_sent(state, index, statement);
         part.* = statement.parts[0];
         count += 1;
     }
@@ -163,6 +167,7 @@ fn on_event(state: *State, index: u8, event: *const connection_module.Event) voi
         .copy_writable => |writer| stash_event(state, index, slot_of_copy(state, index), .{ .copy_writable = writer }),
         .copy_data => |*reader| on_copy_data(state, index, reader),
         .notification => |*notification| listen.on_notification(state, &state.memory.connections[index], notification),
+        .notice => |*notice| pool_log.on_notice(state, index, notice),
         .part_ended => |*ended| on_part_ended(state, index, ended),
         .ended => |*ended| on_ended(state, index, ended),
         .closed => |*closed| connect.on_closed(state, index, closed),
@@ -173,6 +178,7 @@ fn on_rows(state: *State, index: u8, rows: *const connection_module.Rows) void {
     const slot = &state.memory.connections[index];
     const request = slot.running[if (slot.is_bundle) rows.part else 0];
     const running = &state.memory.requests[request];
+    pool_log.on_answer(state, running);
     if (running.stop != null) {
         running.has_lost_rows = true;
         return;
@@ -197,6 +203,7 @@ pub fn stash_event(state: *State, index: u8, request: Index, kind: Event.Kind) v
     const slot = &state.memory.connections[index];
     const running = &state.memory.requests[request];
     assert(slot.stash == null and (running.phase == .sent or running.phase == .listening));
+    pool_log.on_answer(state, running);
     slot.stash = .{ .request = request, .is_final = false, .order = state.next_order(), .event = .{ .handle = @enumFromInt(running.id), .token = running.token, .kind = kind } };
 }
 
@@ -222,11 +229,13 @@ fn on_part_ended(state: *State, index: u8, ended: *const connection_module.PartE
     const slot = &state.memory.connections[index];
     assert(ended.part == slot.ended_count and ended.part < slot.running_count);
     const request = slot.running[ended.part];
+    const running = &state.memory.requests[request];
     slot.ended_count += 1;
-    give_end(state, index, request, if (ended.cause orelse cause_of_lost_rows(&state.memory.requests[request])) |cause|
-        .{ .failed = .{ .cause = cause, .outcome = .in_transaction, .server = null } }
+    pool_log.on_answer(state, running);
+    give_end(state, index, request, if (ended.cause orelse cause_of_lost_rows(running)) |cause|
+        .{ .failed = .{ .cause = cause, .outcome = .in_transaction, .server = null, .span = &running.span } }
     else
-        .{ .done = .{ .outcome = .in_transaction, .rows_affected = ended.rows, .warning = ended.warning } });
+        .{ .done = .{ .outcome = .in_transaction, .rows_affected = ended.rows, .warning = ended.warning, .span = &running.span } });
 }
 
 /// Keeps the final event of a request until the program takes it.
@@ -235,6 +244,7 @@ pub fn give_end(state: *State, index: u8, request: Index, kind: Event.Kind) void
     const slot = &state.memory.connections[index];
     assert(ended.phase == .sent and slot.stash == null);
     ended.phase = .ended;
+    pool_log.on_request_ended(state, ended, if (kind == .done) kind.done.rows_affected else 0);
     slot.stash = .{ .request = request, .is_final = true, .order = state.next_order(), .event = .{ .handle = @enumFromInt(ended.id), .token = ended.token, .kind = kind } };
 }
 
@@ -271,6 +281,7 @@ fn end_running(state: *State, index: u8, ended: *const connection_module.Ended) 
     slot.running_count = 0;
     slot.ended_count = 0;
     retire_standby(state, slot, ended);
+    if (failed < running.len) hear_end(state, slot, &state.memory.requests[running[failed]], ended);
     if (failed < running.len) give_end(state, index, running[failed], kind_of(&state.memory.requests[running[failed]], ended));
     // A COPY of a transaction is no bundle, but the statements behind it end with it too.
     if (slot.is_bundle or slot.transaction != null) if (ended.cause) |cause| end_bundle(state, slot, running, failed, cause, ended.outcome);
@@ -296,15 +307,21 @@ fn end_transaction(state: *State, index: u8, ended: *const connection_module.End
     slot.is_end_sent = false;
     slot.transaction = null;
     transaction.connection = null;
+    hear_end(state, slot, transaction, ended);
     if (!transaction.transaction.is_silent) return give_end(state, index, owner, kind_of(transaction, ended));
     transaction.phase = .ended;
     state.free(owner);
 }
 
+/// The end is an answer of the server, unless the connection made it because it closed.
+fn hear_end(state: *State, slot: *const ConnectionSlot, request: *RequestSlot, ended: *const connection_module.Ended) void {
+    if (!slot.connection.is_closing() or ended.server != null) pool_log.on_answer(state, request);
+}
+
 fn kind_of(request: *const RequestSlot, ended: *const connection_module.Ended) Event.Kind {
     const cause = ended.cause orelse cause_of_lost_rows(request) orelse
-        return .{ .done = .{ .outcome = ended.outcome, .rows_affected = ended.rows, .warning = ended.warning } };
-    return .{ .failed = .{ .cause = cause_of(request, cause, ended), .outcome = ended.outcome, .server = if (ended.server) |server| server else null } };
+        return .{ .done = .{ .outcome = ended.outcome, .rows_affected = ended.rows, .warning = ended.warning, .span = &request.span } };
+    return .{ .failed = .{ .cause = cause_of(request, cause, ended), .outcome = ended.outcome, .server = if (ended.server) |server| server else null, .span = &request.span } };
 }
 
 /// The server ended the request before the pool could stop it, but the program does not have all rows.

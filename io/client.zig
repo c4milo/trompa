@@ -209,6 +209,12 @@ pub fn ClientWithTag(comptime options: trompa.PoolOptions, comptime tag: u16) ty
             return self.internal.pool.take();
         }
 
+        /// The next entry of the log, or null: what happened to the connections. The program can keep it. It is for a program
+        /// that calls it each time that its loop comes round.
+        pub fn take_log(self: *Self) ?trompa.LogEntry {
+            return self.internal.pool.take_log();
+        }
+
         /// Runs the loop until the next event. Null when no request goes on. A channel that the program listens to is a
         /// request that goes on. The slices of the last event are not valid after this call. It is for a program that has
         /// nothing else in its loop.

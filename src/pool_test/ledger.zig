@@ -8,6 +8,7 @@ const pool_module = @import("pool");
 const sim = @import("sim");
 const fixtures = @import("fixtures.zig");
 const limits = @import("limits.zig");
+const log_check = @import("log_check.zig");
 const Handle = pool_module.Handle;
 const never: u64 = std.math.maxInt(u64);
 
@@ -131,6 +132,7 @@ pub const Ledger = struct {
     pub fn take(self: *Ledger, event: *const pool_module.Event, database: *const sim.Database, now_ns: u64) !void {
         const request = try self.find(event.handle);
         try testing.expectEqual(token_of(request), event.token);
+        try log_check.check_span(&event.kind, now_ns);
         self.trace = std.hash.int(self.trace ^ @intFromEnum(event.handle) ^ now_ns);
         switch (event.kind) {
             .rows => |rows| {

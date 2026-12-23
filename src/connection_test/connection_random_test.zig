@@ -60,6 +60,7 @@ fn draw_options(state: *u64, changes: *[limits.changes_max]Options.Change, fixtu
         .login = if (logs_in) .{ .password = "pencil" } else null,
         .is_pipelined = draw_bool(state),
         .is_sent_late = draw_bool(state),
+        .hears_notices = draw_bool(state),
         .tls = if (is_secure) fixture.options() else null,
         .changes = if (is_changed) changes else &.{},
     };

@@ -448,6 +448,9 @@ caught. Where several tests fail, the table names the first.
 | N106 | `connection_receive.zig` | each connection hears notifications | "messages that the program did not ask for change nothing" |
 | N107 | `connection_receive.zig` | the socket writes over a notification that the program reads | "a session hears each NOTIFY that commits while it listens" |
 | N108 | `connection_receive.zig` | a notification can come before the start of the session | "a session hears nothing before it starts" |
+| N109 | `connection_receive.zig` | a session gives the messages of the server to a program that did not ask for them | "each scenario comes to what it expects" |
+| N110 | `connection_receive.zig` | the socket writes over a message that the program reads | "a stream with notices is cut and ended at each byte" |
+| N111 | `connection_receive.zig` | a message that comes before the login is dropped | "a notice has the server's own words, also before the login" |
 
 Rows N34 and later were run on 2026-12-23, for what the pool needs of a connection. N1 to N33 were run again
 that day. N45, N66 and N71 need `zig build test-pool_test`, because only a pool makes such a request.
@@ -648,6 +651,35 @@ several tests fail, the table names the first.
 | Q184 | `pool_submit.zig` | `more` says that a channel has ended | "a program hears its channels, and no other one" |
 | Q185 | `pool.zig` | a parameter that a batch leaves out is zero | "a statement of a batch has the defaults of its parameters" |
 | Q186 | `pool_listen.zig` | a LISTEN with no answer waits for ever | "no program hears something false, and each request ends" |
+| Q187 | `log.zig` | an entry that finds the log full is not counted | "the log keeps its order, and the next entry says how many had no place" |
+| Q188 | `log.zig` | each later entry counts the same dropped entries again | "the log keeps its order, and the next entry says how many had no place" |
+| Q189 | `log.zig` | an entry goes over one that waits | "the log keeps its order, and the next entry says how many had no place" |
+| Q190 | `log.zig` | the log gives its first place again and again | "the log keeps its order, and the next entry says how many had no place" |
+| Q191 | `log.zig` | an alert with no name has a name | "an alert prints with its number, also when it has no name" |
+| Q192 | `log.zig` | the line of an entry has the message of the server | "an entry prints as one line, and never the message of the server" |
+| Q193 | `log.zig` | a message is cut in a character | "a message is cut between two characters" |
+| Q194 | `log.zig` | a message that was cut does not say so | "a message is cut between two characters" |
+| Q195 | `log.zig` | a problem has the level of what a program expects | "what a program expects has another level than a problem" |
+| Q196 | `pool_work.zig` | a request does not keep when it was sent | "no program hears something false, and each request ends" |
+| Q197 | `pool_log.zig` | a later answer takes the time of the first one | "the first answer and the end have a time each" |
+| Q198 | `pool_log.zig` | a LISTEN that goes out again has a new time of its start | "a new session listens again, and the program hears so" |
+| Q199 | `pool_work.zig` | a lost connection counts as an answer | "a request whose server is gone was sent and has no answer" |
+| Q200 | `pool_work.zig` | the last words of the server are no answer | "no program hears something false, and each request ends" |
+| Q201 | `pool_submit.zig` | the end of a transaction has the time of its `begin` | "each kind of request has its SQL in its span" |
+| Q202 | `pool_log.zig` | a batch counts as one statement | "each kind of request has its SQL in its span" |
+| Q203 | `pool_log.zig` | a span does not name the process of the server | "no program hears something false, and each request ends" |
+| Q204 | `pool_log.zig` | a channel has the SQL of another request | "a channel has its LISTEN in its span, whatever ran last" |
+| Q205 | `pool_log.zig` | a probe with no answer ends the session as a slow request does | "the log has the start and the end of each connection, and why" |
+| Q206 | `pool_connect.zig` | a slow rollback ends the session as a probe with no answer does | "a server that does not roll back in time is no server without an answer" |
+| Q207 | `pool_log.zig` | a session that ends because of its standby says its age | "a server that became a standby ends a connection for that reason" |
+| Q208 | `pool_log.zig` | a session that ends with the pool says its age | "the log has the start and the end of each connection, and why" |
+| Q209 | `pool_log.zig` | a cancel that could not go out says that it did | "the log says that a cancel went out, and that one could not" |
+| Q210 | `pool_log.zig` | a cancel that nobody needs any more has an entry | "no program hears something false, and each request ends" |
+| Q211 | `pool_connect.zig` | the log has nothing of what the server says | "the log has what the server says between two requests, and in one" |
+| Q212 | `pool_connect.zig` | a failed login does not keep the reason of the server | "a new password is for the logins that come" |
+| Q213 | `pool_log.zig` | the time to open a connection counts from the start of the clock | "the log has how long a connection took to open" |
+| Q214 | `pool_connect.zig` | a new connection has the start of the one before it | "the log has how long a connection took to open" |
+| Q215 | `pool_state.zig` | a request that ends in the queue has no span | "no program hears something false, and each request ends" |
 
 ## io
 

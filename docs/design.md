@@ -47,8 +47,8 @@ The design adds three things to the brief, because a general library needs them:
 - More than one endpoint, with a check that the server is the primary, so that a failover works (§9).
 - A script of several statements, for a schema migration (§16 ruling 3).
 
-Version 0.2.0 adds COPY, in both directions (§4, "COPY"), and the notifications of other sessions (§4, "LISTEN and
-NOTIFY").
+Version 0.2.0 adds COPY, in both directions (§4, "COPY"), the notifications of other sessions (§4, "LISTEN and
+NOTIFY"), and what a log and a tracer need (§4, "Logs and traces").
 
 Left out: replication, an ORM, MD5 and cleartext passwords, GSSAPI, OAuth, client certificates and Unix
 sockets. §15 decision 14 says how the design leaves room for the first one.
@@ -187,6 +187,7 @@ pub fn Client(comptime options: PoolOptions) type {
     pub fn cancel(client, handle: Handle) bool;
     pub fn more(client, handle: Handle) bool;
     pub fn take(client) ?Event;
+    pub fn take_log(client) ?LogEntry;  // "Logs and traces"
     pub fn set_password(client, password: []const u8) error{ PasswordNotAscii, PasswordTooLong }!void;
     pub fn status(client) Status;
     pub fn close(client) void;
@@ -307,6 +308,7 @@ pub fn Pool(comptime options: PoolOptions) type {
     pub fn cancel(pool, handle: Handle, now_ns: u64) bool; // false: the request has ended
     pub fn more(pool, handle: Handle) bool;                // the next rows of a manual flow
     pub fn take(pool) ?Event;                              // the next event, or null
+    pub fn take_log(pool) ?LogEntry;                       // the next entry of the log, or null
 
     pub fn set_password(pool, password: []const u8) error{ PasswordNotAscii, PasswordTooLong }!void;
     pub fn status(pool) Status; // counts of connections by state, and the last connect failure
@@ -347,8 +349,8 @@ pub const Event = struct {
         failed: Failure,
     },
 };
-pub const Done = struct { outcome: Outcome, rows_affected: u64, warning: ?ServerError };
-pub const Failure = struct { cause: Cause, outcome: Outcome, server: ?ServerError };
+pub const Done = struct { outcome: Outcome, rows_affected: u64, warning: ?ServerError, span: *const Span };
+pub const Failure = struct { cause: Cause, outcome: Outcome, server: ?ServerError, span: *const Span };
 pub const Outcome = enum { committed, not_committed, in_transaction, unknown };
 pub const Cause = enum {
     server,              // `server` holds its error
@@ -523,8 +525,69 @@ and `constraint`. Each is a slice into the pool, cut at its limit, with a flag t
 `SqlState` is an integer that holds any five characters. It names the common codes, such as
 `unique_violation`, `serialization_failure` and `deadlock_detected`.
 
-`detail` and `message` can hold values from the table. trompa logs nothing, and its documentation
+`detail` and `message` can hold values from the table. trompa writes no log of its own, and its documentation
 warns a program that logs them.
+
+### Logs and traces
+
+trompa calls no function of the program. It keeps what a log or a tracer needs, and the program takes it.
+
+**A request.** `done.span` and `failed.span` hold what a span of a trace needs:
+
+```zig
+pub const Span = struct {
+    sql: []const u8,        // with `$1` where a parameter was; of a batch, the first statement
+    statement_count: u8,    // more than one in a batch
+    submitted_ns: u64,
+    sent_ns: ?u64,          // when a connection took it; null when none did
+    answered_ns: ?u64,      // when the first answer of the server came
+    ended_ns: u64,
+    rows: u64,
+    endpoint: ?u8,          // the place in `Config.endpoints`
+    process_id: ?u32,       // the process of the server, which its own log names too
+};
+```
+
+1. The span is valid until the next `take`, as the other slices of an event are.
+2. The time from `submitted_ns` to `sent_ns` is the wait for a connection. It grows when the pool is too small.
+3. The times are those of `now_ns`. With the client, they are on `std.Io.Clock.awake`, which counts from no date. A
+   program adds the difference between that clock and `Clock.real` for a trace. On macOS, `awake` stops while the
+   machine sleeps, so a program reads the difference again from time to time.
+4. trompa has no field for the id of a trace. The request's `token` leads to it in the program.
+5. The parameters are not in the span. A program that wants them in a trace has them itself. SQL that a program builds
+   with a value in its text shows that value.
+
+**A connection.** `take_log` gives the entries of a queue, oldest first:
+
+```zig
+pub const LogEntry = struct {
+    at_ns: u64,
+    connection: u8, endpoint: u8, process_id: ?u32,
+    kind: union(enum) {
+        opened: struct { took_ns: u64 },
+        start_failed: struct { cause: ConnectCause, tls: ?tls.Failure, retry_wait_ns: u64 },
+        ended: struct { cause: EndCause, retry_wait_ns: u64 },
+        cancel_sent,
+        cancel_failed: ConnectCause,
+        notice: Severity,           // a message of the server that is no error
+    },
+    server: ?ServerText,            // its SQLSTATE and its message
+    dropped: u64,                   // the entries before this one that had no place
+
+    pub fn level(entry) std.log.Level; // `.info` for what a program expects, and `.warn` for a problem
+};
+```
+
+1. An entry holds its own text, so the program can keep it.
+2. `PoolOptions.log_entries` is the size of the queue. An entry that finds it full is dropped, and the next entry
+   counts it. So a program that never calls `take_log` loses entries alone. With 0, the pool keeps none.
+3. `{f}` prints an entry as one line. The line has the SQLSTATE of the server's message and not the message, which can
+   hold values from a table. `entry.server.?.message()` gives it.
+4. An entry has no password, no parameter and no SQL.
+5. `EndCause` says why a session ended: `lost`, `server`, `protocol`, `tls`, `no_answer`, `timeout`, `unusable`, `age`,
+   `retired` or `closed`.
+
+[logs_and_traces.zig](../examples/logs_and_traces.zig) prints both, with the names that OpenTelemetry has for them.
 
 ### A `postgres://` URL
 
@@ -1019,19 +1082,22 @@ measured, unless the reason says otherwise.
 | `resolv_conf_bytes_max` | 16,384 | the client's; cocuyo reads 256 lines of that file |
 | `questions_per_name_max` | 2 | one for each family |
 | `datagram_buffers_max`, `stream_buffers_max` | 8 and 2 | the client's, for the answers of name servers |
+| `log_entries` | 64, option | at most 4,096; more is dropped and counted |
+| `log_message_bytes_max` | 256 | the server's words in an entry of the log, then cut |
 | `events_per_tick_max` | 64 | what `wait` takes from the loop at one time |
 
-**Memory at the defaults, measured.** `Pool(.{})` takes 2,039,168 bytes, which is 1.94 MiB:
+**Memory at the defaults, measured.** `Pool(.{})` takes 2,076,608 bytes, which is 1.98 MiB:
 
 | Part | Bytes for each | Count | Bytes |
 | --- | --- | --- | --- |
 | A connection's input, for a message and a record | 82,181 | 8 | 657,448 |
 | A connection's output | 32,768 | 8 | 262,144 |
-| A connection's state, with 24,208 for its TLS session | 40,992 | 9 | 368,928 |
+| A connection's state, with 24,208 for its TLS session | 41,728 | 9 | 375,552 |
 | The room of a handshake | 40,960 | 3 | 122,880 |
-| A request and its parameters | 9,384 | 64 | 600,576 |
+| A request and its parameters | 9,528 | 64 | 609,792 |
+| An entry of the log | 336 | 64 | 21,504 |
 | The input and the output of the connection for a cancel | 21,114 | 1 | 21,114 |
-| The rest of the pool | | | 6,078 |
+| The rest of the pool | | | 6,174 |
 
 TLS opens a record where it lies in the input buffer. The plaintext then moves down to join the part
 of the message before it. That is one copy for each byte, and rows are read in place after it.
@@ -1047,14 +1113,14 @@ connections open, in cleartext. A row has four columns.
 | Each scalar of §11 in a row, beside that | 53 to 144 | 2 to 12 ns |
 | A `numeric` of 10 digits, beside that | 363 | 23 ns |
 | An array of 8 `int8`, beside that | 688 | 33 ns |
-| A statement with no row | 15,069 | 0.80 µs |
-| A statement with one row | 16,740 | 0.90 µs |
-| A statement with 100 rows | 78,734 | 4.8 µs |
-| SQL that is known only at run time, with one row | 19,665 | 1.1 µs |
-| A batch of three statements | 22,730 | 1.3 µs |
-| A transaction of two statements, in three round trips | 48,349 | 2.6 µs |
-| A new pool of one connection, in cleartext | 52,746 | 34 µs |
-| The same with TLS and SCRAM, at 4,096 iterations | 56,183,018 | 4.0 ms |
+| A statement with no row | 13,714 | 0.80 µs |
+| A statement with one row | 15,603 | 0.90 µs |
+| A statement with 100 rows | 76,995 | 4.8 µs |
+| SQL that is known only at run time, with one row | 18,575 | 1.1 µs |
+| A batch of three statements | 21,883 | 1.3 µs |
+| A transaction of two statements, in three round trips | 44,624 | 2.6 µs |
+| A new pool of one connection, in cleartext | 53,883 | 34 µs |
+| The same with TLS and SCRAM, at 4,096 iterations | 56,184,736 | 4.0 ms |
 
 The times are the fastest of three runs, because other work on that machine slowed the medians by up to half.
 The counts are for the oldest x86-64 processor, and the times are for that machine's own.
@@ -1207,6 +1273,9 @@ Each step ends when its gate passes. `zig build test` runs the lint first in eve
 14. **LISTEN and NOTIFY**, for 0.2.0. First `sim` with the queue of the server, then the connection, the pool and the
     client, and a TLA+ model of §4's rules 1 and 2. Gate: random scripts from 10,000 seeds in which a program that
     reads the changes at each event misses none, and the checks on PostgreSQL 15 to 19. Done on 2026-12-23.
+15. **Logs and traces**, for 0.2.0. The messages of the server that are no errors, then the span of a request and the
+    log of the connections. Gate: random scripts from 10,000 seeds in which each span and each entry agrees with what
+    the network did, and the checks on PostgreSQL 15 to 19. Done on 2026-12-23.
 
 Steps 1 to 5 and 8 and 9 let another program start against a server without TLS on a development
 machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any other use.
@@ -1282,6 +1351,14 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
     second table would need a second limit and a second set of rules.
 28. **A notification before `listening` is dropped.** The server can send one between its answer to the LISTEN and the
     end of that command. The program reads its table at `listening`, so it sees that change.
+29. **A queue for the log, and no callback.** A callback would run inside `turn` or `take`. It could call the pool again,
+    or it could block, and each case needs a rule. A queue has none of this, and it fits how a program takes events.
+    A queue can drop an entry, so an entry counts those that were dropped.
+30. **The span is on the last event, behind a pointer.** Two events more, for the send and the first answer, would
+    cost each program a branch for what few of them read. The span lies in the slot of the request, so an event does
+    not grow by 88 bytes.
+31. **No comment with the id of a trace in the SQL.** Some libraries add one, so that the server's log shows it. But
+    each request would then have its own SQL, and no statement could stay prepared.
 
 ## 16. The owner's rulings
 

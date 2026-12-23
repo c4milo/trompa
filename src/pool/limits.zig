@@ -47,3 +47,9 @@ pub const channel_request_bytes_max: usize = channel_bytes_max + "UNLISTEN \"\""
 /// The body of the longest NotificationResponse: the process, the channel and the payload, each text with its zero
 /// byte. `NOTIFY_PAYLOAD_MAX_LENGTH` of PostgreSQL's async.c is 8,000, and a payload is shorter than that.
 pub const notification_bytes_max: usize = 4 + (channel_bytes_max + 1) + 8000;
+
+/// The most entries that the log of a pool holds.
+pub const log_entries_max: usize = 4096;
+
+/// What an entry keeps of a message of the server. PostgreSQL's own messages are shorter, unless they quote a value.
+pub const log_message_bytes_max: usize = 256;

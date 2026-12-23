@@ -29,6 +29,7 @@ pub fn use(state: *State, slot: *RequestSlot, options: *const RequestOptions) In
     slot.token = options.token;
     slot.deadline_ns = options.deadline_ns;
     slot.flow = options.flow;
+    slot.span.submitted_ns = state.now.monotonic_ns;
     state.deadline_ns = @min(state.deadline_ns, options.deadline_ns);
     return index;
 }
@@ -156,6 +157,7 @@ pub fn end(state: *State, id: Transaction, kind: TransactionEnd, options: *const
     slot.deadline_ns = options.deadline_ns;
     slot.request = .{ .kind = if (kind == .commit) .commit else .rollback, .is_in_transaction = true };
     slot.phase = .ending;
+    slot.span.submitted_ns = state.now.monotonic_ns;
     const transaction = &slot.transaction;
     if (kind == .rollback) stop.end_waiting(state, slot, .transaction_aborted);
     if (transaction.loss) |cause| {

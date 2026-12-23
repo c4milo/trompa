@@ -16,6 +16,8 @@ const connect = @import("pool_connect.zig");
 const connection_slot = @import("connection_slot.zig");
 const event_module = @import("event.zig");
 const limits = @import("limits.zig");
+const log_module = @import("log.zig");
+const pool_log = @import("pool_log.zig");
 const request_slot = @import("request_slot.zig");
 const stop = @import("pool_stop.zig");
 const work = @import("pool_work.zig");
@@ -65,6 +67,7 @@ pub const Memory = struct {
     rooms: []tls.Room,
     is_room_used: []bool,
     requests: []RequestSlot,
+    log_entries: []log_module.LogEntry,
 };
 
 pub const State = struct {
@@ -95,6 +98,7 @@ pub const State = struct {
 
     last_failure: ?struct { endpoint: u8, cause: connection_slot.ConnectCause, has_error: bool, tls: ?tls.Failure } = null,
     last_error: connection.StoredError = .{},
+    log: log_module.Log,
 
     /// Starts where it lies, and does not move after this. The first `turn` starts the connections.
     pub fn init(self: *State, memory: *const Memory, config: *const Config, crypto: stdx.crypto.Context) config_module.InitError!void {
@@ -103,6 +107,7 @@ pub const State = struct {
             .memory = memory.*,
             .config = config.*,
             .crypto = crypto,
+            .log = .{ .entries = memory.log_entries },
             .reconnect = .{ .endpoint_count = @intCast(config.endpoints.len), .wait_ns_min = config.backoff_ns_min, .wait_ns_max = config.backoff_ns_max },
         };
         @memset(memory.is_room_used, false);
@@ -284,9 +289,9 @@ pub const State = struct {
     fn event_of(slot: *const RequestSlot) Event {
         const end = &slot.end;
         return .{ .handle = @enumFromInt(slot.id), .token = slot.token, .kind = if (end.cause) |cause|
-            .{ .failed = .{ .cause = cause, .outcome = end.outcome, .server = null } }
+            .{ .failed = .{ .cause = cause, .outcome = end.outcome, .server = null, .span = &slot.span } }
         else
-            .{ .done = .{ .outcome = end.outcome, .rows_affected = 0, .warning = null } } };
+            .{ .done = .{ .outcome = end.outcome, .rows_affected = 0, .warning = null, .span = &slot.span } } };
     }
 
     /// Whether a request has no final event yet.
@@ -312,6 +317,7 @@ pub const State = struct {
         assert(slot.phase != .free and slot.phase != .ended);
         slot.phase = .ended;
         slot.end = .{ .cause = cause, .outcome = outcome, .order = self.next_order() };
+        pool_log.on_request_ended(self, slot, 0);
         if (slot.transaction.is_silent) return self.free(index);
         self.ended.push(self.memory.requests, index);
     }

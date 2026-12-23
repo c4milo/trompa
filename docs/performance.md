@@ -93,9 +93,9 @@ on a cloud x86-64 machine:
 
 | Work | Time | Instructions |
 | --- | --- | --- |
-| A statement with one row of four columns | 0.90 µs | 16,740 |
-| A statement with 100 rows | 4.8 µs | 78,734 |
-| A transaction of two statements | 2.6 µs | 48,349 |
+| A statement with one row of four columns | 0.90 µs | 15,603 |
+| A statement with 100 rows | 4.8 µs | 76,995 |
+| A transaction of two statements | 2.6 µs | 44,624 |
 
 `zig build bench` measures them on your machine. CI fails when a count of instructions moves by 2%.
 [Section 12 of the design](design.md#12-named-limits-and-memory) has the whole table.

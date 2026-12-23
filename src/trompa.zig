@@ -61,6 +61,10 @@ pub const Transaction = pool.Transaction;
 pub const Event = pool.Event;
 pub const Done = pool.Done;
 pub const Failure = pool.Failure;
+pub const Span = pool.Span;
+pub const LogEntry = pool.LogEntry;
+pub const EndCause = pool.EndCause;
+pub const Severity = connection.Severity;
 pub const Rows = pool.Rows;
 pub const RowsError = pool.RowsError;
 pub const CopyWriter = pool.CopyWriter;
@@ -85,7 +89,7 @@ comptime {
 
 test "the root exports each name of docs/design.md §4 that a step has built, and nothing else" {
     const expected = [_][]const u8{
-        "Cause", "Outcome", "ServerError", "SqlState", "Statement", "Load", "Notify", "Value", "Array", "Bytes", "CalendarDay", "Date", "Inet", "Interval", "Json", "Jsonb", "LocalTimestamp", "Numeric", "Time", "Timestamp", "Uuid", "Pool", "PoolOptions", "Config", "ConnectionUrl", "Endpoint", "Address", "Auth", "Tls", "InitError", "tls", "RequestOptions", "BeginOptions", "CopyOptions", "ListenOptions", "Flow", "SubmitError", "ListenError", "Handle", "Transaction", "Event", "Done", "Failure", "Rows", "RowsError", "CopyWriter", "CopyWriterError", "CopyReader", "Notification", "Status", "ConnectCause", "ConnectFailure", "Now", "Operation", "OperationId", "Result",
+        "Cause", "Outcome", "ServerError", "SqlState", "Statement", "Load", "Notify", "Value", "Array", "Bytes", "CalendarDay", "Date", "Inet", "Interval", "Json", "Jsonb", "LocalTimestamp", "Numeric", "Time", "Timestamp", "Uuid", "Pool", "PoolOptions", "Config", "ConnectionUrl", "Endpoint", "Address", "Auth", "Tls", "InitError", "tls", "RequestOptions", "BeginOptions", "CopyOptions", "ListenOptions", "Flow", "SubmitError", "ListenError", "Handle", "Transaction", "Event", "Done", "Failure", "Span", "LogEntry", "EndCause", "Severity", "Rows", "RowsError", "CopyWriter", "CopyWriterError", "CopyReader", "Notification", "Status", "ConnectCause", "ConnectFailure", "Now", "Operation", "OperationId", "Result",
     };
     const declarations = @typeInfo(@This()).@"struct".decls;
     try std.testing.expectEqual(expected.len, declarations.len);

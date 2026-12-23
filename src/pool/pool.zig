@@ -11,6 +11,7 @@ const config_module = @import("config.zig");
 const connection_slot = @import("connection_slot.zig");
 const event_module = @import("event.zig");
 const listen_module = @import("pool_listen.zig");
+const log_module = @import("log.zig");
 const pool_state = @import("pool_state.zig");
 const request_slot = @import("request_slot.zig");
 const scram = @import("scram");
@@ -41,9 +42,12 @@ pub const Flow = event_module.Flow;
 pub const Handle = event_module.Handle;
 pub const ListenError = event_module.ListenError;
 pub const ListenOptions = event_module.ListenOptions;
+pub const EndCause = log_module.EndCause;
+pub const LogEntry = log_module.LogEntry;
 pub const Notification = connection.Notification;
 pub const Now = event_module.Now;
 pub const RequestOptions = event_module.RequestOptions;
+pub const Span = event_module.Span;
 pub const SubmitError = event_module.SubmitError;
 pub const Transaction = event_module.Transaction;
 pub const ConnectFailure = pool_state.ConnectFailure;
@@ -73,11 +77,15 @@ pub const Options = struct {
     cancels: usize = 1,
     /// Whether the pool has one more connection, for `listen`. No other request runs there.
     listener: bool = false,
+    /// The entries of the log that wait for `take_log`. When they are full, new ones are dropped and counted. With zero,
+    /// the pool has no log.
+    log_entries: usize = 64,
 
     fn check(comptime self: Options) void {
         if (self.connections == 0 or self.connections > limits.connections_max) @compileError("trompa: a pool has from 1 to `connections_max` connections");
         if (self.requests == 0 or self.requests > limits.requests_max) @compileError("trompa: a pool has from 1 to `requests_max` requests");
         if (self.cancels == 0 or self.cancels > limits.cancels_max) @compileError("trompa: a pool has from 1 to `cancels_max` cancels");
+        if (self.log_entries > limits.log_entries_max) @compileError("trompa: a log has `log_entries_max` entries at most");
         if (self.handshakes == 0) @compileError("trompa: a pool has a handshake at least");
         if (self.statements.len > connection.limits.statements_max) @compileError("trompa: a pool has `statements_max` statements at most");
         if (self.request_bytes < limits.begin_bytes_max) @compileError("trompa: `request_bytes` must hold a BEGIN");
@@ -132,6 +140,7 @@ pub fn Pool(comptime options: Options) type {
             is_room_used: [rooms_count]bool,
             requests: [options.requests]RequestSlot,
             request_memory: [options.requests][request_bytes]u8 align(@alignOf(u32)),
+            log_entries: [options.log_entries]LogEntry,
         },
 
         const request_bytes = std.mem.alignForward(usize, options.request_bytes, @alignOf(u32));
@@ -162,6 +171,7 @@ pub fn Pool(comptime options: Options) type {
                 .rooms = &self.internal.rooms,
                 .is_room_used = &self.internal.is_room_used,
                 .requests = &self.internal.requests,
+                .log_entries = &self.internal.log_entries,
             }, config, crypto);
         }
 
@@ -276,6 +286,11 @@ pub fn Pool(comptime options: Options) type {
             return self.internal.state.take();
         }
 
+        /// The next entry of the log, or null. The program can keep it.
+        pub fn take_log(self: *Self) ?LogEntry {
+            return self.internal.state.log.take();
+        }
+
         /// Changes the password of each login that starts from now on. The sessions that run go on.
         pub fn set_password(self: *Self, password: []const u8) error{ PasswordNotAscii, PasswordTooLong }!void {
             try scram.check_password(password);
@@ -375,6 +390,7 @@ test {
     _ = @import("connection_url.zig");
     _ = event_module;
     _ = listen_module;
+    _ = log_module;
     _ = request_slot;
     _ = @import("reconnect.zig");
     _ = @import("rows.zig");

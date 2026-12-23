@@ -14,6 +14,7 @@ test {
     _ = @import("pool_connect_test.zig");
     _ = @import("pool_copy_test.zig");
     _ = @import("pool_listen_test.zig");
+    _ = @import("pool_log_test.zig");
     _ = @import("pool_stop_test.zig");
     _ = @import("pool_close_test.zig");
 }

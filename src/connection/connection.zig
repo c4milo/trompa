@@ -35,9 +35,12 @@ pub const CopyReader = @import("rows.zig").CopyReader;
 pub const CopyWriter = @import("copy_writer.zig").CopyWriter;
 pub const CopyWriterError = @import("copy_writer.zig").Error;
 pub const Rows = @import("rows.zig").Rows;
+pub const Notice = wire.report.Report;
 pub const Notification = wire.session.Notification;
+pub const Severity = wire.report.Severity;
 pub const ServerError = server_error.ServerError;
 pub const StoredError = server_error.StoredError;
+pub const whole_characters = server_error.whole_characters;
 pub const Login = session_start.Login;
 pub const Security = session_start.Security;
 pub const StartOptions = session_start.Options;
@@ -97,6 +100,8 @@ pub const Event = union(enum) {
     copy_data: CopyReader,
     /// A NOTIFY on a channel that the session listens to. Only a connection that hears notifications has this event.
     notification: Notification,
+    /// The server said something that is no error. Only a connection that hears notices has this event.
+    notice: Notice,
     /// A statement of the oldest request ran, and its transaction goes on. Only a bundle has this event.
     part_ended: PartEnded,
     /// The oldest request has ended. It gets this event once, and no other event after it.
@@ -141,13 +146,15 @@ pub const Options = struct {
     /// `tls.limits.flight_bytes_max`.
     output: []u8,
     statements: []const value.Description,
-    /// Whether notifications are for the program. If not, they are dropped.
+    /// Whether notifications are for the program, and whether notices are. If not, they are dropped.
     hears_notifications: bool = false,
+    hears_notices: bool = false,
 };
 
 pub const Connection = struct {
     statements: []const value.Description,
     hears_notifications: bool,
+    hears_notices: bool,
     phase: enum { tls_requested, tls_handshake, starting, ready, closing, closed } = .starting,
     close_cause: CloseCause = .ended,
 
@@ -198,7 +205,7 @@ pub const Connection = struct {
 
     pub fn init(options: *const Options) Connection {
         assert(options.statements.len <= limits.statements_max);
-        return .{ .input = .init(options.input), .output = .init(options.output), .statements = options.statements, .hears_notifications = options.hears_notifications };
+        return .{ .input = .init(options.input), .output = .init(options.output), .statements = options.statements, .hears_notifications = options.hears_notifications, .hears_notices = options.hears_notices };
     }
 
     /// Starts the session. The caller has a stream of bytes to the server.

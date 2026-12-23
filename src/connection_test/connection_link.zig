@@ -52,6 +52,7 @@ pub const Options = struct {
     /// Null for a session in cleartext.
     tls: ?Tls = null,
     hears_notifications: bool = false,
+    hears_notices: bool = false,
     /// The bytes of the server's stream that change on their way.
     changes: []const Change = &.{},
 
@@ -104,6 +105,7 @@ pub const Link = struct {
     part_count: usize = 0,
     parts_warned: usize = 0,
     notifications: usize = 0,
+    notices: usize = 0,
     has_started: bool = false,
     closed: ?connection.CloseCause = null,
     closed_by: ?core.SqlState = null,
@@ -127,6 +129,7 @@ pub const Link = struct {
             .output = self.output[0..if (is_secure) self.output.len else self.options.output_bytes],
             .statements = &fixtures.statements,
             .hears_notifications = self.options.hears_notifications,
+            .hears_notices = self.options.hears_notices,
         });
         try self.connection.open(&.{ .security = try self.secure(), .login = self.login(), .user = "app" });
         for (0..limits.rounds_max) |_| {
@@ -236,6 +239,7 @@ pub const Link = struct {
                     try testing.expectEqual(0, self.connection.receive_buffer().len);
                     self.notifications += 1;
                 },
+                .notice => |*notice| try self.take_notice(notice),
                 .part_ended => |ended| try self.take_part_end(&ended),
                 .ended => |ended| try self.take_end(&ended),
                 .closed => |closed| {
@@ -247,6 +251,15 @@ pub const Link = struct {
         }
         if (self.has_started) self.submit_next();
         return has_event;
+    }
+
+    fn take_notice(self: *Link, notice: *const connection.Notice) !void {
+        try testing.expect(self.options.hears_notices);
+        const is_changed = self.options.changes.len > 0;
+        try testing.expect(is_changed or (notice.severity == .warning and notice.message.len > 0));
+        // The socket writes nothing over it.
+        try testing.expectEqual(0, self.connection.receive_buffer().len);
+        self.notices += 1;
     }
 
     fn take_rows(self: *Link, rows: connection.Rows) !void {
@@ -457,4 +470,5 @@ pub fn expect_same(expected: *const Link, actual: *const Link) !void {
     try testing.expectEqualSlices(Result, expected.results[0..expected.ended], actual.results[0..actual.ended]);
     try testing.expectEqual(expected.database.committed, actual.database.committed);
     try testing.expectEqual(expected.notifications, actual.notifications);
+    try testing.expectEqual(expected.notices, actual.notices);
 }

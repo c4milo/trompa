@@ -72,7 +72,7 @@ fn start_long_row(self: *Connection, long: *const wire.frame.TooLong) void {
 fn take(self: *Connection, frame: *const wire.Frame) ?*const Event {
     const message = Message.parse(frame) catch return violate(self);
     const event = switch (message) {
-        .notice_response => |*report| keep_warning(self, report),
+        .notice_response => |*report| on_notice(self, report, frame.bytes()),
         .parameter_status => |*setting| change_setting(self, setting),
         .notification_response => |*notification| on_notification(self, notification, frame.bytes()),
         .error_response => |*report| on_error(self, report),
@@ -83,13 +83,16 @@ fn take(self: *Connection, frame: *const wire.Frame) ?*const Event {
     return event;
 }
 
-/// The last warning of a request goes out with its end. It can say that a commit is not on a standby.
-fn keep_warning(self: *Connection, report: *const wire.report.Report) ?*const Event {
+/// The last warning of a request goes out with its end. It can say that a commit is not on a standby. A notice lies in
+/// the input, as rows do.
+fn on_notice(self: *Connection, report: *const wire.report.Report, bytes: usize) ?*const Event {
     if (report.severity == .warning and self.queue_count > 0) {
         self.warning.store(report);
         self.has_warning = true;
     }
-    return null;
+    if (!self.hears_notices) return null;
+    self.rows_bytes = bytes;
+    return self.give(.{ .notice = report.* });
 }
 
 /// A notification can come between any two messages. It lies in the input, as rows do.

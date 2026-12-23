@@ -7,6 +7,7 @@ pub const decimal_base: u8 = 10;
 pub const hexadecimal_base: u8 = 16;
 
 pub const nanoseconds_per_second: u64 = 1_000_000_000;
+pub const nanoseconds_per_millisecond: u64 = 1_000_000;
 
 pub const statement_timeout_ms_default: u32 = 30_000;
 pub const connect_ns_default: u64 = 5 * nanoseconds_per_second;

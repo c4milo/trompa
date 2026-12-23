@@ -7,6 +7,7 @@ const sim = @import("sim");
 const fixtures = @import("fixtures.zig");
 const constants = @import("constants.zig");
 const limits = @import("limits.zig");
+const log_check = @import("log_check.zig");
 const Network = @import("network.zig").Network;
 const Event = pool_module.Event;
 const Handle = pool_module.Handle;
@@ -128,10 +129,12 @@ pub fn Bench(comptime options: pool_module.Options) type {
         network: Network,
         counter: sim.random.Counter,
         record: Record,
+        log: log_check.LogCheck,
 
         /// Makes the pool and its network. No connection starts before `run_for`.
         pub fn init(self: *Self, config: *const pool_module.Config) !void {
             self.record = .{};
+            self.log = .{};
             self.counter = .{};
             self.network.init(.of(Pool, &self.pool), fixtures.answers);
             try self.pool.init(config, self.counter.context());
@@ -224,11 +227,13 @@ fn run_bench(bench: anytype, ns: u64) !void {
 fn take_all(bench: anytype) !bool {
     var had_event = false;
     for (0..limits.rounds_max) |_| {
-        const event = bench.pool.take() orelse return had_event;
+        const event = bench.pool.take() orelse break;
         had_event = true;
+        try log_check.check_span(&event.kind, bench.network.now_ns);
         try bench.record.keep(&event, bench.network.now_ns);
-    }
-    return error.TooManyEvents;
+    } else return error.TooManyEvents;
+    try bench.log.take_all(&bench.pool, bench.network.now_ns);
+    return had_event;
 }
 
 fn finish_bench(bench: anytype, open: usize) !void {
@@ -240,6 +245,8 @@ fn finish_bench(bench: anytype, open: usize) !void {
         bench.network.is_quiet = false;
         _ = try bench.network.step(bench.network.now_ns + second_ns);
     } else return error.Stuck;
+    try bench.log.take_all(pool, bench.network.now_ns);
+    try bench.log.finish();
     try bench.network.end_servers();
     var held: usize = 0;
     for (&pool.internal.requests) |*slot| held += @intFromBool(slot.phase != .free);

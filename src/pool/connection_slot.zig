@@ -101,12 +101,16 @@ pub const ConnectionSlot = struct {
     /// The round of `Reconnect` in which it started.
     round: u32 = 0,
 
+    started_ns: u64 = 0,
+
     // The session.
     /// Whether `connection` has events to give.
     has_session: bool = false,
     is_ready: bool = false,
     /// It takes no more work, and closes when it has none.
     is_retired: bool = false,
+    /// Whether it closes because a probe got no answer.
+    is_probe_lost: bool = false,
     /// The end of the phase, of a probe, or of a rollback of the pool.
     limit_ns: u64 = never,
     idle_since_ns: u64 = 0,

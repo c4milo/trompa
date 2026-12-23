@@ -208,6 +208,7 @@ Give each request a `token`, such as the index of its caller. Each event of the 
 | [compare_and_swap.zig](examples/compare_and_swap.zig) | A transaction that takes effect once, also when a connection dies in its commit |
 | [load_items.zig](examples/load_items.zig) | Many rows into a table with COPY, and the table as CSV |
 | [job_queue.zig](examples/job_queue.zig) | A queue of jobs in a table, with workers that wake up when a job comes |
+| [logs_and_traces.zig](examples/logs_and_traces.zig) | What to give to your log and your tracer |
 
 ### Many rows at once
 
@@ -274,6 +275,40 @@ The other program calls `client.listen("jobs", .{})`. From then on, its events h
 > each `notification` alone. Then a program misses no change, also when its connection was lost.
 
 [job_queue.zig](examples/job_queue.zig) is a whole program of this kind. Its workers never take the same job.
+
+### Logs and traces
+
+trompa writes no log of its own, and it calls none of your functions. It keeps what happened, and you take it.
+
+The last event of each request has a `span`. It holds the SQL, the server, and four times: when you submitted the
+request, when a connection took it, when the first answer came, and when it ended. So you see whether a slow request
+waited for the server or for a free connection. The times come from a clock that never jumps, so add the difference to
+the time of day:
+
+```zig
+const unix_ns = std.Io.Clock.real.now(io).nanoseconds - std.Io.Clock.awake.now(io).nanoseconds;
+std.debug.print("span from {d} to {d}\n", .{ unix_ns + span.submitted_ns, unix_ns + span.ended_ns });
+```
+
+`take_log` says what happened to the connections: each one that opened, failed to start or ended, and why. Take the
+entries each time that you take events:
+
+```zig
+while (client.take_log()) |entry| switch (entry.level()) {
+    .err, .warn => log.warn("{f}", .{entry}),
+    .info, .debug => log.info("{f}", .{entry}),
+};
+```
+
+This writes lines such as these:
+
+```text
+info(trompa): connection 0, endpoint 0, server process 4711: opened in 11 ms
+warning(trompa): connection 0, endpoint 0, server process 4711: ended (lost), next try in 87 ms
+```
+
+Neither one holds a password or a parameter. The server's own message can hold a value from a table, so the line has
+its code alone. [logs_and_traces.zig](examples/logs_and_traces.zig) prints both, with the names of OpenTelemetry.
 
 ### Types
 

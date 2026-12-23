@@ -46,10 +46,13 @@ pub const Client = struct {
         try self.inner.init(.{ .io = io, .loop = loop, .config = config.* });
     }
 
-    /// Runs until each connection has a session.
+    /// Runs until each connection has a session. No request goes on.
     pub fn wait_for_sessions(self: *Client) !void {
         for (0..ticks_max) |_| {
-            if (self.inner.status().idle == connections_count) return;
+            // The pool reads what the server says in this call.
+            if (self.inner.take()) |_| return error.UnexpectedEvent;
+            const status = self.inner.status();
+            if (status.idle == connections_count and status.is_listener_ready) return;
             try self.tick();
         }
         return error.Stuck;

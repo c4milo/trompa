@@ -66,7 +66,7 @@ pub const StoredError = struct {
 };
 
 /// The start of `text`, of `bytes_max` at most, which does not end inside a character of UTF-8.
-fn whole_characters(text: []const u8, bytes_max: usize) []const u8 {
+pub fn whole_characters(text: []const u8, bytes_max: usize) []const u8 {
     if (text.len <= bytes_max) return text;
     var end = bytes_max;
     // A character has three bytes after its first at most. More of them are no UTF-8, and are cut as bytes.

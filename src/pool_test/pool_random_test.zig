@@ -8,6 +8,7 @@ const fixtures = @import("fixtures.zig");
 const ledger_module = @import("ledger.zig");
 const constants = @import("constants.zig");
 const limits = @import("limits.zig");
+const LogCheck = @import("log_check.zig").LogCheck;
 const Draw = @import("draw.zig").Draw;
 const Ledger = ledger_module.Ledger;
 const Network = @import("network.zig").Network;
@@ -29,10 +30,12 @@ const Program = struct {
     config: pool_module.Config,
     draw: Draw,
     ledger: Ledger,
+    log: LogCheck,
 
     fn init(self: *Program, seed: u64, trusted: *Trusted) !void {
         self.draw = .init(seed);
         self.ledger = .{};
+        self.log = .{};
         self.counter = .{};
         self.network.init(.of(Pool, &self.pool), fixtures.answers);
         self.network.draw = .init(seed +% std.math.maxInt(u32));
@@ -304,7 +307,7 @@ const Program = struct {
     /// Takes each event that is there. The slices of one are valid while the pool goes on.
     fn take_events(self: *Program) !void {
         for (0..limits.rounds_max) |_| {
-            const event = self.pool.take() orelse return;
+            const event = self.pool.take() orelse return self.log.take_all(&self.pool, self.now());
             const at_ns = self.now();
             self.network.is_quiet = false;
             if (self.draw.once_in(constants.few)) _ = try self.network.step(at_ns);
@@ -354,7 +357,7 @@ const Program = struct {
         const until_ns = self.now() + limits.close_ns_max;
         for (0..limits.rounds_max) |_| {
             try self.take_events();
-            if (self.pool.closed()) break;
+            if (self.pool.closed()) break try self.log.finish();
             if (self.now() == until_ns) return error.NeverClosed;
             _ = try self.network.step(until_ns);
         } else return error.Stuck;
