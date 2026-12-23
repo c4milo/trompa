@@ -24,6 +24,10 @@ COPY, LISTEN and NOTIFY, reads from replicas, Unix sockets, logins with a token,
 - **Fewer calls to the kernel.** A connection with short answers leaves one receive in the kernel. A send goes to the socket at once, and through the event loop only when the socket is full. The shared buffers take 128 KiB for each client.
 - **How the latency spreads.** The benchmark now draws a histogram of the latency for each library, and each release says how its numbers changed.
 
+## Fixed
+
+- **The first build of a new project.** In 0.1.0, it ended with `panic: unable to find module 'rotor'` when Zig had not fetched rotor yet. With 0.1.0, `zig build --fetch=all` helps. 0.2.0 needs no such step.
+
 ## What you must change
 
 `Event.kind` has five new fields: `copy_writable`, `copy_data`, `listening`, `notification` and `credential_wanted`. A `switch` over it needs them, or an `else`:
