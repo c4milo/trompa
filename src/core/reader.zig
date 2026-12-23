@@ -5,28 +5,26 @@ const assert = std.debug.assert;
 const constants = @import("constants.zig");
 
 pub const Reader = struct {
-    bytes: []const u8,
-    index: usize = 0,
+    /// The bytes that no read has taken.
+    left: []const u8,
 
     /// The bytes end before the field does, or the field breaks its format.
     pub const Error = error{Malformed};
 
     pub fn init(bytes: []const u8) Reader {
-        return .{ .bytes = bytes };
+        return .{ .left = bytes };
     }
 
     /// The bytes that no read has taken.
     pub fn rest(self: *const Reader) []const u8 {
-        assert(self.index <= self.bytes.len);
-        return self.bytes[self.index..];
+        return self.left;
     }
 
     /// The next `count` bytes.
     pub fn take(self: *Reader, count: usize) Error![]const u8 {
-        const left = self.rest();
+        const left = self.left;
         if (count > left.len) return error.Malformed;
-        self.index += count;
-        assert(self.index <= self.bytes.len);
+        self.left = left[count..];
         return left[0..count];
     }
 
@@ -39,11 +37,10 @@ pub const Reader = struct {
 
     /// The next string, without the zero byte that ends it.
     pub fn string(self: *Reader) Error![]const u8 {
-        const left = self.rest();
+        const left = self.left;
         const len = string_len(left) orelse return error.Malformed;
         assert(len < left.len);
-        self.index += len + 1;
-        assert(self.index <= self.bytes.len);
+        self.left = left[len + 1 ..];
         return left[0..len];
     }
 
@@ -51,25 +48,34 @@ pub const Reader = struct {
     /// bytes.
     pub fn value(self: *Reader) Error!?[]const u8 {
         // Rows are values, so this looks at the end once for the length and once for the bytes.
-        const left = self.rest();
+        const left = self.left;
         if (left.len < @sizeOf(i32)) return error.Malformed;
         const length = std.mem.readInt(i32, left[0..@sizeOf(i32)], .big);
         const after = left[@sizeOf(i32)..];
         if (length < 0) {
             if (length != constants.null_length) return error.Malformed;
-            self.index += @sizeOf(i32);
+            self.left = after;
             return null;
         }
-        if (length > after.len) return error.Malformed;
-        const bytes = after[0..@intCast(length)];
-        self.index += @sizeOf(i32) + bytes.len;
-        assert(self.index <= self.bytes.len);
-        return bytes;
+        const count: usize = @intCast(length);
+        if (count > after.len) return error.Malformed;
+        self.left = after[count..];
+        return after[0..count];
+    }
+
+    /// The bytes of the next value, when it has exactly `count`. Null says that it does not, or that it is not whole: it takes
+    /// nothing then, and `value` says what is there. The length and the bytes get one look at the end.
+    pub fn sized_value(self: *Reader, comptime count: usize) ?*const [count]u8 {
+        const left = self.left;
+        if (left.len < @sizeOf(i32) + count) return null;
+        if (std.mem.readInt(i32, left[0..@sizeOf(i32)], .big) != count) return null;
+        self.left = left[@sizeOf(i32) + count ..];
+        return left[@sizeOf(i32)..][0..count];
     }
 
     /// Fails when a byte is left: a message holds its fields and no more.
     pub fn finish(self: *const Reader) Error!void {
-        if (self.rest().len != 0) return error.Malformed;
+        if (self.left.len != 0) return error.Malformed;
     }
 };
 
@@ -127,6 +133,6 @@ test "a value that is cut or has a negative length fails and takes nothing" {
     for (inputs) |input| {
         var reader = Reader.init(input);
         try testing.expectError(error.Malformed, reader.value());
-        try testing.expectEqual(@as(usize, 0), reader.index);
+        try testing.expectEqual(@as(usize, 0), reader.left.len);
     }
 }

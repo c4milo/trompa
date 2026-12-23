@@ -111,18 +111,19 @@ fn read_stream(stream: []const u8, random: ?std.Random) Outcome {
 
 /// The short way to find a row must say the same as the long one.
 fn check_whole_row(input: []const u8) void {
-    const row = find_row(input);
-    const column_count = if (row) |found| found.column_count else input.len % messages_max;
-    const len: ?usize = if (row) |found| wire.row.whole_len(input, kept_bytes, found.column_count + 1) else null;
-    std.debug.assert(len == null);
-    const expected: ?usize = if (row) |found| wire.constants.header_bytes + @sizeOf(u16) + found.values.len else null;
-    std.debug.assert(std.meta.eql(expected, wire.row.whole_len(input, kept_bytes, column_count)));
+    const body = find_row(input);
+    const len = wire.row.whole_len(input, kept_bytes);
+    std.debug.assert(std.meta.eql(len, if (body) |found| wire.constants.header_bytes + found.len else null));
+    if (body == null) return;
+    const row = wire.row.take(input).row;
+    const parsed: ?wire.row.Row = wire.row.Row.parse(body.?) catch null;
+    std.debug.assert(std.meta.eql(parsed, if (row.holds_its_values()) row else null));
 }
 
-fn find_row(input: []const u8) ?wire.row.Row {
+fn find_row(input: []const u8) ?[]const u8 {
     const step = wire.frame.next(input, kept_bytes) catch return null;
     if (step != .frame or step.frame.tag != .data_row) return null;
-    return wire.row.Row.parse(step.frame.body) catch null;
+    return if (step.frame.body.len < @sizeOf(u16)) null else step.frame.body;
 }
 
 /// Reads each part of a message, and adds it to the hash.

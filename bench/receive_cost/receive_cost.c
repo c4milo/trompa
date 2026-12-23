@@ -53,11 +53,22 @@ static struct io_uring_buf_ring *br; static char *bufs; static unsigned short br
 static void give(int id) { struct io_uring_buf *b = &br->bufs[brt & (NB - 1)]; b->addr = (uintptr_t)(bufs + id * IN); b->len = IN; b->bid = id; brt++; __atomic_store_n(&br->tail, brt, __ATOMIC_RELEASE); }
 static void bufs_up(void) { br = mmap(0, NB * 16, 3, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0); bufs = mmap(0, NB * IN, 3, MAP_ANONYMOUS | MAP_PRIVATE | MAP_POPULATE, -1, 0); struct io_uring_buf_reg r = {.ring_addr = (uintptr_t)br, .ring_entries = NB, .bgid = 0}; if (syscall(SYS_io_uring_register, ring, IORING_REGISTER_PBUF_RING, &r, 1)) die("pbuf"); for (int i = 0; i < NB; i++) give(i); }
 static char in[N][IN], out[N][4096]; static uint64_t done, enters, e0; static double work, t0, c0, u0, s0, secs; static int got[N];
-static void burn(void) { if (work > 0) { double e = now() + work; while (now() < e); } }
+// 512 lines of straight code. `burn` runs the last `code` of them until 512 have run, so the count of instructions is one and
+// the count of different lines is not.
+extern char code_lines[];
+#ifdef __aarch64__
+__asm__(".p2align 6\n.globl code_lines\ncode_lines:\n.rept 512\n.p2align 6\n.rept 16\nadd x9, x9, #1\n.endr\n.endr\nret\n");
+#define RUN_LINES(at) __asm__ volatile("blr %0" :: "r"(at) : "x9", "x30", "cc", "memory")
+#else
+__asm__(".p2align 6\n.globl code_lines\ncode_lines:\n.rept 512\n.p2align 6\n.rept 14\nadd $1, %rcx\n.endr\n.endr\nret\n");
+#define RUN_LINES(at) __asm__ volatile("call *%0" :: "r"(at) : "rcx", "cc", "memory")
+#endif
+static int code;
+static void burn(void) { if (code) { for (int i = 0; i < 512 / code; i++) RUN_LINES(code_lines + 64 * (512 - code)); return; } if (work > 0) { double e = now() + work; while (now() < e); } }
 static int over(void) { static int warm = 0; double t = now(); if (!warm && t - t0 > 0.2) { warm = 1; t0 = t; c0 = cpu(0); u0 = cpu(1); s0 = cpu(2); done = 0; e0 = enters; } return warm && t - t0 > secs; }
 #define HAS(w) (!!strstr(k, w))
 int main(int c, char **v) {
-  const char *k = v[1]; secs = atof(v[2]); work = atof(v[3]) * 1e-6; REQ = atoi(v[4]); RESP = atoi(v[5]); servers = 3; if (c > 6) spin = atof(v[6]) * 1e-6; connect_all(); cpu_set_t s; CPU_ZERO(&s); CPU_SET(0, &s); sched_setaffinity(0, sizeof s, &s); t0 = now(); tmo = HAS("tmo"); arg.ts = (uintptr_t)&ts;
+  const char *k = v[1]; secs = atof(v[2]); work = atof(v[3]) * 1e-6; REQ = atoi(v[4]); RESP = atoi(v[5]); servers = 3; if (c > 6) spin = atof(v[6]) * 1e-6; connect_all(); cpu_set_t s; CPU_ZERO(&s); CPU_SET(0, &s); sched_setaffinity(0, sizeof s, &s); t0 = now(); tmo = HAS("tmo"); if (HAS("code")) code = atoi(strstr(k, "code") + 4); arg.ts = (uintptr_t)&ts;
   if (HAS("epoll")) {
     int e = epoll_create1(0), attempt = HAS("attempt"), shot = HAS("shot"); for (int i = 0; i < N; i++) { struct epoll_event x = {.events = EPOLLIN | (shot ? EPOLLONESHOT : 0), .data.u32 = i}; epoll_ctl(e, EPOLL_CTL_ADD, fds[i], &x); send(fds[i], out[i], REQ, MSG_NOSIGNAL); }
     struct epoll_event x[N];

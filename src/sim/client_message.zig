@@ -81,7 +81,7 @@ fn parse_settings(bytes: []const u8) Error![]const u8 {
     var reader = Reader.init(bytes);
     // Each pass takes a zero byte at least, so the bytes bound the loop.
     for (0..bytes.len + 1) |_| {
-        const start = reader.index;
+        const start = bytes.len - reader.left.len;
         const name = try reader.string();
         if (name.len == 0) {
             try reader.finish();
@@ -149,9 +149,9 @@ fn parse_bind(reader: *Reader) Error!Request.Bind {
     if (portal.len != 0) return error.Malformed;
     try parse_binary_format(reader);
     const value_count = try reader.int(u16);
-    const start = reader.index;
+    const from = reader.left;
     for (0..value_count) |_| _ = try reader.value();
-    const values = reader.bytes[start..reader.index];
+    const values = from[0 .. from.len - reader.left.len];
     try parse_binary_format(reader);
     return .{ .statement = statement, .value_count = value_count, .values = values };
 }

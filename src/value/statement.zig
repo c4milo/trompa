@@ -46,7 +46,7 @@ pub fn Statement(comptime sql_text: []const u8, comptime ParameterStruct: type, 
             var reader = core.Reader.init(values);
             var row: Row = undefined;
             inline for (@typeInfo(Row).@"struct".fields) |column| {
-                @field(row, column.name) = try field.read_column(column.type, try reader.value());
+                @field(row, column.name) = try field.take_column(column.type, &reader);
             }
             try reader.finish();
             return row;

@@ -98,6 +98,18 @@ pub fn array_type_ids(comptime Scalar: type) []const TypeId {
     };
 }
 
+/// The bytes of each value of the type, or null when they are not always as many.
+pub fn sized_bytes(comptime Scalar: type) ?usize {
+    return switch (comptime kind_of(Scalar).?) {
+        .bool => @sizeOf(u8),
+        .int2, .int4, .int8, .oid, .float4, .float8 => @sizeOf(Scalar),
+        .date => @sizeOf(i32),
+        .time, .timestamp, .timestamptz => @sizeOf(i64),
+        .uuid => constants.uuid_bytes,
+        .numeric, .text, .label, .bytea, .interval, .json, .jsonb, .inet => null,
+    };
+}
+
 /// The value that `bytes` holds. A text, a `bytea`, a `json` and a `jsonb` are slices of `bytes`.
 pub fn read(comptime Scalar: type, bytes: []const u8) ReadError!Scalar {
     return switch (comptime kind_of(Scalar).?) {
@@ -193,8 +205,27 @@ fn write_jsonb(writer: *core.Writer, text: []const u8) WriteError!void {
 /// RFC 3629. It uses the vectors that each CPU of the target has. The wider ones need the program's CPU
 /// features, and they matter for long texts alone.
 fn is_utf8(text: []const u8) bool {
-    return utf8.is_valid(text, .{});
+    return is_short_ascii(text) or utf8.is_valid(text, .{});
 }
+
+/// Whether a text of 4 to 32 bytes is ASCII. Most texts of a row are, and then two reads that overlap see each byte. False
+/// says nothing of a text of another length.
+inline fn is_short_ascii(text: []const u8) bool {
+    return is_ascii_in_two(u128, text) or is_ascii_in_two(u64, text) or is_ascii_in_two(u32, text);
+}
+
+/// Whether a text is one or two words of the type long, and ASCII. The first word and the last one see each byte of it.
+inline fn is_ascii_in_two(comptime Word: type, text: []const u8) bool {
+    const word_bytes = @sizeOf(Word);
+    if (text.len < word_bytes or text.len > 2 * word_bytes) return false;
+    const bytes: [word_bytes]u8 = @splat(ascii_end);
+    const first = std.mem.readInt(Word, text[0..word_bytes], .little);
+    const last = std.mem.readInt(Word, text[text.len - word_bytes ..][0..word_bytes], .little);
+    return (first | last) & @as(Word, @bitCast(bytes)) == 0;
+}
+
+/// The first byte that is not ASCII.
+const ascii_end: u8 = 0x80;
 
 // Tests. The bytes come from the `_send` functions of PostgreSQL 16 and 18, such as `int8send`.
 

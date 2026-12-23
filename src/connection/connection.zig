@@ -381,8 +381,7 @@ pub const Connection = struct {
     pub fn next(self: *Connection) ?*const Event {
         if (self.is_quiet()) return null;
         if (self.copy_writer.internal.is_given()) self.take_writer_back(self.copy_writer.internal.is_empty());
-        self.input.drop_messages(self.rows_bytes);
-        self.rows_bytes = 0;
+        if (self.rows_bytes > 0) self.drop_event();
         if (self.phase == .tls_requested) connection_tls.take_answer(self);
         if (self.phase == .tls_handshake) connection_tls.shake_hands(self);
         if (self.phase == .starting or self.phase == .ready) {
@@ -392,6 +391,14 @@ pub const Connection = struct {
             .tls_requested, .tls_handshake, .starting, .ready, .closed => null,
             .closing => connection_end.next_end(self),
         };
+    }
+
+    /// Drops the messages that the last event holds. The rows that nobody took are checked here.
+    fn drop_event(self: *Connection) void {
+        const is_right = self.event != .rows or self.event.rows.finish();
+        self.input.drop_messages(self.rows_bytes);
+        self.rows_bytes = 0;
+        if (!is_right) self.close(.protocol);
     }
 
     /// Keeps the event until the next call of `next`.

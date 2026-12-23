@@ -124,13 +124,16 @@ pub fn proof_a_row_of_any_count_is_read_in_its_body() void {
     sapo.assert(row.columns().left == row.column_count, "the values are ready to read");
 }
 
-pub const proof_a_whole_row_lies_in_its_input_and_its_limit_options = proof_a_row_of_any_count_is_read_in_its_body_options;
 pub fn proof_a_whole_row_lies_in_its_input_and_its_limit() void {
     const input = any_body();
     const limit_bytes = sapo.any(usize);
-    const len = wire.row.whole_len(input, limit_bytes, sapo.any(u16)) orelse return;
+    const len = wire.row.whole_len(input, limit_bytes) orelse return;
     sapo.assert(len <= input.len, "a row ends in its input");
     sapo.assert(len - wire.constants.header_bytes <= limit_bytes, "a row is in its limit");
+    const taken = wire.row.take(input);
+    sapo.assert(taken.rest.ptr == input[len..].ptr and taken.rest.len == input.len - len, "the rest is what is behind the row");
+    sapo.assert(taken.row.values.len + wire.constants.header_bytes + @sizeOf(u16) == len, "the values are what is left of the row");
+    sapo.assert(taken.row.values.ptr == input[wire.constants.header_bytes + @sizeOf(u16) ..].ptr, "the values are behind the count");
 }
 
 pub const proof_a_row_description_of_any_count_is_read_in_its_body_options: sapo.Options = .{

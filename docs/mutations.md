@@ -90,7 +90,7 @@ caught. W52 needs `zig build test-connection`.
 | W49 | `row.zig` | a value of the length -2 is NULL | "a row that is whole has its length, and each other start of a stream has none" |
 | W50 | `row.zig` | a value can go past the end of its row | "a row whose values are not exactly its bytes is malformed" |
 | W51 | `frame.zig` | the table of tags lacks one | "a message with no fields has no body" |
-| W52 | `frame.zig` | `found_before` gives a body one byte too long | "the rows of a statement read as its type, and as no other" |
+| W52 | `row.zig` | `take_checked` gives a row one byte too long | "the rows of a statement read as its type, and as no other" |
 | W53 | `bind.zig` | the name of the statement can hold a zero byte | "a bind of parameters that are in their form on the wire is the same, or it writes nothing" |
 | W54 | `bind.zig` | the message counts its length without the format of the results | "a bind of parameters that are in their form on the wire is the same, or it writes nothing" |
 | W55 | `bind.zig` | the count of the parameters has its least significant byte first | "a bind of parameters that are in their form on the wire is the same, or it writes nothing" |

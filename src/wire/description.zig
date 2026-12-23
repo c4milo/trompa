@@ -103,7 +103,7 @@ pub fn columns_are_whole(bytes: []const u8, count: u16) bool {
     while (left > 0) : (left -= 1) {
         _ = take_column(&reader) catch return false;
     }
-    return reader.index == bytes.len;
+    return reader.left.len == 0;
 }
 
 fn take_column(reader: *core.Reader) Error!Column {

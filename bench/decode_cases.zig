@@ -9,6 +9,8 @@ const constants = @import("constants.zig");
 const Case = @import("case.zig").Case;
 const Program = @import("program.zig").Program;
 const Rows = pool.Rows;
+/// What a connection gives the pool.
+const GivenRows = std.meta.Child(@FieldType(@FieldType(Rows, "internal"), "rows"));
 
 const iterations: u32 = 200_000;
 const text = "a name of 24 characters.";
@@ -70,7 +72,8 @@ fn Decode(comptime S: type, comptime sample: S.Parameters) type {
         }
 
         fn run(program: *Program) void {
-            var rows: Rows = .{ .part = 0, .internal = .{ .statement = &S.description, .rows = rows_of(program, &.{}) } };
+            var given = rows_of(program, &.{}, S.description.columns.len);
+            var rows: Rows = .{ .part = 0, .internal = .{ .statement = &S.description, .rows = &given } };
             const row = (rows.next(S) catch unreachable).?;
             inline for (@typeInfo(S.Row).@"struct".fields) |field| read(@field(row, field.name));
         }
@@ -87,9 +90,9 @@ fn write_row(comptime S: type, writer: *core.Writer, sample: *const S.Parameters
 }
 
 /// The rows of an event. The optimizer does not know what they hold.
-fn rows_of(program: *const Program, column_type_ids: []const u32) @FieldType(@FieldType(Rows, "internal"), "rows") {
+fn rows_of(program: *const Program, column_type_ids: []const u32, column_count: usize) GivenRows {
     std.mem.doNotOptimizeAway(program);
-    return .{ .part = 0, .column_type_ids = column_type_ids, .messages = program.row[0..program.row_len] };
+    return .{ .part = 0, .column_type_ids = column_type_ids, .column_count = column_count, .messages = program.row[0..program.row_len] };
 }
 
 /// Uses a value, as a program does. The elements of an array are values too.
@@ -109,7 +112,8 @@ const pair_type_ids = [_]u32{ @intFromEnum(value.TypeId.int8), @intFromEnum(valu
 
 /// The two columns of a row of SQL that is known only at run time.
 fn run_dynamic(program: *Program) void {
-    var rows: Rows = .{ .part = 0, .internal = .{ .statement = null, .rows = rows_of(program, &pair_type_ids) } };
+    var given = rows_of(program, &pair_type_ids, pair_type_ids.len);
+    var rows: Rows = .{ .part = 0, .internal = .{ .statement = null, .rows = &given } };
     if (!rows.advance()) unreachable;
     std.mem.doNotOptimizeAway(rows.get(i64, 0) catch unreachable);
     std.mem.doNotOptimizeAway(rows.get([]const u8, 1) catch unreachable);

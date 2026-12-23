@@ -95,12 +95,12 @@ fn read(self: *Connection, frame: *const wire.Frame) wire.frame.Error!?*const Ev
 /// Takes a row, with those behind it. Rows are most of what a server sends, so nothing here is done twice for one.
 fn take_row(self: *Connection, frame: *const wire.Frame) ?*const Event {
     if (self.queue_count == 0) return violate(self);
-    const row = wire.row.Row.parse(frame.body) catch return violate(self);
-    const columns = columns_expected(self);
-    if (row.column_count != columns and self.queue[0].request.kind != .script) return violate(self);
     const step = self.queue[0].progress.receive(.row) catch return violate(self);
-    if (step == .row) return collect_rows(self, frame.bytes(), columns);
+    if (step == .row) return collect_rows(self);
+    // Nobody gets this row, so this is where it is checked.
     assert(step == .go_on);
+    const row = wire.row.Row.parse(frame.body) catch return violate(self);
+    if (row.column_count != columns_expected(self) and self.queue[0].request.kind != .script) return violate(self);
     self.input.drop_messages(frame.bytes());
     return null;
 }
@@ -322,23 +322,26 @@ fn columns_expected(self: *const Connection) usize {
     return description.columns.len;
 }
 
-/// The rows that have arrived whole, from the one at the start of the input on, which has `first_bytes`. A message that
-/// is no row, or that is not right, waits for the next call.
-fn collect_rows(self: *Connection, first_bytes: usize, columns: usize) *const Event {
+/// The rows that have arrived whole, from the one at the start of the input on. A message that is no row waits for the
+/// next call. What the rows hold is checked when the program takes them.
+fn collect_rows(self: *Connection) ?*const Event {
     const messages = self.input.messages();
-    var len = first_bytes;
+    var len: usize = 0;
     // Each pass takes the header of a message at least.
     const body_bytes_max = self.input.body_bytes_max();
     for (0..messages.len / wire.constants.header_bytes + 1) |_| {
-        len += wire.row.whole_len(messages[len..], body_bytes_max, columns) orelse break;
+        len += wire.row.whole_len(messages[len..], body_bytes_max) orelse break;
     }
-    assert(len > 0 and len <= messages.len);
+    // The first row has no count of columns.
+    if (len == 0) return violate(self);
+    assert(len <= messages.len);
     self.rows_bytes = len;
     const part = self.queue[0].progress.part;
     const is_dynamic = self.queue[0].request.parts[part].statement == .dynamic;
     return self.give(.{ .rows = .{
         .part = part,
         .column_type_ids = if (is_dynamic) self.column_type_ids[0..@min(self.column_count, self.column_type_ids.len)] else &.{},
+        .column_count = columns_expected(self),
         .messages = messages[0..len],
     } });
 }

@@ -90,9 +90,10 @@ fn is_time(microseconds: i64) bool {
 }
 
 fn count_from_1970(postgres_microseconds: i64) Timestamp.Error!i64 {
-    if (!is_time(postgres_microseconds)) return postgres_microseconds;
-    const microseconds = std.math.add(i64, postgres_microseconds, constants.postgres_epoch_microseconds) catch return error.TimestampOutOfRange;
-    return if (is_time(microseconds)) microseconds else error.TimestampOutOfRange;
+    // The count from 1970 is larger, so only a late time has none.
+    const end = constants.time_infinity - constants.postgres_epoch_microseconds;
+    if (postgres_microseconds > constants.time_negative_infinity and postgres_microseconds < end) return postgres_microseconds + constants.postgres_epoch_microseconds;
+    return if (is_time(postgres_microseconds)) error.TimestampOutOfRange else postgres_microseconds;
 }
 
 fn count_from_2000(microseconds: i64) Timestamp.Error!i64 {

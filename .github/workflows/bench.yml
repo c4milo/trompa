@@ -1,4 +1,4 @@
-# A branch for one measurement: what a small exchange costs with each way to receive. It is not for main.
+# A branch for one measurement: what a statement costs in the kernel, and why. It is not for main.
 name: bench
 
 on:
@@ -7,7 +7,7 @@ on:
       only:
         description: "The variants of bench/receive_cost/receive_cost.c"
         type: string
-        default: "epoll epoll-attempt epoll-attempt-shot plain plain-flag plain-coop first multi multi-first fixed multi-fixed rfd skip direct direct-multi"
+        default: "epoll-code16 epoll-code128 epoll-code256 epoll-code512 plain-code16 plain-code128 plain-code256 plain-code512"
 
 permissions:
   contents: read
@@ -16,18 +16,39 @@ jobs:
   measure:
     name: receive_cost, machine ${{ matrix.machine }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         machine: [1, 2]
     steps:
       - uses: actions/checkout@v7
-      - name: Measure
+      - uses: ./.github/actions/zig
+      - name: Measure code lines
         env:
           VARIANTS: ${{ inputs.only }}
         run: |
-          lscpu | grep "Model name"; uname -r
+          lscpu | grep "Model name\|L1i\|L2"; uname -r
           gcc -O2 -o receive_cost bench/receive_cost/receive_cost.c
           # shellcheck disable=SC2086 # Each word is a variant.
-          for server in 25 40 60; do python3 bench/receive_cost/run.py ./receive_cost 7 1 1 90 230 $server $VARIANTS; done
+          python3 bench/receive_cost/run.py ./receive_cost 7 1 0 90 230 30 $VARIANTS
+      - name: Install PostgreSQL 18 and libpq
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q postgresql-common
+          echo 'create_main_cluster = false' | sudo tee /etc/postgresql-common/createcluster.conf
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -q postgresql-18 libpq-dev
+      - name: Build
+        run: |
+          mkdir -p out
+          for mode in ReleaseSafe ReleaseFast ReleaseSmall; do
+            sed -i "s/if (release) \.Release[A-Za-z]* else/if (release) .$mode else/" build.zig
+            zig build competitors -Drelease --prefix out/$mode
+          done
+          cc -O2 -o out/libpq_client bench/competitors/libpq/client.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
+      - name: Measure clients
+        run: |
+          python3 bench/receive_cost/clients.py /usr/lib/postgresql/18/bin 7 2 one many -- safe=out/ReleaseSafe/bin/trompa_client \
+            "epoll=env ROTOR_BACKEND=epoll out/ReleaseSafe/bin/trompa_client" fast=out/ReleaseFast/bin/trompa_client \
+            small=out/ReleaseSmall/bin/trompa_client libpq=out/libpq_client
