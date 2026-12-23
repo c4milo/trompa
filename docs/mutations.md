@@ -511,3 +511,21 @@ Run on 2026-12-22, with `zig build verify -- <proof>`. Each one was caught.
 
 Run them in the tree itself. In a copy of the tree with its `.zig-cache`, Zig can find the first tree's
 files, and the proof then passes.
+
+## The model
+
+Run on 2026-12-23, with `zig build tla`, which runs each of them on each push. TLC finds a violation in each one.
+
+| Id | File in `spec/tla/commit_outcome/mutants/` | Change | What is violated |
+| --- | --- | --- | --- |
+| T1 | `cancel_not_awaited.cfg` | the connection takes the next request while a cancel can still act | `CancelHitsItsOwn` |
+| T2 | `failed_cancel_forgotten.cfg` | a cancel whose connection failed counts as one that ended | `CancelHitsItsOwn` |
+| T3 | `failed_cancel_awaited.cfg` | the client waits for the end of a cancel whose connection failed | `EachRequestStarts` |
+| T4 | `statement_behind_begin.cfg` | a statement goes out behind a BEGIN that can fail | `NoFalseLoss` |
+| T5 | `commit_of_a_part.cfg` | a transaction commits though one of its statements did not run | `NoFalseCommit` |
+| T6 | `given_statement_forgotten.cfg` | a lost statement counts as one that never went out | `NoFalseLoss` |
+| T7 | `given_commit_forgotten.cfg` | a lost statement of a transaction does not look at the COMMIT behind it | `NoFalseLoss` |
+| T8 | `tag_not_read.cfg` | the answer ROLLBACK to a COMMIT counts as a commit | `NoFalseCommit` |
+| T9 | `result_is_a_commit.cfg` | the result of a statement counts as its commit | `NoFalseCommit` |
+| T10 | `stop_is_a_loss.cfg` | a request that was stopped counts as one that did not commit | `NoFalseLoss` |
+| T11 | `end_not_seen.cfg` | the client does not see that its session ended | `EachRequestEnds` |

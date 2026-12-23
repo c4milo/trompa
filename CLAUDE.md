@@ -46,6 +46,7 @@ consumer alone.
 
 - A test takes samples, and it is in the file that it tests.
 - A proof covers each input up to a bound. sapo's proofs are in `spec/sapo/`, one file for each module.
+- A TLA+ model covers the order of events between processes. The models are in `spec/tla/`.
 - A reader that a proof covers is a function with one loop at most, and the proof gives that loop an
   invariant (§13).
 - The simulator comes before the code that it tests (§14).
@@ -114,6 +115,9 @@ consumer alone.
   `connection`, `pool`, `tls` or `value`. CI runs it with PostgreSQL 15 to 19.
 - `zig build verify`: sapo's proofs. Run it after a change to a module that `spec/sapo/` covers.
   `zig build verify -- <text>` proves the proofs whose names hold the text.
+- `zig build tla`: the TLA+ models of `spec/tla/`, checked by TLC. It needs Java. Run it after a change to a
+  model, and change the model first when you change a rule of §6 to §8. `zig build tla -- <configuration>...`
+  runs those alone.
 - `zig build fuzz -- [<count> [<first seed>]]`: gives the decoder of `wire` broken messages. Run it for
   an hour after a change to `wire`. `zig build test` runs the first 20,000 seeds.
 - `zig build fuzz-connection -- [<count> [<first seed>]]`: joins a connection with the simulated server,

@@ -59,6 +59,7 @@ trompa needs Zig 0.16.0.
   against real servers.
 - `zig build verify` proves properties of the code for every input, up to a bound, with
   [sapo](https://github.com/c4milo/sapo).
+- `zig build tla` checks a TLA+ model of commits, cancels and lost connections.
 
 [CLAUDE.md](CLAUDE.md) holds the rules of the code.
 

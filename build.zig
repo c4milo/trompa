@@ -10,6 +10,7 @@
 //! - `zig build fuzz` gives the decoder broken messages.
 //! - `zig build fuzz-connection` and `zig build fuzz-pool` run random sessions and random programs.
 //! - `zig build verify` proves the sapo proofs of spec/sapo.
+//! - `zig build tla` checks the TLA+ models of spec/tla. It needs Java.
 //! - `zig build lint-commits` checks the commit messages that this branch adds, and `zig build hooks`
 //!   makes git run that check before each push.
 //!
@@ -40,6 +41,7 @@ const tool_test_roots = [_][]const u8{
     "tools/cognitive_complexity.zig",
     "tools/commit_lint.zig",
     "tools/lint_coverage.zig",
+    "tools/tla.zig",
 };
 
 pub fn build(b: *std.Build) void {
@@ -65,6 +67,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(refused_step);
     add_tool_tests(b, pepegrillo, test_step);
     io.add(b, .{ .target = target, .optimize = optimize, .graph = graph, .test_step = test_step, .narrow_step = add_narrow_test_step(b, "io") });
+    add_tla_step(b, tool_module(b, pepegrillo, "tools/tla.zig"));
     fuzz.add(b, target, test_step);
     test_step.dependOn(commits.add_hook_check(b, pepegrillo_dependency));
     commits.add_lint(b, tool_module(b, pepegrillo, "tools/commit_lint.zig"));
@@ -113,6 +116,16 @@ fn add_tool_tests(b: *std.Build, pepegrillo: *std.Build.Module, test_step: *std.
 
 fn add_narrow_test_step(b: *std.Build, name: []const u8) *std.Build.Step {
     return b.step(b.fmt("test-{s}", .{name}), b.fmt("Run the tests of {s} alone", .{name}));
+}
+
+/// TLC over each configuration of spec/tla, or over those that the arguments name.
+fn add_tla_step(b: *std.Build, module: *std.Build.Module) void {
+    const run = b.addRunArtifact(b.addExecutable(.{ .name = "tla", .root_module = module }));
+    run.setCwd(b.path("."));
+    // The models are no input that the build knows.
+    run.has_side_effects = true;
+    if (b.args) |arguments| run.addArgs(arguments);
+    b.step("tla", "Check the TLA+ models with TLC, which needs Java").dependOn(&run.step);
 }
 
 /// A module for the machine that builds, in Debug: a tool.

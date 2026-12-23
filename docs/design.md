@@ -777,7 +777,7 @@ of the message before it. That is one copy for each byte, and rows are read in p
 | Tool | Covers | Where | When it runs |
 | --- | --- | --- | --- |
 | sapo | the Zig code that runs, for each input | `spec/sapo/`, as in colibri | `zig build verify`, on each push |
-| TLA+ | the order of events between the client, the server, a cancel and a lost connection | `spec/tla/` | its `check.sh`, after each change to the model or to §6 to §8 |
+| TLA+ | the order of events between the client, the server, a cancel and a lost connection | `spec/tla/` | `zig build tla`, on each push |
 
 sapo proves the decoder, for a body of up to 64 bytes:
 
@@ -793,8 +793,19 @@ message, and shows that the next state keeps it. So the invariant holds for a st
 - `not_committed` comes only after an error or a rollback, or when the commit never went out.
 - After an error, only `ReadyForQuery` can follow.
 
-The TLA+ model covers what one process cannot see. TLC looks for a transaction that committed and was
-reported as `not_committed`, for the opposite, and for a cancel that hits another request.
+The TLA+ model covers what one process cannot see: `spec/tla/commit_outcome/`. It holds a client with one
+connection, the server's process, a cancel on a connection of its own, and a network that breaks any of
+them. It is written from §6 to §8 and not from the code. TLC visits each state that it can reach with two
+requests, and with two breaks or two stops. It finds none of these:
+
+- A request that was reported as `not_committed`, and that committed before that or later.
+- A request that was reported as `committed`, and that is not durable as a whole.
+- A cancel that ends another request than its own.
+- A request that never ends, or a client that waits for ever.
+
+A model can also hold because it reaches nothing. So six more runs show that the cases of interest occur, such
+as a server that commits after the client has lost it. Eleven others each break one rule of the client, and TLC
+finds a violation in each.
 
 A probe sized the sapo proofs on small stand-ins for this code, on the machine of §2:
 
@@ -844,7 +855,8 @@ Each step ends when its gate passes. `zig build test` runs the lint first in eve
 10. **PostgreSQL 15 to 19.** Gate: the real servers' checks of §13, over TLS, on each version. Done on
     2026-12-23, on 15.20, 16.16, 17.12, 18.7 and 19.0.
 11. **The model.** A TLA+ model of a commit, a cancel and a lost connection. Gate: TLC finds no
-    `not_committed` for a transaction that committed, and no cancel that hits another request.
+    `not_committed` for a transaction that committed, and no cancel that hits another request. Done on
+    2026-12-23.
 12. **Cost.** Benchmarks, an instruction count for each decode, and a first release.
 
 Steps 1 to 5 and 8 and 9 let another program start against a server without TLS on a development
