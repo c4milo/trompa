@@ -1,7 +1,8 @@
 # What runs on each push to main, on each pull request, and when a person starts it by hand. Each job is
 # the command that a developer runs by hand.
 #
-#   - `test`: `zig build test`, on macOS arm64, Linux x86-64 and Linux arm64, in Debug and ReleaseSafe.
+#   - `test`: `zig build test`, on macOS arm64, Linux x86-64 and Linux arm64, in Debug and ReleaseSafe. On Linux
+#     also the tests of `bench/competitors/`, which need Python alone.
 #   - `servers`: `tools/check_servers.py`, against PostgreSQL 15 to 19 from the PostgreSQL project's packages.
 #   - `verify`: `zig build verify`, the sapo proofs. sapo's build fetches the model checker CBMC.
 #   - `tla`: `zig build tla`, the TLA+ models. The Java of the runner runs TLC, whose SHA-256 is pinned.
@@ -39,6 +40,9 @@ jobs:
         run: zig build test
       - name: ReleaseSafe
         run: zig build test -Drelease
+      - name: The charts of the comparison
+        if: runner.os == 'Linux'
+        run: python3 -B -m unittest discover -s bench/competitors
 
   servers:
     name: PostgreSQL 15 to 19

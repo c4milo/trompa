@@ -3,17 +3,28 @@
 #
 # The runner is the one of colibri's comparison, an arm64 machine with four cores of its own. GitHub has more than one
 # processor there, and one machine is one sample, so the comparison runs on three. The numbers of one machine compare, and
-# no time of one compares with a time of another. The artifact `charts` holds the results and the charts of all three.
-# docs/performance.md says how to put them into the README.
+# no time of one compares with a time of another.
+#
+# The job `charts` runs bench/competitors/publish.py, which draws the charts and shows what changed since the release
+# before. On a release tag it also attaches the results and the charts to the release, writes them into its notes, and
+# puts the charts into the branch `charts`, from which the README shows them.
 name: bench
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   workflow_dispatch:
     inputs:
       quick:
         description: "Measure for one second each, to see that everything works"
+        type: boolean
+        default: false
+      run:
+        description: "Measure nothing, and take the results of this earlier run"
+        type: string
+        default: ""
+      readme:
+        description: "Show the charts in the README, also when this is no release"
         type: boolean
         default: false
 
@@ -28,6 +39,7 @@ env:
 jobs:
   compare:
     name: bench/competitors/compare.py, machine ${{ matrix.machine }}
+    if: ${{ !inputs.run }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     strategy:
@@ -64,21 +76,41 @@ jobs:
           path: results-${{ matrix.machine }}.json
 
   charts:
-    name: bench/competitors/chart.py
+    name: bench/competitors/publish.py
     needs: compare
+    # `compare` does not run when the results are of an earlier run, and this job then runs all the same.
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The tags name the release before.
+          fetch-depth: 0
       - uses: actions/download-artifact@v7
         with:
           pattern: results-*
           path: charts
           merge-multiple: true
-      - name: Draw the charts
+          run-id: ${{ inputs.run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Draw the charts, and publish those of a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MEASURED: ${{ inputs.run || github.run_id }}
+          QUICK: ${{ inputs.quick }}
+          README: ${{ inputs.readme }}
         run: |
-          python3 bench/competitors/chart.py --source "Run $GITHUB_RUN_ID." charts charts/results-*.json
-          cat charts/results.md
+          options=()
+          # A quick run shows only that everything works, so nobody is to read its numbers.
+          if [ "$QUICK" != true ]; then
+            if [ "$GITHUB_REF_TYPE" = tag ]; then options+=(--release "$GITHUB_REF_NAME"); fi
+            if [ "$README" = true ]; then options+=(--readme); fi
+          fi
+          python3 bench/competitors/publish.py "${options[@]}" "$MEASURED" charts
           cat charts/results.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
