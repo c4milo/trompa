@@ -54,6 +54,9 @@ jobs:
         run: |
           python3 bench/competitors/chart.py results.json charts --source "GitHub Actions run $GITHUB_RUN_ID."
           cat charts/results.md >> "$GITHUB_STEP_SUMMARY"
+          # The log is there for a reader who cannot open the artifact.
+          cat charts/results.md
+          python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin)))' < results.json
           mv results.json charts/
       - uses: actions/upload-artifact@v7
         with:
