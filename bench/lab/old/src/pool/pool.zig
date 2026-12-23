@@ -1,0 +1,435 @@
+//! pool: a fixed number of connections to one database, and the requests that wait for them (docs/design.md §4
+//! and §9). It has no socket and no clock. The caller gives the time and starts each operation that `turn` asks
+//! for.
+const std = @import("std");
+const connection = @import("connection");
+const core = @import("core");
+const stdx = @import("stdx");
+const tls = @import("tls");
+const value = @import("value");
+const config_module = @import("config.zig");
+const connection_slot = @import("connection_slot.zig");
+const credential_module = @import("credential.zig");
+const event_module = @import("event.zig");
+const listen_module = @import("pool_listen.zig");
+const log_module = @import("log.zig");
+const pool_state = @import("pool_state.zig");
+const request_slot = @import("request_slot.zig");
+const scram = @import("scram");
+const submit_module = @import("pool_submit.zig");
+const ConnectionSlot = connection_slot.ConnectionSlot;
+const RequestSlot = request_slot.RequestSlot;
+
+pub const constants = @import("constants.zig");
+pub const limits = @import("limits.zig");
+pub const Address = config_module.Address;
+pub const Auth = config_module.Auth;
+pub const Config = config_module.Config;
+pub const ConnectionUrl = @import("connection_url.zig").ConnectionUrl;
+pub const Endpoint = config_module.Endpoint;
+pub const InitError = config_module.InitError;
+pub const Tls = config_module.Tls;
+pub const PasswordError = credential_module.PasswordError;
+pub const TokenError = credential_module.TokenError;
+pub const TokenForm = config_module.TokenForm;
+pub const ConnectCause = connection_slot.ConnectCause;
+pub const Operation = connection_slot.Operation;
+pub const OperationId = connection_slot.OperationId;
+pub const Result = connection_slot.Result;
+pub const BeginOptions = event_module.BeginOptions;
+pub const CopyOptions = event_module.CopyOptions;
+pub const CopyReader = connection.CopyReader;
+pub const Done = event_module.Done;
+pub const Event = event_module.Event;
+pub const Failure = event_module.Failure;
+pub const Flow = event_module.Flow;
+pub const Handle = event_module.Handle;
+pub const ListenError = event_module.ListenError;
+pub const ListenOptions = event_module.ListenOptions;
+pub const EndCause = log_module.EndCause;
+pub const LogEntry = log_module.LogEntry;
+pub const Notification = connection.Notification;
+pub const Now = event_module.Now;
+pub const Position = core.Position;
+pub const RequestOptions = event_module.RequestOptions;
+pub const ServerRole = event_module.ServerRole;
+pub const Span = event_module.Span;
+pub const SubmitError = event_module.SubmitError;
+pub const Transaction = event_module.Transaction;
+pub const ConnectFailure = pool_state.ConnectFailure;
+pub const Status = pool_state.Status;
+pub const ReplicaStatus = pool_state.ReplicaStatus;
+pub const CopyWriter = connection.CopyWriter;
+pub const CopyWriterError = connection.CopyWriterError;
+pub const Rows = @import("rows.zig").Rows;
+pub const RowsError = @import("rows.zig").Error;
+
+/// The sizes of a pool. They are known when the program compiles, so its memory can be static.
+pub const Options = struct {
+    /// Each `Statement` that the program submits by its type.
+    statements: []const type = &.{},
+    /// Those to the primary.
+    connections: usize = 8,
+    /// Those to read-only replicas, for the requests with `.server = .replica`. Each one takes a server of
+    /// `Config.endpoints` that is a standby.
+    replica_connections: usize = 0,
+    /// The requests that the pool holds, those that wait and those that run. A transaction takes one more, for
+    /// its end.
+    requests: usize = 64,
+    /// The parameters of one request, with the SQL when it is known only at run time.
+    request_bytes: usize = 8192,
+    /// The longest message of the server that is kept whole, such as a row.
+    message_bytes: usize = 65_536,
+    /// What one connection keeps for its socket. It holds the longest statement with its parameters.
+    output_bytes: usize = 32_768,
+    /// The connections that log in at one time. A pool with fewer connections has no more than those. As many connections
+    /// to replicas can log in beside them.
+    handshakes: usize = 2,
+    /// The connections that carry a cancel at one time. Another cancel waits.
+    cancels: usize = 1,
+    /// Whether the pool has one more connection, for `listen`. No other request runs there.
+    listener: bool = false,
+    /// The entries of the log that wait for `take_log`. When they are full, new ones are dropped and counted. With zero,
+    /// the pool has no log.
+    log_entries: usize = 64,
+    /// The longest token that `set_token` takes.
+    token_bytes: usize = 8192,
+
+    fn check(comptime self: Options) void {
+        if (self.connections == 0 or self.connections + self.replica_connections > limits.connections_max) @compileError("trompa: a pool has from 1 to `connections_max` connections, with those to replicas");
+        if (self.requests == 0 or self.requests > limits.requests_max) @compileError("trompa: a pool has from 1 to `requests_max` requests");
+        if (self.cancels == 0 or self.cancels > limits.cancels_max) @compileError("trompa: a pool has from 1 to `cancels_max` cancels");
+        if (self.log_entries > limits.log_entries_max) @compileError("trompa: a log has `log_entries_max` entries at most");
+        if (self.handshakes == 0) @compileError("trompa: a pool has a handshake at least");
+        if (self.statements.len > connection.limits.statements_max) @compileError("trompa: a pool has `statements_max` statements at most");
+        if (self.request_bytes < limits.begin_bytes_max) @compileError("trompa: `request_bytes` must hold a BEGIN");
+        if (self.message_bytes < connection.limits.error_field_bytes_max) @compileError("trompa: `message_bytes` must hold an error of the server");
+        if (self.listener) self.check_listener();
+        self.check_output();
+    }
+
+    fn check_output(comptime self: Options) void {
+        var sql_bytes_max: usize = 0;
+        for (self.statements) |S| sql_bytes_max = @max(sql_bytes_max, S.description.sql.len);
+        const longest = sql_bytes_max + self.request_bytes + connection.limits.statement_overhead_bytes_max;
+        const least = output_bytes_least(@max(longest, scram.limits.message_bytes_max));
+        if (self.output_bytes < least) @compileError(std.fmt.comptimePrint("trompa: `output_bytes` must be {d} for these statements", .{least}));
+        if (self.token_bytes == 0 or self.token_bytes > limits.token_bytes_max) @compileError("trompa: a token has from 1 to `token_bytes_max` bytes");
+        const token_least = output_bytes_least(self.token_bytes + connection.limits.token_overhead_bytes_max);
+        if (self.output_bytes < token_least) @compileError(std.fmt.comptimePrint("trompa: `output_bytes` must be {d} for a token of `token_bytes`, or `token_bytes` must be less", .{token_least}));
+    }
+
+    fn check_listener(comptime self: Options) void {
+        if (!self.listener) @compileError("trompa: `listen` needs a pool with `.listener = true`");
+        if (self.request_bytes < limits.channel_request_bytes_max) @compileError("trompa: `request_bytes` must hold the longest LISTEN");
+        if (self.message_bytes < limits.notification_bytes_max) @compileError("trompa: `message_bytes` must hold the longest notification");
+    }
+
+    /// The place of the connection that listens, behind those of the queue.
+    fn listener_index(comptime self: Options) ?u8 {
+        return if (self.listener) self.connections + self.replica_connections else null;
+    }
+};
+
+/// The output that holds messages of `bytes` bytes. They go out together.
+fn output_bytes_least(bytes: usize) usize {
+    return tls.sealed_bytes_max(bytes) + tls.limits.flight_bytes_max;
+}
+
+/// A pool. It does not move after `init`, and `init` needs no other memory. docs/design.md §4 says what each call
+/// promises.
+pub fn Pool(comptime options: Options) type {
+    options.check();
+    const sessions = options.connections + options.replica_connections + @intFromBool(options.listener);
+    const connections = sessions + options.cancels;
+    const primary_rooms: usize = @min(options.handshakes, options.connections);
+    const replica_rooms: usize = @min(options.handshakes, options.replica_connections);
+    const rooms_count = primary_rooms + replica_rooms + options.cancels;
+    const input_bytes = options.message_bytes + tls.limits.record_bytes_max;
+    const cancel_input_bytes = tls.limits.record_bytes_max + limits.cancel_message_bytes_max;
+    const cancel_output_bytes = tls.limits.flight_bytes_max + limits.cancel_message_bytes_max;
+    return struct {
+        const Self = @This();
+
+        /// For trompa alone.
+        internal: struct {
+            state: pool_state.State,
+            connections: [connections]ConnectionSlot,
+            inputs: [sessions][input_bytes]u8,
+            outputs: [sessions][options.output_bytes + constants.buffer_gap_bytes]u8,
+            cancel_inputs: [options.cancels][cancel_input_bytes]u8,
+            cancel_outputs: [options.cancels][cancel_output_bytes]u8,
+            rooms: [rooms_count]tls.Room,
+            is_room_used: [rooms_count]bool,
+            requests: [options.requests]RequestSlot,
+            request_memory: [options.requests][request_bytes + constants.buffer_gap_bytes]u8 align(@alignOf(u32)),
+            log_entries: [options.log_entries]LogEntry,
+            credential: [@max(options.token_bytes, scram.limits.password_bytes_max)]u8,
+        },
+
+        const request_bytes = std.mem.alignForward(usize, options.request_bytes, @alignOf(u32));
+        const statements = descriptions: {
+            var found: [options.statements.len]value.Description = undefined;
+            for (options.statements, &found) |S, *description| description.* = S.description;
+            break :descriptions found;
+        };
+
+        /// The most operations that one `turn` asks for.
+        pub const operations_max: usize = connections * limits.operations_per_connection_max;
+        /// The sockets that the pool has at one time, one for each value of `OperationId.connection`.
+        pub const sockets_max: usize = connections;
+        /// The addresses that it takes from one name.
+        pub const addresses_max: usize = limits.addresses_max;
+        /// The endpoints that `Config` can have.
+        pub const endpoints_max: usize = limits.endpoints_max;
+
+        pub fn init(self: *Self, config: *const Config, crypto: stdx.crypto.Context) InitError!void {
+            for (self.internal.connections[0..sessions], &self.internal.inputs, &self.internal.outputs) |*slot, *input, *output| slot.* = .init(input, output[0..options.output_bytes]);
+            for (self.internal.connections[sessions..], &self.internal.cancel_inputs, &self.internal.cancel_outputs) |*slot, *input, *output| slot.* = .init(input, output);
+            for (&self.internal.requests, &self.internal.request_memory, 0..) |*slot, *memory, index| slot.* = .init(index, memory[0..request_bytes]);
+            return self.internal.state.init(&.{
+                .statements = &statements,
+                .cancels = options.cancels,
+                .listener = comptime options.listener_index(),
+                .replica_count = options.replica_connections,
+                .rooms = &self.internal.rooms,
+                .replica_rooms = replica_rooms,
+                .is_room_used = &self.internal.is_room_used,
+                .requests = &self.internal.requests,
+                .log_entries = &self.internal.log_entries,
+                .credential = &self.internal.credential,
+            }, &self.internal.connections, config, crypto);
+        }
+
+        /// Runs a statement of `Options.statements`.
+        pub fn submit(self: *Self, comptime S: type, parameters: S.Parameters, request: *const RequestOptions, now_ns: u64) SubmitError!Handle {
+            const slot = try submit_module.claim(&self.internal.state, now_ns);
+            var writer: core.Writer = .init(slot.memory);
+            try set_part(slot, 0, S, &parameters, &writer);
+            submit_module.set_statements(slot, 1);
+            return submit_module.add(&self.internal.state, slot, request);
+        }
+
+        /// Runs SQL that is known only at run time. The connection does not keep it prepared.
+        pub fn submit_dynamic(self: *Self, sql: []const u8, values: []const value.Value, request: *const RequestOptions, now_ns: u64) SubmitError!Handle {
+            const slot = try submit_module.claim(&self.internal.state, now_ns);
+            try submit_module.set_dynamic(slot, sql, values);
+            return submit_module.add(&self.internal.state, slot, request);
+        }
+
+        /// Runs several statements in one round trip. They commit together or not at all. `batch` is a tuple with a
+        /// pair for each one: the statement, and its parameters.
+        pub fn submit_batch(self: *Self, batch: anytype, request: *const RequestOptions, now_ns: u64) SubmitError!Handle {
+            comptime if (batch.len == 0 or batch.len > connection.limits.batch_statements_max) @compileError("trompa: a batch has from 1 to `batch_statements_max` statements");
+            const slot = try submit_module.claim(&self.internal.state, now_ns);
+            var writer: core.Writer = .init(slot.memory);
+            inline for (batch, 0..) |pair, index| {
+                const parameters = parameters_of(pair[0], pair[1]);
+                try set_part(slot, index, pair[0], &parameters, &writer);
+            }
+            submit_module.set_statements(slot, batch.len);
+            return submit_module.add(&self.internal.state, slot, request);
+        }
+
+        /// Runs a text of several statements with no parameters, as for a migration. It gives no rows.
+        pub fn submit_script(self: *Self, sql: []const u8, request: *const RequestOptions, now_ns: u64) SubmitError!Handle {
+            const slot = try submit_module.claim(&self.internal.state, now_ns);
+            try submit_module.set_script(slot, sql);
+            return submit_module.add(&self.internal.state, slot, request);
+        }
+
+        /// Fills a table with rows that the program gives. `S` is a `Load`. The program gives them in the
+        /// `copy_writable` events.
+        pub fn submit_load(self: *Self, comptime S: type, copy: *const CopyOptions, now_ns: u64) SubmitError!Handle {
+            comptime check_load(options.output_bytes, S);
+            const slot = try submit_module.claim(&self.internal.state, now_ns);
+            submit_module.set_load(slot, S.sql, &S.check);
+            return submit_module.add_copy(&self.internal.state, slot, copy);
+        }
+
+        /// Runs a COPY of the program's own text, `FROM STDIN` or `TO STDOUT`. The program gives its data in
+        /// `copy_writable` events, or gets that of the server in `copy_data` events.
+        pub fn submit_copy(self: *Self, sql: []const u8, copy: *const CopyOptions, now_ns: u64) SubmitError!Handle {
+            const slot = try submit_module.claim(&self.internal.state, now_ns);
+            try submit_module.set_copy(slot, sql);
+            return submit_module.add_copy(&self.internal.state, slot, copy);
+        }
+
+        /// Listens to a channel until `cancel` or `close`. The pool needs `Options.listener`.
+        pub fn listen(self: *Self, channel: []const u8, listen_options: *const ListenOptions, now_ns: u64) ListenError!Handle {
+            comptime options.check_listener();
+            return listen_module.listen(&self.internal.state, channel, listen_options, now_ns);
+        }
+
+        /// Starts a transaction. The program must end it once, with `commit`, `rollback` or `abandon`.
+        pub fn begin(self: *Self, begin_options: *const BeginOptions, now_ns: u64) SubmitError!Transaction {
+            return submit_module.begin(&self.internal.state, begin_options, now_ns);
+        }
+
+        /// Runs a statement in a transaction. Those that the program submits together go out together.
+        pub fn submit_in(self: *Self, transaction: Transaction, comptime S: type, parameters: S.Parameters, request: *const RequestOptions, now_ns: u64) SubmitError!Handle {
+            const slot = try submit_module.claim(&self.internal.state, now_ns);
+            const owner = try submit_module.find_open(&self.internal.state, transaction);
+            var writer: core.Writer = .init(slot.memory);
+            try set_part(slot, 0, S, &parameters, &writer);
+            submit_module.set_statements(slot, 1);
+            return submit_module.add_in(&self.internal.state, owner, slot, request);
+        }
+
+        pub fn commit(self: *Self, transaction: Transaction, request: *const RequestOptions, now_ns: u64) error{TransactionEnded}!Handle {
+            return submit_module.end(&self.internal.state, transaction, .commit, request, now_ns);
+        }
+
+        pub fn rollback(self: *Self, transaction: Transaction, request: *const RequestOptions, now_ns: u64) error{TransactionEnded}!Handle {
+            return submit_module.end(&self.internal.state, transaction, .rollback, request, now_ns);
+        }
+
+        /// Rolls back, and gives no event for that. A transaction that has ended is no error here.
+        pub fn abandon(self: *Self, transaction: Transaction, now_ns: u64) void {
+            submit_module.abandon(&self.internal.state, transaction, now_ns);
+        }
+
+        /// Ends a request early. Its final event still comes, and it can say that the request ran. False when the
+        /// request has ended.
+        pub fn cancel(self: *Self, handle: Handle, now_ns: u64) bool {
+            return submit_module.cancel(&self.internal.state, handle, now_ns);
+        }
+
+        /// Lets the pool read the next rows of a request with a manual flow, or give the next event of a COPY. False when
+        /// the request has ended.
+        pub fn more(self: *Self, handle: Handle) bool {
+            return submit_module.more(&self.internal.state, handle);
+        }
+
+        /// Whether a request goes on, so that `take` has an event later. A caller asks when `take` gives null. A
+        /// transaction that the program has not ended is no request.
+        pub fn has_requests(self: *const Self) bool {
+            return self.internal.state.has_requests();
+        }
+
+        /// The next event, or null. The slices of the last event are not valid after this.
+        pub fn take(self: *Self) ?Event {
+            return self.internal.state.take();
+        }
+
+        /// The next entry of the log, or null. The program can keep it.
+        pub fn take_log(self: *Self) ?LogEntry {
+            return self.internal.state.log.take();
+        }
+
+        /// Changes the password of each login that starts from now on. The sessions that run go on. It is also the answer to
+        /// `credential_wanted`.
+        pub fn set_password(self: *Self, password: []const u8) PasswordError!void {
+            return self.internal.state.set_password(password);
+        }
+
+        /// The same with a token. When `valid_until_ns` has passed, the pool asks for another one at the next login. With
+        /// null, it keeps the token until the server refuses it.
+        pub fn set_token(self: *Self, token: []const u8, valid_until_ns: ?u64) TokenError!void {
+            return self.internal.state.set_token(token, options.token_bytes, valid_until_ns);
+        }
+
+        pub fn status(self: *const Self) Status {
+            return self.internal.state.status();
+        }
+
+        /// Whether an endpoint is a name, so that the caller must run `resolve`.
+        pub fn has_names(self: *const Self) bool {
+            return self.internal.state.has_names();
+        }
+
+        /// Ends each request and each connection. `closed` says when the last socket is gone, and until then `turn`
+        /// has work. The final events of the requests wait for `take`.
+        pub fn close(self: *Self, now_ns: u64) void {
+            self.internal.state.close(now_ns);
+        }
+
+        pub fn closed(self: *const Self) bool {
+            return self.internal.state.is_closed();
+        }
+
+        /// Writes the operations that the pool needs now, and returns their count. The caller starts each of them,
+        /// and says how it ended with `complete`. With room for `operations_max`, none waits.
+        pub fn turn(self: *Self, now: Now, operations: []Operation) usize {
+            return self.internal.state.turn(now, operations);
+        }
+
+        pub fn complete(self: *Self, id: OperationId, result: *const Result, now: Now) void {
+            self.internal.state.complete(id, result, now.monotonic_ns);
+        }
+
+        /// The time when `take` has an event or `turn` has work, if nothing completes before. Null for no such time.
+        /// The caller asks after a `turn`, and waits only when the time is still to come.
+        pub fn deadline(self: *const Self) ?u64 {
+            return self.internal.state.deadline();
+        }
+
+        fn set_part(slot: *RequestSlot, index: usize, comptime S: type, parameters: *const S.Parameters, writer: *core.Writer) SubmitError!void {
+            const start = writer.index;
+            S.write_parameters(writer, parameters) catch |err| return submit_module.submit_error(err);
+            slot.parts[index] = .{
+                .statement = .{ .declared = comptime index_of(options.statements, S) },
+                .parameters = .{ .count = S.description.parameters.len, .bytes = writer.written()[start..] },
+            };
+        }
+    };
+}
+
+fn check_load(comptime output_bytes: usize, comptime S: type) void {
+    const least = output_bytes_least(S.sql.len + connection.limits.statement_overhead_bytes_max);
+    if (output_bytes < least) @compileError("trompa: `output_bytes` is too small for this load");
+}
+
+/// The place of a statement in `Options.statements`.
+fn index_of(comptime statements: []const type, comptime S: type) u8 {
+    for (statements, 0..) |Declared, index| {
+        if (Declared == S) return index;
+    }
+    @compileError("trompa: the statement is not in `Options.statements`: " ++ S.description.sql);
+}
+
+/// The parameters of one statement of a batch. A tuple keeps the type of a literal, which is not the one of the
+/// statement. So this copies each field, and a field that is not there has its default.
+fn parameters_of(comptime S: type, given: anytype) S.Parameters {
+    if (@TypeOf(given) == S.Parameters) return given;
+    inline for (comptime std.meta.fieldNames(@TypeOf(given))) |name| {
+        if (!@hasField(S.Parameters, name)) @compileError("trompa: a statement of a batch has no parameter `" ++ name ++ "`: " ++ S.description.sql);
+    }
+    var parameters: S.Parameters = undefined;
+    inline for (@typeInfo(S.Parameters).@"struct".fields) |field| {
+        if (@hasField(@TypeOf(given), field.name)) {
+            @field(parameters, field.name) = @field(given, field.name);
+        } else {
+            @field(parameters, field.name) = field.defaultValue() orelse @compileError("trompa: a statement of a batch lacks the parameter `" ++ field.name ++ "`: " ++ S.description.sql);
+        }
+    }
+    return parameters;
+}
+
+comptime {
+    // This runs the comptime block of `value`, which the C of stdx needs.
+    _ = value;
+}
+
+test "a statement of a batch has the defaults of its parameters" {
+    const S = value.Statement("SELECT $1, $2", struct { id: i64, name: []const u8 = "none" }, struct {});
+    try std.testing.expectEqualDeep(S.Parameters{ .id = 1 }, parameters_of(S, .{ .id = 1 }));
+    try std.testing.expectEqualDeep(S.Parameters{ .id = 1, .name = "x" }, parameters_of(S, .{ .id = 1, .name = "x" }));
+}
+
+test {
+    _ = config_module;
+    _ = @import("connection_set.zig");
+    _ = @import("connection_url.zig");
+    _ = @import("connections.zig");
+    _ = credential_module;
+    _ = event_module;
+    _ = listen_module;
+    _ = log_module;
+    _ = request_slot;
+    _ = @import("reconnect.zig");
+    _ = @import("replica_choice.zig");
+    _ = @import("pool_replica.zig");
+    _ = @import("pool_position.zig");
+    _ = @import("rows.zig");
+}

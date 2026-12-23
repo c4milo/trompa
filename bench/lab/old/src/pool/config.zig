@@ -1,0 +1,228 @@
+//! What a program says of its server, and how long the pool waits for each thing (docs/design.md §9 and §10).
+const std = @import("std");
+const scram = @import("scram");
+const tls = @import("tls");
+const constants = @import("constants.zig");
+const limits = @import("limits.zig");
+
+pub const Address = @import("core").Address;
+
+pub const Endpoint = struct {
+    host: union(enum) { name: []const u8, address: Address },
+    port: u16 = constants.port,
+    /// The DNS name that the certificate must carry, when it is not `host`.
+    server_name: ?[]const u8 = null,
+
+    pub fn certificate_name(self: *const Endpoint) ?[]const u8 {
+        return self.server_name orelse switch (self.host) {
+            .name => |name| name,
+            .address => null,
+        };
+    }
+};
+
+/// How the program and the server prove who they are.
+pub const Auth = union(enum) {
+    /// The server takes the user with no question, and proves nothing. The program writes this word itself.
+    trust,
+    scram: struct {
+        /// Null: the pool asks the program with a `credential_wanted` event, and `set_password` is the answer.
+        password: ?[]const u8,
+        /// Whether to refuse a server that does not bind the login to its certificate.
+        is_binding_required: bool = false,
+        iterations_min: u32 = scram.constants.iterations_min_default,
+        iterations_max: u32 = scram.constants.iterations_max_default,
+    },
+    /// The program shows what another service gave it. The pool asks for it with a `credential_wanted` event, and
+    /// `set_token` is the answer. The server proves itself with its certificate alone, so this needs TLS.
+    token: struct { form: TokenForm },
+};
+
+/// How a token goes to the server. In both forms, a server that gets it can use it as the program does.
+pub const TokenForm = enum {
+    /// As a token of OAuth 2.0, with the SASL mechanism OAUTHBEARER (RFC 7628). PostgreSQL has it since version 18.
+    oauth,
+    /// In the place of a password. The servers of cloud providers take their tokens so, and it is how a server asks that
+    /// checks a password with PAM or LDAP.
+    password_in_clear_text,
+};
+
+/// How the program knows that the server is the right one.
+pub const Tls = union(enum) {
+    /// The certificate reaches one of the anchors, is valid now, and carries the name of the endpoint. When
+    /// there are pins, a certificate of the chain must also have one of these keys.
+    verify: struct { anchors: []const tls.Anchor, pins: []const tls.Pin = &.{} },
+    /// The server has one of these keys, and its certificate can say anything else.
+    pins: struct { pins: []const tls.Pin },
+    /// Everyone on the way can read and change all. The program writes this word itself.
+    cleartext,
+};
+
+/// Each slice stays where it is until the pool has closed, but for the password, which the pool copies.
+pub const Config = struct {
+    /// The pool stays with the one that works, and tries the next one when it fails. A connection to a replica takes each
+    /// endpoint that is one. So each replica needs an endpoint of its own.
+    endpoints: []const Endpoint,
+    user: []const u8,
+    /// Null for the database that has the name of the user.
+    database: ?[]const u8 = null,
+    application_name: []const u8 = "",
+    auth: Auth,
+    tls: Tls,
+    tls_start: tls.Start = .request,
+    /// Which servers the pool takes. A primary is one that takes writes.
+    require: enum { primary, any } = .primary,
+    /// Who answers a request for a replica while no replica works. `wait` keeps it until one works or until its deadline.
+    without_replica: enum { use_primary, wait } = .use_primary,
+    protocol_min: enum(u32) { v3_0 = 0x0003_0000, v3_2 = 0x0003_0002 } = .v3_0,
+    /// The server ends a statement that takes longer, also when this program has died. Zero sets no limit.
+    statement_timeout_ms: u32 = constants.statement_timeout_ms_default,
+    /// For each address.
+    connect_ns: u64 = constants.connect_ns_default,
+    /// From the TCP connection to the first request.
+    startup_ns: u64 = constants.startup_ns_default,
+    /// How long a request that was canceled can wait for the server's answer. Then its connection closes.
+    cancel_wait_ns: u64 = constants.cancel_wait_ns_default,
+    idle_probe_ns: u64 = constants.idle_probe_ns_default,
+    probe_wait_ns: u64 = constants.probe_wait_ns_default,
+    connection_age_ns: u64 = constants.connection_age_ns_default,
+    backoff_ns_min: u64 = constants.backoff_ns_min_default,
+    backoff_ns_max: u64 = constants.backoff_ns_max_default,
+
+    pub fn check(self: *const Config) InitError!void {
+        if (self.endpoints.len == 0 or self.endpoints.len > limits.endpoints_max) return error.InvalidEndpoints;
+        for (self.endpoints) |*endpoint| try self.check_endpoint(endpoint);
+        try self.check_texts();
+        try self.check_waits();
+        switch (self.auth) {
+            .trust => {},
+            .scram => |*login| {
+                if (login.password) |password| try scram.check_password(password);
+                if (login.iterations_min == 0 or login.iterations_min > login.iterations_max) return error.InvalidLimit;
+            },
+            .token => if (self.tls == .cleartext) return error.TokenNeedsTls,
+        }
+    }
+
+    /// The same, for a pool that has `count` connections to replicas.
+    pub fn check_replicas(self: *const Config, count: usize) InitError!void {
+        if (count > 0 and self.require == .any) return error.ReplicaNeedsPrimary;
+        if (count == 0 and self.without_replica == .wait) return error.MissingReplicaConnections;
+    }
+
+    fn check_texts(self: *const Config) InitError!void {
+        if (self.user.len == 0) return error.InvalidText;
+        for ([_][]const u8{ self.user, self.database orelse "", self.application_name }) |text| {
+            if (std.mem.indexOfScalar(u8, text, 0) != null) return error.InvalidText;
+        }
+    }
+
+    fn check_waits(self: *const Config) InitError!void {
+        if (self.backoff_ns_min == 0 or self.backoff_ns_min > self.backoff_ns_max) return error.InvalidLimit;
+        for ([_]u64{ self.connect_ns, self.startup_ns, self.cancel_wait_ns, self.idle_probe_ns, self.probe_wait_ns, self.connection_age_ns }) |wait_ns| {
+            if (wait_ns == 0) return error.InvalidLimit;
+        }
+    }
+
+    fn check_endpoint(self: *const Config, endpoint: *const Endpoint) InitError!void {
+        switch (endpoint.host) {
+            .name => |name| if (name.len == 0 or name.len > limits.host_bytes_max) return error.InvalidEndpoints,
+            .address => {},
+        }
+        if (self.tls == .verify and endpoint.certificate_name() == null) return error.MissingServerName;
+    }
+
+    /// What a TLS session with `endpoint` trusts. Null in cleartext.
+    pub fn trust(self: *const Config, endpoint: *const Endpoint) ?tls.Trust {
+        return switch (self.tls) {
+            .cleartext => null,
+            .verify => |*verify| .{ .verify = .{ .anchors = verify.anchors, .pins = verify.pins, .server_name = endpoint.certificate_name().? } },
+            .pins => |*pinned| .{ .pins = .{ .pins = pinned.pins, .server_name = endpoint.certificate_name() } },
+        };
+    }
+};
+
+pub const InitError = error{
+    /// No endpoint, more than `endpoints_max`, or a name that is empty or too long.
+    InvalidEndpoints,
+    /// An endpoint is an address, and nothing says which name its certificate must carry.
+    MissingServerName,
+    /// The user is empty, or a text holds a zero byte.
+    InvalidText,
+    /// A wait is zero, or a least value is more than its most.
+    InvalidLimit,
+    /// There is no anchor and no pin, or too many, or the name of a server is no DNS name.
+    InvalidTls,
+    /// The texts of the startup message do not fit in `output_bytes`.
+    TextsTooLong,
+    PasswordNotAscii,
+    PasswordTooLong,
+    /// `Config.auth` is `token`, and `Config.tls` is `cleartext`.
+    TokenNeedsTls,
+    /// The pool has connections to replicas, and `Config.require` is `any`, so that it does not know a primary.
+    ReplicaNeedsPrimary,
+    /// `Config.without_replica` is `wait`, and the pool has no connection to a replica.
+    MissingReplicaConnections,
+};
+
+// Tests.
+
+const testing = std.testing;
+const address: Address = .{ .family = .ipv4, .bytes = @splat(0) };
+
+fn cleartext(endpoints: []const Endpoint) Config {
+    return .{ .endpoints = endpoints, .user = "app", .auth = .trust, .tls = .cleartext };
+}
+
+test "a configuration that cannot work is refused" {
+    const named = [_]Endpoint{.{ .host = .{ .name = "db.test" } }};
+    const good = cleartext(&named);
+    try good.check();
+    try testing.expectError(error.InvalidEndpoints, cleartext(&.{}).check());
+    try testing.expectError(error.InvalidEndpoints, cleartext(&(named ** (limits.endpoints_max + 1))).check());
+    try testing.expectError(error.InvalidEndpoints, cleartext(&.{.{ .host = .{ .name = "" } }}).check());
+    try testing.expectError(error.InvalidEndpoints, cleartext(&.{.{ .host = .{ .name = "a" ** (limits.host_bytes_max + 1) } }}).check());
+    inline for (.{
+        .{ "user", "", error.InvalidText },
+        .{ "user", "a\x00b", error.InvalidText },
+        .{ "database", "a\x00b", error.InvalidText },
+        .{ "application_name", "\x00", error.InvalidText },
+        .{ "auth", Auth{ .scram = .{ .password = "é" } }, error.PasswordNotAscii },
+        .{ "auth", Auth{ .scram = .{ .password = null, .iterations_min = 0 } }, error.InvalidLimit },
+        .{ "auth", Auth{ .token = .{ .form = .oauth } }, error.TokenNeedsTls },
+        .{ "auth", Auth{ .scram = .{ .password = "a", .iterations_min = 2, .iterations_max = 1 } }, error.InvalidLimit },
+        .{ "backoff_ns_min", 0, error.InvalidLimit },
+        .{ "backoff_ns_max", 1, error.InvalidLimit },
+        .{ "connect_ns", 0, error.InvalidLimit },
+        .{ "cancel_wait_ns", 0, error.InvalidLimit },
+    }) |case| {
+        var config = good;
+        @field(config, case[0]) = case[1];
+        try testing.expectError(case[2], config.check());
+    }
+}
+
+test "a pool with replicas knows its primary, and one without them waits for none" {
+    var config = cleartext(&.{});
+    try config.check_replicas(0);
+    try config.check_replicas(1);
+    config.require = .any;
+    try config.check_replicas(0);
+    try testing.expectError(error.ReplicaNeedsPrimary, config.check_replicas(1));
+    config.require = .primary;
+    config.without_replica = .wait;
+    try config.check_replicas(1);
+    try testing.expectError(error.MissingReplicaConnections, config.check_replicas(0));
+}
+
+test "an endpoint that is an address must say the name of its certificate" {
+    var config = cleartext(&.{.{ .host = .{ .address = address } }});
+    try config.check();
+    config.tls = .{ .verify = .{ .anchors = &.{} } };
+    try testing.expectError(error.MissingServerName, config.check());
+    config.endpoints = &.{.{ .host = .{ .address = address }, .server_name = "db.test" }};
+    try config.check();
+    try testing.expectEqualStrings("db.test", config.trust(&config.endpoints[0]).?.verify.server_name);
+    config.tls = .{ .pins = .{ .pins = &.{} } };
+    try testing.expectEqualStrings("db.test", config.trust(&config.endpoints[0]).?.pins.server_name.?);
+}
