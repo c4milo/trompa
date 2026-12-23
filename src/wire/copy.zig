@@ -1,6 +1,5 @@
-//! The start of a COPY (protocol.sgml, "CopyInResponse", "CopyOutResponse" and "CopyBothResponse"). The
-//! first version runs no COPY (docs/design.md §15 decision 14). It reads the messages to refuse one and
-//! to keep the connection.
+//! The start of a COPY (protocol.sgml, "CopyInResponse", "CopyOutResponse" and "CopyBothResponse"), and the
+//! binary format of its data (docs/specs/copy.sgml, "Binary Format").
 const std = @import("std");
 const core = @import("core");
 const constants = @import("constants.zig");
@@ -23,6 +22,11 @@ pub const CopyStart = struct {
         return .{ .format = format, .column_count = column_count };
     }
 };
+
+/// What the data starts with: the signature, no flags, and no bytes of an extension.
+pub const binary_header = "PGCOPY\n\xff\r\n\x00" ++ "\x00\x00\x00\x00" ++ "\x00\x00\x00\x00";
+/// What stands behind the last row, in place of the count of its fields.
+pub const binary_trailer = "\xff\xff";
 
 // Tests.
 

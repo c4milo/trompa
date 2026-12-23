@@ -13,9 +13,12 @@ const session = @import("session.zig");
 pub const Tag = enum(u8) {
     bind = 'B',
     close = 'C',
+    copy_data = 'd',
+    copy_done = 'c',
     copy_fail = 'f',
     describe = 'D',
     execute = 'E',
+    flush = 'H',
     parse = 'P',
     query = 'Q',
     sasl_response = 'p',
@@ -165,9 +168,29 @@ pub fn sync(writer: *Writer) Writer.Error!void {
     message.end();
 }
 
+/// "Flush": asks for the answers to what came before. It ends no request.
+pub fn flush(writer: *Writer) Writer.Error!void {
+    const message = try Open.begin(writer, .flush);
+    message.end();
+}
+
 /// "Terminate": the client ends the session.
 pub fn terminate(writer: *Writer) Writer.Error!void {
     const message = try Open.begin(writer, .terminate);
+    message.end();
+}
+
+/// "CopyData": a part of the data that a COPY asks for. A part needs no relation to the rows.
+pub fn copy_data(writer: *Writer, data: []const u8) Writer.Error!void {
+    const message = try Open.begin(writer, .copy_data);
+    errdefer message.discard();
+    try writer.put(data);
+    message.end();
+}
+
+/// "CopyDone": the data ends here.
+pub fn copy_done(writer: *Writer) Writer.Error!void {
+    const message = try Open.begin(writer, .copy_done);
     message.end();
 }
 
@@ -227,6 +250,12 @@ test "the messages of a statement" {
     try expect_written("E\x00\x00\x00\x09\x00\x00\x00\x00\x00", execute, .{});
     try expect_written("S\x00\x00\x00\x04", sync, .{});
     try expect_written("X\x00\x00\x00\x04", terminate, .{});
+}
+
+test "the messages of a copy" {
+    try expect_written("H\x00\x00\x00\x04", flush, .{});
+    try expect_written("d\x00\x00\x00\x06\x00a", copy_data, .{"\x00a"});
+    try expect_written("c\x00\x00\x00\x04", copy_done, .{});
     try expect_written("f\x00\x00\x00\x07no\x00", copy_fail, .{"no"});
 }
 
