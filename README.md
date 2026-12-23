@@ -419,27 +419,26 @@ design](docs/design.md#4-the-public-api) has the rules.
 
 ## Performance
 
-trompa is about as fast as libpq, PostgreSQL's own library in C. `bench/competitors/` runs trompa and seven other
-libraries against one PostgreSQL 18 server on the same machine, with one core for each library:
+`bench/competitors/` runs trompa and seven other libraries against one PostgreSQL 18 server on the same machine, with
+one core for each library. Each release measures them again on three machines. These are the newest charts, also where
+another library is faster than trompa:
 
-- **CPU time.** trompa is level with libpq for 100 rows, and it needs the least over TLS. It loses in these places:
-  - For a single statement, pg.zig needs 19% less, libpq 17% and tokio-postgres 7%.
-  - For 100 rows, pg.zig needs 34% less.
-  - For a batch, libpq needs 7% less.
-  - For a load of 1,000 rows with COPY, libpq needs 17% less. The other libraries need at least 58% more than trompa.
-- **Throughput.** For most work, the server reaches its limit before the fast libraries reach theirs. So these come
-  close to each other, and the chart marks them with ≥.
+<p>
+<img width="410" alt="CPU time of a statement in each library, compared with trompa" src="https://raw.githubusercontent.com/c4milo/trompa/charts/cpu.svg">
+<img width="410" alt="Statements a second on one core with each library" src="https://raw.githubusercontent.com/c4milo/trompa/charts/throughput.svg">
+<img width="410" alt="Time of a statement at a fixed rate with each library" src="https://raw.githubusercontent.com/c4milo/trompa/charts/latency.svg">
+</p>
 
-![CPU time of a statement in each library](docs/images/performance-cpu.svg)
+- **CPU time** is what the library costs your program. Here the libraries compare best.
+- **Statements a second** are limited by the server for the fast libraries. The chart shows those as pale bars, which
+  do not say which library is faster.
+- **The time of a statement** is what a caller waits for, at a rate that every library held.
+- **The change since the release before** is a dashed line at trompa's last value. A green arrow marks a number that
+  became better by 5% or more on every machine, and a red arrow one that became worse.
 
-![Statements a second on one core with each library](docs/images/performance-throughput.svg)
-
-> [!NOTE]
-> The latency is being measured again, so its chart is not here. The first test was not fair to tokio-postgres, pgx,
-> pg.zig and asyncpg, and showed them slower than they are.
-
+[The tables](https://github.com/c4milo/trompa/blob/charts/results.md) have each number.
 [docs/performance.md](docs/performance.md) says what each program does, what the numbers do not say, and how to measure
-them again. [docs/performance-results.md](docs/performance-results.md) has each number.
+them again.
 
 ## Documentation
 

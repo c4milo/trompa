@@ -2,8 +2,8 @@
 
 `bench/competitors/` runs trompa and seven other libraries against one real server, and measures the same work with
 each of them. This page says what is measured and how, so that you can judge the numbers or measure them again. The
-[README](../README.md#performance) shows the charts, and [performance-results.md](performance-results.md) has each
-number.
+[README](../README.md#performance) shows the charts, and
+[the tables](https://github.com/c4milo/trompa/blob/charts/results.md) have each number.
 
 Each number is of one machine, one version of each library, and the work below. Your program does other work, so
 measure it too.
@@ -90,10 +90,32 @@ python3 bench/competitors/chart.py charts results.json
 It takes about 45 minutes. `--quick` takes about 5, and shows only that everything works. `--only` and `--panel` choose
 a library and a kind of work.
 
-`chart.py` takes the results of more than one machine. The workflow [bench.yml](../.github/workflows/bench.yml) does the
-same on three of GitHub's arm64 machines, on each release tag and by hand. Its artifact `charts` holds the results, the
-tables and the charts. The charts of the README are the files `docs/images/performance-*.svg`, and the tables are
-`docs/performance-results.md`.
+`chart.py` takes the results of more than one machine. With `--previous <file>`, the results of an earlier release, it
+also shows what changed.
+
+## The charts of each release
+
+The workflow [bench.yml](../.github/workflows/bench.yml) measures each release tag on three of GitHub's arm64 machines.
+Then `bench/competitors/publish.py` compares trompa with the release before, and puts the charts in three places:
+
+- The branch `charts`, which has one commit. The README shows the charts from there.
+- The files of the release: the results of each machine, the tables and the charts.
+- The notes of the release. They show the charts of that release also after the next one is out.
+
+A change since the release before is shown like this:
+
+- A dashed line is at trompa's value in the release before.
+- An arrow says that the number moved by 5% or more, and by how much. It is there only when every machine is past every
+  machine of the release before by that much, because two machines of one kind differ by a few percent.
+- The first table of `results.md` has each number of both releases, also those that did not move.
+- Two processors do not compare, and neither do two ways to measure. When the processor or the method is another one,
+  the chart shows no change. `METHOD` in `compare.py` numbers the method, and a change of what is measured raises it.
+
+By hand, `readme` shows the charts of `main` in the README, and `run` draws the results of an earlier run again:
+
+```bash
+gh workflow run bench.yml -f run=<number of the run> -f readme=true
+```
 
 ## trompa alone
 
