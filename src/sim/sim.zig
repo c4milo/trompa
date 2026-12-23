@@ -11,6 +11,7 @@ pub const server_message = @import("server_message.zig");
 pub const server = @import("server.zig");
 pub const server_copy = @import("server_copy.zig");
 pub const server_login = @import("server_login.zig");
+pub const server_token = @import("server_token.zig");
 pub const session = @import("session.zig");
 pub const stream = @import("stream.zig");
 pub const tls_server = @import("tls_server.zig");
@@ -33,6 +34,7 @@ test {
     _ = server_copy;
     _ = @import("server_listen.zig");
     _ = server_login;
+    _ = server_token;
     _ = stream;
     _ = @import("server_run.zig");
     _ = @import("server_recording_test.zig");

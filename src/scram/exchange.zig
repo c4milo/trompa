@@ -55,8 +55,9 @@ pub const Mechanism = enum { scram_sha_256, scram_sha_256_plus };
 
 pub const Options = struct {
     crypto: stdx.crypto.Context,
-    /// The caller checked it with `check_password`, and keeps it until the keys are ready.
-    password: []const u8,
+    /// The caller checked it with `check_password`. It can change it until the server's first message comes, which is
+    /// when the exchange reads it.
+    password: *const []const u8,
     /// The keys of earlier logins with the same password.
     cache: *KeyCache,
     /// Whether to refuse a server that does not bind the login to its certificate.
@@ -98,7 +99,6 @@ pub const Exchange = struct {
 
     pub fn init(options: *const Options) Exchange {
         assert(options.iterations_min > 0 and options.iterations_min <= options.iterations_max);
-        assert(options.password.len <= limits.password_bytes_max);
         var self: Exchange = .{ .options = options.* };
         _ = scram.base64_encode(&self.client_nonce, &options.entropy) catch unreachable;
         return self;
@@ -151,7 +151,9 @@ pub const Exchange = struct {
             self.keys = keys;
             self.stage = .derived;
         } else {
-            self.derivation = .init(self.options.crypto, self.options.password, salt, first.iterations);
+            const password = self.options.password.*;
+            assert(password.len <= limits.password_bytes_max);
+            self.derivation = .init(self.options.crypto, password, salt, first.iterations);
             self.stage = .deriving;
         }
     }

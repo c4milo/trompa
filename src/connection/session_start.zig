@@ -6,6 +6,7 @@ const core = @import("core");
 const wire = @import("wire");
 const limits = @import("limits.zig");
 const scram = @import("scram");
+const server_error = @import("server_error.zig");
 const tls = @import("tls");
 const Authentication = wire.authentication.Authentication;
 const Setting = wire.session.Setting;
@@ -16,6 +17,34 @@ pub const Login = union(enum) {
     trust,
     /// The memory of one login. The caller keeps it until the session has started or closed.
     scram: *scram.Exchange,
+    /// A token of OAuth, which goes to the server as it is.
+    oauth: Bearer,
+    /// A password, or a token in its place, which goes to the server as it is. It holds no zero byte.
+    clear_text: *const []const u8,
+};
+
+/// The caller can change the token until the login has sent it. It has checked each byte of it.
+pub const Bearer = struct {
+    token: *const []const u8,
+    /// Where the login puts what a server says that refuses the token.
+    demand: *TokenDemand,
+};
+
+/// Which token the server wants: JSON with the issuer and the scope (RFC 7628 §3.2.2).
+pub const TokenDemand = struct {
+    bytes: [limits.token_demand_bytes_max]u8 = undefined,
+    count: usize = 0,
+
+    pub fn store(self: *TokenDemand, text: []const u8) void {
+        const kept = server_error.whole_characters(text, self.bytes.len);
+        @memcpy(self.bytes[0..kept.len], kept);
+        self.count = kept.len;
+    }
+
+    /// Null when no server said so.
+    pub fn view(self: *const TokenDemand) ?[]const u8 {
+        return if (self.count == 0) null else self.bytes[0..self.count];
+    }
 };
 
 /// What carries the messages.
@@ -97,8 +126,7 @@ pub const StoredKey = struct {
 };
 
 pub const SessionStart = struct {
-    /// `challenged`, `deriving`, `proved` and `verified` are the steps of SCRAM (RFC 5802 §5).
-    stage: enum { authenticating, challenged, deriving, proved, verified, greeting, started } = .authenticating,
+    stage: Stage = .authenticating,
     options: Options = .{ .security = .cleartext, .login = .trust, .user = "" },
     login: Login = .trust,
     /// What the connection is for, when it is no session. The slice stays where it is.
@@ -110,12 +138,34 @@ pub const SessionStart = struct {
     version: u32 = wire.constants.protocol_3_2,
     refusal: Refusal = .protocol,
 
-    const Due = struct { mechanism: ?scram.Mechanism, data: []const u8 };
+    const Stage = enum {
+        authenticating,
+        // The steps of SCRAM (RFC 5802 §5).
+        challenged,
+        deriving,
+        proved,
+        verified,
+        /// The server has the token or the password.
+        credential_sent,
+        /// The server refused the token, and ends the login with an error.
+        token_refused,
+        greeting,
+        started,
+    };
+
+    const Due = union(enum) {
+        first: struct { mechanism: scram.Mechanism, data: []const u8 },
+        next: []const u8,
+        token,
+        password,
+    };
 
     pub fn init(options: *const Options) SessionStart {
         const self: SessionStart = .{ .options = options.*, .login = options.login };
         assert(options.user.len > 0);
         assert(options.protocol_min <= self.version);
+        const is_clear = options.login == .oauth or options.login == .clear_text;
+        assert(!is_clear or options.security == .tls);
         return self;
     }
 
@@ -142,14 +192,26 @@ pub const SessionStart = struct {
             self.is_startup_due = false;
         }
         const due = self.due orelse return;
-        if (due.mechanism) |mechanism| {
-            const name = switch (mechanism) {
-                .scram_sha_256 => wire.constants.mechanism_scram_sha_256,
-                .scram_sha_256_plus => wire.constants.mechanism_scram_sha_256_plus,
-            };
-            wire.client.sasl_initial_response(writer, name, due.data) catch |err| return no_room(err);
-        } else try wire.client.sasl_response(writer, due.data);
+        self.write_login(writer, &due) catch |err| return no_room(err);
         self.due = null;
+    }
+
+    fn write_login(self: *const SessionStart, writer: *core.Writer, due: *const Due) core.Writer.StringError!void {
+        switch (due.*) {
+            .first => |*first| {
+                const name = switch (first.mechanism) {
+                    .scram_sha_256 => wire.constants.mechanism_scram_sha_256,
+                    .scram_sha_256_plus => wire.constants.mechanism_scram_sha_256_plus,
+                };
+                try wire.client.sasl_initial_response(writer, name, &.{first.data});
+            },
+            .next => |data| try wire.client.sasl_response(writer, data),
+            .token => {
+                const parts = [_][]const u8{ wire.constants.oauth_token_prefix, self.login.oauth.token.*, wire.constants.oauth_token_suffix };
+                try wire.client.sasl_initial_response(writer, wire.constants.mechanism_oauthbearer, &parts);
+            },
+            .password => try wire.client.password(writer, self.login.clear_text.*),
+        }
     }
 
     /// The texts were checked before, so only the room can be missing.
@@ -169,7 +231,7 @@ pub const SessionStart = struct {
     }
 
     fn prove(self: *SessionStart) void {
-        self.due = .{ .mechanism = null, .data = self.login.scram.write_final() };
+        self.due = .{ .next = self.login.scram.write_final() };
         self.stage = .proved;
     }
 
@@ -188,7 +250,7 @@ pub const SessionStart = struct {
                 .authentication => |*authentication| try self.authenticate(authentication),
                 else => return self.refuse(.protocol),
             },
-            .challenged, .proved, .verified => switch (message.*) {
+            .challenged, .proved, .verified, .credential_sent, .token_refused => switch (message.*) {
                 .authentication => |*authentication| try self.authenticate(authentication),
                 else => return self.refuse(.protocol),
             },
@@ -209,32 +271,79 @@ pub const SessionStart = struct {
         return false;
     }
 
-    /// Takes the next message of the login. "AuthenticationOk" ends it only after the server's proof.
+    /// Whether the server has what proves the client. An error of the server can then be about that.
+    pub fn has_shown_credential(self: *const SessionStart) bool {
+        return switch (self.stage) {
+            .proved, .credential_sent, .token_refused => true,
+            .authenticating, .challenged, .deriving, .verified, .greeting, .started => false,
+        };
+    }
+
+    /// Takes the next message of the login.
     fn authenticate(self: *SessionStart, authentication: *const Authentication) Error!void {
-        if (self.login == .trust) {
-            if (authentication.* != .ok) return self.refuse(.authentication);
-            self.stage = .greeting;
-            return;
+        switch (self.login) {
+            .trust => {
+                if (authentication.* != .ok) return self.refuse(.authentication);
+                self.stage = .greeting;
+            },
+            .scram => |exchange| try self.take_scram(exchange, authentication),
+            .oauth => |*bearer| try self.take_oauth(bearer, authentication),
+            .clear_text => try self.take_clear_text(authentication),
         }
-        const expected: @FieldType(SessionStart, "stage") = switch (authentication.*) {
+    }
+
+    /// "AuthenticationOk" ends the login only after the server's proof.
+    fn take_scram(self: *SessionStart, exchange: *scram.Exchange, authentication: *const Authentication) Error!void {
+        const expected: Stage = switch (authentication.*) {
             .sasl => .authenticating,
             .sasl_continue => .challenged,
             .sasl_final => .proved,
             .ok => .verified,
-            .unsupported => return self.refuse(.authentication),
+            .cleartext_password, .unsupported => return self.refuse(.authentication),
         };
         if (self.stage != expected) return self.refuse(if (authentication.* == .ok) .authentication else .protocol);
-        self.log_in(self.login.scram, authentication) catch |err| return self.refuse(switch (err) {
+        self.log_in(exchange, authentication) catch |err| return self.refuse(switch (err) {
             error.Malformed => .protocol,
             error.Refused => .authentication,
         });
+    }
+
+    /// The server proves nothing in this login. Its certificate did (protocol.sgml, "OAUTHBEARER Authentication").
+    fn take_oauth(self: *SessionStart, bearer: *const Bearer, authentication: *const Authentication) Error!void {
+        if (self.stage == .authenticating) {
+            if (authentication.* != .sasl or !authentication.sasl.oauthbearer) return self.refuse(.authentication);
+            self.due = .token;
+            self.stage = .credential_sent;
+            return;
+        }
+        if (self.stage != .credential_sent) return self.refuse(.protocol);
+        switch (authentication.*) {
+            .ok => self.stage = .greeting,
+            .sasl_continue => |text| {
+                bearer.demand.store(text);
+                self.due = .{ .next = wire.constants.oauth_separator };
+                self.stage = .token_refused;
+            },
+            else => return self.refuse(.protocol),
+        }
+    }
+
+    fn take_clear_text(self: *SessionStart, authentication: *const Authentication) Error!void {
+        if (self.stage == .authenticating) {
+            if (authentication.* != .cleartext_password) return self.refuse(.authentication);
+            self.due = .password;
+            self.stage = .credential_sent;
+            return;
+        }
+        if (authentication.* != .ok) return self.refuse(.protocol);
+        self.stage = .greeting;
     }
 
     fn log_in(self: *SessionStart, exchange: *scram.Exchange, authentication: *const Authentication) scram.Error!void {
         switch (authentication.*) {
             .sasl => |*offer| {
                 const mechanism = try exchange.choose(.{ .plain = offer.scram_sha_256, .plus = offer.scram_sha_256_plus });
-                self.due = .{ .mechanism = mechanism, .data = exchange.write_first() };
+                self.due = .{ .first = .{ .mechanism = mechanism, .data = exchange.write_first() } };
                 self.stage = .challenged;
             },
             .sasl_continue => |data| {
@@ -246,7 +355,7 @@ pub const SessionStart = struct {
                 self.stage = .verified;
             },
             .ok => self.stage = .greeting,
-            .unsupported => unreachable,
+            .cleartext_password, .unsupported => unreachable,
         }
     }
 

@@ -21,6 +21,13 @@ pub const requests_max: usize = 32;
 /// The longest text that is kept of each field of a server's error. The rest is cut.
 pub const error_field_bytes_max: usize = 512;
 
+/// What the message of a login with a token has beside the token: the tag, the length, the name of the mechanism, and what
+/// RFC 7628 §3.1 puts around the token.
+pub const token_overhead_bytes_max: usize = 64;
+
+/// What is kept of the JSON in which a server says which token it wants. The rest is cut.
+pub const token_demand_bytes_max: usize = 512;
+
 /// The bytes of a character of UTF-8 after its first.
 pub const continuation_bytes_max: usize = 3;
 

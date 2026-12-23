@@ -1,5 +1,7 @@
 //! The bounds of a pool (docs/design.md §12). `Options` and `Config` have the limits that a program sets.
 
+const connection_limits = @import("connection").limits;
+
 /// The most connections of a pool, and the most of them that log in at one time.
 pub const connections_max: usize = 64;
 
@@ -47,6 +49,9 @@ pub const channel_request_bytes_max: usize = channel_bytes_max + "UNLISTEN \"\""
 /// The body of the longest NotificationResponse: the process, the channel and the payload, each text with its zero
 /// byte. `NOTIFY_PAYLOAD_MAX_LENGTH` of PostgreSQL's async.c is 8,000, and a payload is shorter than that.
 pub const notification_bytes_max: usize = 4 + (channel_bytes_max + 1) + 8000;
+
+/// The longest token. PostgreSQL takes 65,535 bytes in one message of a login: `PG_MAX_AUTH_TOKEN_LENGTH` of auth.h.
+pub const token_bytes_max: usize = 65_535 - connection_limits.token_overhead_bytes_max;
 
 /// The most entries that the log of a pool holds.
 pub const log_entries_max: usize = 4096;

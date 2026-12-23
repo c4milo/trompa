@@ -149,7 +149,7 @@ fn feed(messages: []const Message, derives: bool) !?connection.CloseCause {
     var cache: scram.KeyCache = .{};
     var exchange: scram.Exchange = .init(&.{
         .crypto = test_crypto.context(),
-        .password = recorded.password,
+        .password = &recorded.password,
         .cache = &cache,
         .entropy = recorded.entropy,
     });

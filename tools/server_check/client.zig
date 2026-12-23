@@ -18,6 +18,8 @@ pub const options: trompa_rotor.RequestOptions = .{ .timeout = request_timeout }
 const tick_ns: u64 = 10 * std.time.ns_per_ms;
 /// More ticks than a request has time for.
 const ticks_max: usize = 100_000;
+/// A client that shows nothing for this long is stuck. It is longer than a request has.
+const quiet_ns: u64 = 30 * std.time.ns_per_s;
 const events_per_tick = 64;
 
 /// How a request ended. The slices of its error are valid until the next request.
@@ -100,8 +102,10 @@ pub const Client = struct {
 
     /// The next event. The loop runs until there is one.
     pub fn next(self: *Client) !trompa.Event {
+        const end_ns = self.now_ns() + quiet_ns;
         for (0..ticks_max) |_| {
             if (self.inner.take()) |event| return event;
+            if (self.now_ns() >= end_ns) return error.Stuck;
             try self.tick();
         }
         return error.Stuck;
@@ -125,7 +129,7 @@ pub const Client = struct {
             if (event.handle != handle) return error.OtherRequest;
             switch (event.kind) {
                 .rows => {},
-                .copy_writable, .copy_data, .listening, .notification => return error.UnexpectedEvent,
+                .copy_writable, .copy_data, .listening, .notification, .credential_wanted => return error.UnexpectedEvent,
                 .done => |done| return .{ .done = done },
                 .failed => |failure| return .{ .failed = failure },
             }
@@ -157,7 +161,7 @@ pub const Client = struct {
                 _ = try self.expect_done(handle, .committed);
                 return row.value;
             },
-            .done, .copy_writable, .copy_data, .listening, .notification => return error.NoRow,
+            .done, .copy_writable, .copy_data, .listening, .notification, .credential_wanted => return error.NoRow,
             .failed => |failure| print_failure(&failure),
         }
         return error.UnexpectedEnd;

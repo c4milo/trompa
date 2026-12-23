@@ -14,6 +14,7 @@ const value = @import("value");
 const config_module = @import("config.zig");
 const connect = @import("pool_connect.zig");
 const connection_slot = @import("connection_slot.zig");
+const credential_module = @import("credential.zig");
 const event_module = @import("event.zig");
 const limits = @import("limits.zig");
 const log_module = @import("log.zig");
@@ -52,6 +53,11 @@ pub const Status = struct {
     queued: usize,
     /// The transactions that the program has not ended.
     transactions: usize,
+    /// Whether the pool waits for `set_password` or `set_token`. No connection starts until then.
+    wants_credential: bool = false,
+    /// Which token the server wants, after it refused one: JSON with the issuer and the scope (RFC 7628 §3.2.2).
+    /// It is as the server sent it, and cut at 512 bytes. It goes with the next `set_token`.
+    token_demand: ?[]const u8 = null,
     /// Null once a connection has started. Its slices are valid until the next `turn` or `take`.
     last_failure: ?ConnectFailure,
 };
@@ -68,14 +74,14 @@ pub const Memory = struct {
     is_room_used: []bool,
     requests: []RequestSlot,
     log_entries: []log_module.LogEntry,
+    credential: []u8,
 };
 
 pub const State = struct {
     memory: Memory,
     config: Config,
     crypto: stdx.crypto.Context,
-    password: [scram.limits.password_bytes_max]u8 = undefined,
-    password_bytes: usize = 0,
+    credential: credential_module.Credential,
     keys: scram.KeyCache = .{},
     reconnect: Reconnect,
     now: Now = .{ .monotonic_ns = 0, .unix_seconds = 0 },
@@ -108,29 +114,35 @@ pub const State = struct {
             .config = config.*,
             .crypto = crypto,
             .log = .{ .entries = memory.log_entries },
+            .credential = .init(memory.credential, &config.auth),
             .reconnect = .{ .endpoint_count = @intCast(config.endpoints.len), .wait_ns_min = config.backoff_ns_min, .wait_ns_max = config.backoff_ns_max },
         };
         @memset(memory.is_room_used, false);
         for (memory.requests, 0..) |_, index| self.unused.push(memory.requests, @intCast(index));
-        switch (config.auth) {
-            .trust => {},
-            .scram => |*login| self.keep_password(login.password),
-        }
         try connect.check_start(self);
     }
 
-    /// Changes the password of the logins that start from now on. The caller has checked it.
-    pub fn keep_password(self: *State, password: []const u8) void {
-        assert(self.config.auth == .scram);
-        self.wipe();
-        @memcpy(self.password[0..password.len], password);
-        self.password_bytes = password.len;
+    pub fn set_password(self: *State, password: []const u8) credential_module.PasswordError!void {
+        if (self.config.auth != .scram) return error.LoginTakesNoPassword;
+        try scram.check_password(password);
+        self.keep_credential(password, null);
     }
 
-    fn wipe(self: *State) void {
+    pub fn set_token(self: *State, token: []const u8, bytes_max: usize, valid_until_ns: ?u64) credential_module.TokenError!void {
+        const form = switch (self.config.auth) {
+            .trust, .scram => return error.LoginTakesNoToken,
+            .token => |*auth| auth.form,
+        };
+        try credential_module.check_token(form, token, bytes_max);
+        self.keep_credential(token, valid_until_ns);
+    }
+
+    /// The logins that start from now on show this.
+    fn keep_credential(self: *State, text: []const u8, valid_until_ns: ?u64) void {
+        // A pool that closes logs in no more.
+        if (self.is_closing) return;
         self.keys.wipe();
-        std.crypto.secureZero(u8, &self.password);
-        self.password_bytes = 0;
+        self.credential.keep(text, valid_until_ns orelse never);
     }
 
     pub fn see(self: *State, now_ns: u64) void {
@@ -205,7 +217,7 @@ pub const State = struct {
 
     /// Whether an event waits that the program does not have.
     fn has_event(self: *const State) bool {
-        if (!self.ended.is_empty()) return true;
+        if (!self.ended.is_empty() or self.credential.ask == .due) return true;
         for (self.memory.connections, 0..) |*slot, index| {
             const is_taken = self.taken == .connection and self.taken.connection == index;
             if (slot.stash != null and !is_taken) return true;
@@ -222,6 +234,10 @@ pub const State = struct {
     /// The next event, or null. What the last one held is not valid after this.
     pub fn take(self: *State) ?Event {
         self.release_taken();
+        if (self.credential.ask == .due) {
+            self.credential.ask = .taken;
+            return .{ .handle = .none, .token = 0, .kind = .credential_wanted };
+        }
         var first: ?u8 = null;
         for (self.memory.connections, 0..) |*slot, index| {
             if (!self.has_stash(@intCast(index))) continue;
@@ -339,7 +355,9 @@ pub const State = struct {
         stop.end_all(self);
         connect.close_all(self);
         self.deadline_ns = never;
-        self.wipe();
+        self.keys.wipe();
+        self.credential.wipe();
+        self.credential.ask = .none;
     }
 
     pub fn is_closed(self: *const State) bool {
@@ -361,7 +379,16 @@ pub const State = struct {
     }
 
     pub fn status(self: *const State) Status {
-        var found: Status = .{ .idle = 0, .busy = 0, .starting = 0, .queued = 0, .transactions = 0, .last_failure = self.failure() };
+        var found: Status = .{
+            .idle = 0,
+            .busy = 0,
+            .starting = 0,
+            .queued = 0,
+            .transactions = 0,
+            .wants_credential = self.credential.ask != .none,
+            .token_demand = self.credential.demand.view(),
+            .last_failure = self.failure(),
+        };
         for (self.sessions(), 0..) |*slot, index| {
             if (self.is_listener(index)) {
                 found.is_listener_ready = slot.is_ready and slot.phase == .open;

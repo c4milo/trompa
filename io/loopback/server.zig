@@ -15,6 +15,8 @@ pub const Options = struct {
     tls: ?sim.session.Tls = null,
     /// A port of 0 is one that the kernel chooses.
     address: rotor.Address = .ipv4(constants.loopback_ipv4, 0),
+    /// The high half of the `user_data` of its operations. Two servers on one loop have two.
+    tag: u32 = constants.server_tag,
 };
 
 /// One connection, as the server has it.
@@ -59,14 +61,14 @@ pub const Server = struct {
         self.goodbyes = 0;
         self.is_stopping = false;
         self.in_flight = 0;
-        try self.submit(.accept_multishot(user_data(.accept, 0), self.listener));
+        try self.submit(.accept_multishot(self.user_data(.accept, 0), self.listener));
     }
 
     /// Ends each connection, and takes no more. The loop has work until `has_stopped`.
     pub fn stop(self: *Server) !void {
         assert(!self.is_stopping);
         self.is_stopping = true;
-        try self.submit(.close(user_data(.close, limits.peers_max), self.listener));
+        try self.submit(.close(self.user_data(.close, limits.peers_max), self.listener));
         try self.crash();
     }
 
@@ -83,8 +85,8 @@ pub const Server = struct {
         }
     }
 
-    fn user_data(kind: Kind, index: usize) u64 {
-        return @as(u64, constants.server_tag) << constants.tag_shift | @as(u64, @intFromEnum(kind)) << constants.kind_shift | index;
+    fn user_data(self: *const Server, kind: Kind, index: usize) u64 {
+        return @as(u64, self.options.tag) << constants.tag_shift | @as(u64, @intFromEnum(kind)) << constants.kind_shift | index;
     }
 
     fn submit(self: *Server, operation: rotor.Operation) !void {
@@ -94,7 +96,7 @@ pub const Server = struct {
 
     /// Takes one event of the loop. False when it is not of this server.
     pub fn apply(self: *Server, event: rotor.Event, now_ns: u64) !bool {
-        if (event.user_data >> constants.tag_shift != constants.server_tag) return false;
+        if (event.user_data >> constants.tag_shift != self.options.tag) return false;
         if (event.is_final()) self.in_flight -= 1;
         const kind: Kind = @enumFromInt(@as(u8, @truncate(event.user_data >> constants.kind_shift)));
         const index: u8 = @truncate(event.user_data);
@@ -164,11 +166,11 @@ pub const Server = struct {
         if (!peer.is_sending and peer.rest.len == 0) peer.rest = peer.output[0..peer.session.take_output(&peer.output)];
         if (!peer.is_sending and peer.rest.len > 0) {
             peer.is_sending = true;
-            try self.submit(.send(user_data(.send, index), descriptor, peer.rest));
+            try self.submit(.send(self.user_data(.send, index), descriptor, peer.rest));
         }
         if (!peer.is_receiving and !peer.has_end) {
             peer.is_receiving = true;
-            try self.submit(.receive(user_data(.receive, index), descriptor, &peer.input));
+            try self.submit(.receive(self.user_data(.receive, index), descriptor, &peer.input));
         }
         if (!peer.is_sending and peer.session.has_ended()) try self.close(index);
     }
@@ -178,7 +180,7 @@ pub const Server = struct {
         assert(!peer.is_closing);
         peer.is_closing = true;
         self.goodbyes += @intFromBool(peer.session.server.has_terminate);
-        try self.submit(.close(user_data(.close, index), peer.descriptor.?));
+        try self.submit(.close(self.user_data(.close, index), peer.descriptor.?));
     }
 
     /// The time when a session ends a wait, or `sim.session.never`.

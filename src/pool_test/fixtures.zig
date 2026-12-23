@@ -120,6 +120,9 @@ pub const answers: []const Answer = list: {
 
 pub const endpoints = [_]pool.Endpoint{ .{ .host = .{ .name = "db0" } }, .{ .host = .{ .name = "db1" } }, .{ .host = .{ .name = "db2" } } };
 
+/// The longest token of a test. The output of each pool here is small.
+pub const token_bytes: usize = 1024;
+
 /// One connection, so that the order of what waits for it is seen.
 pub const small: pool.Options = .{
     .statements = statements,
@@ -128,6 +131,7 @@ pub const small: pool.Options = .{
     .request_bytes = 256,
     .message_bytes = 1024,
     .output_bytes = 8192,
+    .token_bytes = token_bytes,
     .handshakes = 1,
 };
 
@@ -139,6 +143,7 @@ pub const wide: pool.Options = .{
     .request_bytes = 256,
     .message_bytes = 1024,
     .output_bytes = 8192,
+    .token_bytes = token_bytes,
     .handshakes = 1,
 };
 
@@ -151,6 +156,7 @@ pub const listening: pool.Options = .{
     .request_bytes = 256,
     .message_bytes = pool.limits.notification_bytes_max,
     .output_bytes = 8192,
+    .token_bytes = token_bytes,
     .handshakes = 1,
 };
 
@@ -183,6 +189,7 @@ pub const random: pool.Options = .{
     .request_bytes = 256,
     .message_bytes = pool.limits.notification_bytes_max,
     .output_bytes = 8192,
+    .token_bytes = token_bytes,
     .handshakes = 2,
 };
 

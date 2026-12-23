@@ -48,10 +48,11 @@ The design adds three things to the brief, because a general library needs them:
 - A script of several statements, for a schema migration (§16 ruling 3).
 
 Version 0.2.0 adds COPY, in both directions (§4, "COPY"), the notifications of other sessions (§4, "LISTEN and
-NOTIFY"), and what a log and a tracer need (§4, "Logs and traces").
+NOTIFY"), what a log and a tracer need (§4, "Logs and traces"), and logins with a token or with a password that
+changes (§10, "Tokens and passwords that change").
 
-Left out: replication, an ORM, MD5 and cleartext passwords, GSSAPI, OAuth, client certificates and Unix
-sockets. §15 decision 14 says how the design leaves room for the first one.
+Left out: replication, an ORM, MD5, GSSAPI, client certificates and Unix sockets. §15 decision 14 says how the design
+leaves room for the first one.
 
 ## 2. What the libraries give today
 
@@ -188,7 +189,8 @@ pub fn Client(comptime options: PoolOptions) type {
     pub fn more(client, handle: Handle) bool;
     pub fn take(client) ?Event;
     pub fn take_log(client) ?LogEntry;  // "Logs and traces"
-    pub fn set_password(client, password: []const u8) error{ PasswordNotAscii, PasswordTooLong }!void;
+    pub fn set_password(client, password: []const u8) PasswordError!void;     // §10
+    pub fn set_token(client, token: []const u8, options: TokenOptions) TokenError!void;
     pub fn status(client) Status;
     pub fn close(client) void;
     pub fn closed(client) bool;
@@ -310,7 +312,8 @@ pub fn Pool(comptime options: PoolOptions) type {
     pub fn take(pool) ?Event;                              // the next event, or null
     pub fn take_log(pool) ?LogEntry;                       // the next entry of the log, or null
 
-    pub fn set_password(pool, password: []const u8) error{ PasswordNotAscii, PasswordTooLong }!void;
+    pub fn set_password(pool, password: []const u8) PasswordError!void;                     // §10
+    pub fn set_token(pool, token: []const u8, valid_until_ns: ?u64) TokenError!void;
     pub fn status(pool) Status; // counts of connections by state, and the last connect failure
     pub fn close(pool, now_ns: u64) void;
     pub fn closed(pool) bool;
@@ -347,6 +350,7 @@ pub const Event = struct {
         notification: *Notification, // "LISTEN and NOTIFY"
         done: Done,
         failed: Failure,
+        credential_wanted,           // §10. It is of no request, so `handle` is `.none`
     },
 };
 pub const Done = struct { outcome: Outcome, rows_affected: u64, warning: ?ServerError, span: *const Span };
@@ -583,7 +587,7 @@ pub const LogEntry = struct {
    counts it. So a program that never calls `take_log` loses entries alone. With 0, the pool keeps none.
 3. `{f}` prints an entry as one line. The line has the SQLSTATE of the server's message and not the message, which can
    hold values from a table. `entry.server.?.message()` gives it.
-4. An entry has no password, no parameter and no SQL.
+4. An entry has no password, no token, no parameter and no SQL.
 5. `EndCause` says why a session ended: `lost`, `server`, `protocol`, `tls`, `no_answer`, `timeout`, `unusable`, `age`,
    `retired` or `closed`.
 
@@ -724,6 +728,7 @@ One connection:
 | `tls_handshake` | the session to connect | `startup_sent` |
 | `startup_sent` | an authentication request | `authenticating` |
 | `authenticating` | SCRAM's messages, and its key | `greeting`, after the server's signature is checked |
+| `authenticating`, with a token | the server's word on the token | `greeting`, or `closing` after a refusal |
 | `greeting` | `BackendKeyData` and `ReadyForQuery` | `idle`, or `closing` when the server is not the primary |
 | `idle` | a request, a probe, or the end of the stream | `describing` or `busy` |
 | `describing` | the statement's types | `busy`, or the request fails |
@@ -970,7 +975,7 @@ trust, and libpq takes it. Such a server needs a new certificate.
 - `is_binding_required = true` refuses a server that does not offer PLUS.
 - `AuthenticationOk` before the server's signature is checked closes the connection. So a false server
   cannot skip the password. `auth = .trust` is the only way to accept no authentication.
-- MD5 and cleartext requests close the connection, and nothing is sent.
+- A server that asks for MD5 or for the password itself ends the connection, and nothing is sent.
 - The iteration count must be from 4,096, which RFC 7677 §4 asks for, to `iterations_max`.
 - The pool draws 18 bytes for the nonce of each login from the random source of `crypto`.
 - The key is derived in steps of `step_iterations_max` iterations, about 0.25 ms each on the machine
@@ -978,6 +983,43 @@ trust, and libpq takes it. Such a server needs a new certificate.
 - The pool keeps the client's and the server's key for one salt and count, not the password's own
   derived key. A reconnect then costs no PBKDF2. `set_password` and `close` wipe them.
 - A password must be ASCII without control characters (§16 ruling 4).
+
+### Tokens and passwords that change
+
+An identity provider gives a program a token that is good for some minutes or hours. trompa has no HTTP client, so the
+program gets the token, and the pool asks for it.
+
+```zig
+.auth = .{ .token = .{ .form = .oauth } },    // or .password_in_clear_text
+.auth = .{ .scram = .{ .password = null } },  // a password that the program gives later
+
+.credential_wanted => {},                     // the program gets a token, now or later, and then:
+try client.set_token(token, .{ .valid_for = .fromSeconds(900) });
+```
+
+| `form` | What the server asks for | Where it works |
+| --- | --- | --- |
+| `oauth` | the SASL mechanism OAUTHBEARER (RFC 7628) | PostgreSQL 18 and later, with a validator module |
+| `password_in_clear_text` | the password as it is | servers that check a token, or that ask PAM or LDAP |
+
+1. **The pool asks once.** `credential_wanted` comes when a connection must log in and the pool has nothing that it can
+   show. No connection starts until the answer. The requests keep their places in the queue, and their deadlines.
+2. **The answer is `set_password` or `set_token`,** at any time. A program can also call it before the pool asks, and
+   the pool then does not ask. The pool copies the text.
+3. **A token has a time.** When `valid_for` has passed, the next login needs another one. The sessions that run go on,
+   because the server looks at a token in the login alone.
+4. **A refusal ends a token too.** The server says with the code 28P01 or 28000 that it does not take what the client
+   showed. The pool then waits its backoff, and asks. A password in `Config` stays, as before: the pool shows it again.
+   A server that gives one of these codes before it asked says nothing of the token.
+5. **`Status.wants_credential`** is true from the event to the answer. `Status.token_demand` is what a server says that
+   refused a token of OAuth: JSON with the issuer and the scope that it wants. It is text of the server, cut at 512
+   bytes.
+6. **A token needs TLS.** Who gets a token can use it, and in this login the server proves nothing beside its
+   certificate. So `init` refuses a token with `cleartext`, and both other forms of `Config.tls` check who the server is.
+7. A server that takes the login and did not ask for the token is refused, as with SCRAM.
+8. A token of `oauth` has the characters of RFC 6750 §2.1. The other form takes each text without a zero byte. The
+   longest is `PoolOptions.token_bytes`.
+9. The pool wipes the text when a new one comes, and when it closes.
 
 ## 11. Types
 
@@ -1058,6 +1100,8 @@ measured, unless the reason says otherwise.
 | `addresses_max` | 16 | cocuyo's own limit for one name |
 | `host_bytes_max` | 253 | the longest DNS name in text |
 | `password_bytes_max` | 1,024 | |
+| `token_bytes` | 8,192, option | the longest token; `output_bytes` must hold it. At most 65,471, because PostgreSQL takes 65,535 bytes in a message of a login |
+| `token_demand_bytes_max` | 512 | what the pool keeps of the server's word on a token |
 | `channel_bytes_max` | 63 | PostgreSQL's limit for a name; it cuts a longer one |
 | `channel_request_bytes_max` | 200 | the name, and an UNLISTEN with each byte of the name written twice |
 | `notification_bytes_max` | 8,068 | the longest NOTIFY of PostgreSQL; a pool that listens needs this `message_bytes` |
@@ -1086,7 +1130,7 @@ measured, unless the reason says otherwise.
 | `log_message_bytes_max` | 256 | the server's words in an entry of the log, then cut |
 | `events_per_tick_max` | 64 | what `wait` takes from the loop at one time |
 
-**Memory at the defaults, measured.** `Pool(.{})` takes 2,076,608 bytes, which is 1.98 MiB:
+**Memory at the defaults, measured.** `Pool(.{})` takes 2,084,352 bytes, which is 1.99 MiB:
 
 | Part | Bytes for each | Count | Bytes |
 | --- | --- | --- | --- |
@@ -1097,7 +1141,8 @@ measured, unless the reason says otherwise.
 | A request and its parameters | 9,528 | 64 | 609,792 |
 | An entry of the log | 336 | 64 | 21,504 |
 | The input and the output of the connection for a cancel | 21,114 | 1 | 21,114 |
-| The rest of the pool | | | 6,174 |
+| The password or the token | 8,192 | 1 | 8,192 |
+| The rest of the pool | | | 5,726 |
 
 TLS opens a record where it lies in the input buffer. The plaintext then moves down to join the part
 of the message before it. That is one copy for each byte, and rows are read in place after it.
@@ -1160,8 +1205,8 @@ pay for it again (§10).
 - **Mutations.** Each check has a mutation that breaks it and a test that fails, in
   `docs/mutations.md`.
 - **Real servers.** `tools/check_servers.py` starts PostgreSQL 15, 16, 17, 18 and 19, each with TLS and a
-  private CA. It checks protocol 3.0 and 3.2, direct TLS, both SCRAM forms, and each end of a request in §7
-  that a server can cause. It compares each type, both ways, with the server's text. It kills a server in
+  private CA. It checks protocol 3.0 and 3.2, direct TLS, both SCRAM forms, both forms of a token, and each end of a
+  request in §7 that a server can cause. It compares each type, both ways, with the server's text. It kills a server in
   three places: when a commit is done but not answered, in the middle of a commit, and before one. After the
   restart, it compares the outcome with what the database holds. Then it fails over to a standby.
 - **PostgreSQL's own recordings.** The research for this design found no official conformance suite
@@ -1276,6 +1321,10 @@ Each step ends when its gate passes. `zig build test` runs the lint first in eve
 15. **Logs and traces**, for 0.2.0. The messages of the server that are no errors, then the span of a request and the
     log of the connections. Gate: random scripts from 10,000 seeds in which each span and each entry agrees with what
     the network did, and the checks on PostgreSQL 15 to 19. Done on 2026-12-23.
+16. **Tokens and passwords that change**, for 0.2.0. First `sim` with a server that takes a token, then the login, the
+    pool and the client. Gate: the every-byte test, sapo's proofs, random scripts from 10,000 seeds in which the pool asks
+    for a login and gets a wrong one, an old one or none, and logins with both forms of a token on real servers. OAuth
+    needs PostgreSQL 18 or 19. Done on 2026-12-23.
 
 Steps 1 to 5 and 8 and 9 let another program start against a server without TLS on a development
 machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any other use.
@@ -1359,6 +1408,13 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
     not grow by 88 bytes.
 31. **No comment with the id of a trace in the SQL.** Some libraries add one, so that the server's log shows it. But
     each request would then have its own SQL, and no statement could stay prepared.
+32. **An event asks for the token, and no callback.** A callback would have to give the token at once, so it would block
+    the loop while a provider answers. With an event, the program answers when it has the token.
+33. **A password in clear text, when the program writes that word.** The first version refused it always. But that is
+    how a server asks that takes a token in the place of a password. The certificate of the server is checked before,
+    so the password goes to that server alone. A program with `scram` still never sends its password.
+34. **The program says how long a token is good.** Many tokens hold their end, but each kind has its own form, and some
+    have none. A program that says nothing loses one login when the token ends, and the pool then asks.
 
 ## 16. The owner's rulings
 

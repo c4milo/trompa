@@ -28,6 +28,15 @@ pub const authentication_sasl_continue: u32 = 11;
 pub const authentication_sasl_final: u32 = 12;
 pub const mechanism: []const u8 = "SCRAM-SHA-256";
 pub const mechanism_plus: []const u8 = "SCRAM-SHA-256-PLUS";
+
+/// A login with a token (RFC 7628 §3.1).
+pub const mechanism_oauth: []const u8 = "OAUTHBEARER";
+pub const oauth_separator: []const u8 = "\x01";
+pub const oauth_first_start: []const u8 = "n,," ++ oauth_separator ++ "auth=Bearer ";
+/// What `generate_error_response` in auth-oauth.c writes.
+pub const token_demand: []const u8 =
+    \\{ "status": "invalid_token", "openid-configuration": "https://issuer.example/.well-known/openid-configuration", "scope": "database" }
+;
 pub const header_unbound: []const u8 = "n,,";
 pub const header_not_offered: []const u8 = "y,,";
 pub const header_bound: []const u8 = "p=tls-server-end-point,,";

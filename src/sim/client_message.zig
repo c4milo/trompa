@@ -126,6 +126,15 @@ pub fn parse_sasl(message: []const u8, is_first: bool) Error!Sasl {
     return .{ .mechanism = mechanism, .data = data };
 }
 
+/// A "PasswordMessage", with the password as it is.
+pub fn parse_password(message: []const u8) Error![]const u8 {
+    if (message[0] != 'p') return error.Malformed;
+    var reader = Reader.init(message[constants.header_bytes..]);
+    const password = try reader.string();
+    try reader.finish();
+    return password;
+}
+
 fn parse_parse(reader: *Reader) Error!Request.Parse {
     const name = try reader.string();
     const sql = try reader.string();

@@ -16,6 +16,7 @@ const server_listen = @import("server_listen.zig");
 const server_login = @import("server_login.zig");
 const server_message = @import("server_message.zig");
 const server_statements = @import("server_statements.zig");
+const server_token = @import("server_token.zig");
 const Answer = script_module.Answer;
 const Database = script_module.Database;
 
@@ -31,13 +32,15 @@ pub const Options = struct {
     interruption: []const u8 = "",
     /// Null for a server that takes each login.
     login: ?server_login.Options = null,
+    /// A server that asks for a token or a password as it is, in place of a login with SCRAM.
+    token: ?server_token.Options = null,
 };
 
 pub const Server = struct {
     script: []const Answer,
     database: *Database,
     options: Options,
-    phase: enum { opening, login_first, login_final, ready, copying, ended } = .opening,
+    phase: enum { opening, login_first, login_final, token, token_refused, ready, copying, ended } = .opening,
     /// What the client did that a real client must not do. A test expects null.
     violation: ?[]const u8 = null,
 
@@ -55,6 +58,8 @@ pub const Server = struct {
     login_bytes: usize = 0,
 
     login: server_login.Login = undefined,
+    /// The tokens and passwords that the client showed.
+    tokens_shown: usize = 0,
     client_encoding: server_statements.Name = .init("UTF8"),
     prepared: server_statements.Statements = .{},
     portal: ?run.Command = null,
@@ -176,6 +181,7 @@ pub const Server = struct {
             return self.open(&opening);
         }
         if (self.phase == .login_first or self.phase == .login_final) return self.log_in(message);
+        if (self.phase == .token or self.phase == .token_refused) return server_token.handle(self, message);
         const request = client_message.parse_request(message) catch return self.fault("a request is malformed");
         if (self.phase == .copying) return server_copy.handle(self, &request, now_ns);
         if (request == .terminate) {
@@ -211,6 +217,11 @@ pub const Server = struct {
         }
         if (startup.version > self.options.version_max) self.send(server_message.negotiate_protocol_version, .{self.options.version_max});
         if (startup.setting("client_encoding")) |encoding| self.client_encoding = .init(encoding);
+        self.ask_login();
+    }
+
+    fn ask_login(self: *Server) void {
+        if (self.options.token) |*token| return server_token.ask(self, token);
         const login = self.options.login orelse return self.greet();
         switch (login.fault) {
             .asks_nothing => return self.greet(),
@@ -247,7 +258,7 @@ pub const Server = struct {
     }
 
     /// The login is done. The server says who it is, and that it is ready.
-    fn greet(self: *Server) void {
+    pub fn greet(self: *Server) void {
         self.send(server_message.authentication_ok, .{});
         self.login_bytes = self.taken + self.output_len;
         self.send(server_message.parameter_status, .{ "client_encoding", self.client_encoding.bytes[0..self.client_encoding.len] });
@@ -334,7 +345,7 @@ pub const Server = struct {
     pub fn send(self: *Server, write: anytype, arguments: anytype) void {
         var writer: core.Writer = .{ .buffer = &self.output, .index = self.output_len };
         switch (self.phase) {
-            .opening, .login_first, .login_final => {},
+            .opening, .login_first, .login_final, .token, .token_refused => {},
             .ready, .copying, .ended => writer.put(self.options.interruption) catch unreachable,
         }
         const start_index = writer.index;

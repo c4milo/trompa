@@ -69,6 +69,10 @@ Run on 2026-12-22, with `zig build test-wire`. Each one was caught.
 | W35 | `client.zig` | a Flush has another tag | "the messages of a copy" |
 | W36 | `client.zig` | the last byte of a part of the data is missing | "the messages of a copy" |
 | W37 | `client.zig` | the end of the data has another tag | "the messages of a copy" |
+| W38 | `authentication.zig` | a request for the password can have bytes after it | "a server that asks for the password itself says nothing more" |
+| W39 | `authentication.zig` | a name that only starts as OAUTHBEARER does is that mechanism | "a list of mechanisms ends with an empty name and holds no byte after it" |
+| W40 | `client.zig` | the count of a login's first message is that of its first part | "the messages of a login" |
+| W41 | `client.zig` | a password has no zero byte at its end | "the messages of a login" |
 
 ## value
 
@@ -255,6 +259,9 @@ Run on 2026-12-22, with `zig build test-sim`. Each one was caught.
 | S54 | `server_run.zig` | a standby takes a LISTEN | "a standby refuses a LISTEN, and the program hears why" |
 | S55 | `server_listen.zig` | a quote in the name of a channel ends it as two quotes | "the name of a channel is read as SQL" |
 | S56 | `server_listen.zig` | an UNLISTEN takes away the last channel | "a session keeps the channels that it still listens to" |
+| S57 | `server_token.zig` | the server takes each token | "a server refuses a token and says which one it wants, and it refuses a password" |
+| S58 | `server_token.zig` | the server says which token it wants also when it asked for a password | "a server refuses a token and says which one it wants, and it refuses a password" |
+| S59 | `server_token.zig` | the server takes each password | "a server refuses a token and says which one it wants, and it refuses a password" |
 
 ## scram
 
@@ -451,6 +458,16 @@ caught. Where several tests fail, the table names the first.
 | N109 | `connection_receive.zig` | a session gives the messages of the server to a program that did not ask for them | "each scenario comes to what it expects" |
 | N110 | `connection_receive.zig` | the socket writes over a message that the program reads | "a stream with notices is cut and ended at each byte" |
 | N111 | `connection_receive.zig` | a message that comes before the login is dropped | "a notice has the server's own words, also before the login" |
+| N112 | `session_start.zig` | a token goes out as a password | "a server takes a token and a password that go to it as they are" |
+| N113 | `session_start.zig` | a token goes to a server that asks for a password | "a token goes to no server that asks for something else or asks for nothing" |
+| N114 | `session_start.zig` | a server that asks a second time has taken the token | "a token goes to no server that asks for something else or asks for nothing" |
+| N115 | `session_start.zig` | what the server says of the token it wants is dropped | "a server refuses a token and says which one it wants, and it refuses a password" |
+| N116 | `session_start.zig` | a refused token gets no answer | "a server refuses a token and says which one it wants, and it refuses a password" |
+| N117 | `session_start.zig` | the client forgets that its token was refused | "a token goes to no server that asks for something else or asks for nothing" |
+| N118 | `session_start.zig` | a password goes out for each request but `AuthenticationOk` | "a token goes to no server that asks for something else or asks for nothing" |
+| N119 | `session_start.zig` | each message after the password starts the session | "a token goes to no server that asks for something else or asks for nothing" |
+| N120 | `session_start.zig` | a token that went out is not said to be shown | "a token that the server refuses is asked for again after the backoff" |
+| N121 | `session_start.zig` | the server's words on the token are cut in a character | "a demand that is too long is cut at a whole character" |
 
 Rows N34 and later were run on 2026-12-23, for what the pool needs of a connection. N1 to N33 were run again
 that day. N45, N66 and N71 need `zig build test-pool_test`, because only a pool makes such a request.
@@ -680,6 +697,27 @@ several tests fail, the table names the first.
 | Q213 | `pool_log.zig` | the time to open a connection counts from the start of the clock | "the log has how long a connection took to open" |
 | Q214 | `pool_connect.zig` | a new connection has the start of the one before it | "the log has how long a connection took to open" |
 | Q215 | `pool_state.zig` | a request that ends in the queue has no span | "no program hears something false, and each request ends" |
+| Q216 | `config.zig` | a token goes over cleartext | "a configuration that cannot work is refused" |
+| Q217 | `credential.zig` | a token of OAuth can have a space | "a token has the characters that its form can carry" |
+| Q218 | `credential.zig` | a token of OAuth can have each character | "a token has the characters that its form can carry" |
+| Q219 | `credential.zig` | a token can be one byte too long | "a token has the characters that its form can carry" |
+| Q220 | `credential.zig` | a second connection makes the pool ask again | "the pool asks once, keeps a credential for its time, and asks again after a refusal" |
+| Q221 | `credential.zig` | a token has no end | "the pool asks once, keeps a credential for its time, and asks again after a refusal" |
+| Q222 | `credential.zig` | a refusal of an old token drops the new one | "the pool asks once, keeps a credential for its time, and asks again after a refusal" |
+| Q223 | `credential.zig` | a password of the configuration is dropped after a refusal | "a password of the configuration stays when a server refuses it" |
+| Q224 | `credential.zig` | a new token leaves the server's words on the old one | "a token that the server refuses is asked for again after the backoff" |
+| Q225 | `credential.zig` | the old text stays behind a shorter one | "the pool asks once, keeps a credential for its time, and asks again after a refusal" |
+| Q226 | `pool_connect.zig` | a connection starts when there is no token | "the pool asks once for a token, and each request waits for it" |
+| Q227 | `pool_connect.zig` | a connection does not know which token it shows | "a token that the server refuses is asked for again after the backoff" |
+| Q228 | `pool_connect.zig` | a refusal does not end the token | "a token that the server refuses is asked for again after the backoff" |
+| Q229 | `pool_connect.zig` | a refusal before the token went out ends it | "a server that refuses the user before it asks says nothing of the token" |
+| Q230 | `pool_state.zig` | a pool that closes takes a new password | "a pool that has a token does not ask, and one that waits has nothing to do" |
+| Q231 | `pool_state.zig` | the event comes a second time | "the pool asks once for a token, and each request waits for it" |
+| Q232 | `pool_state.zig` | `has_event` does not know of the event | "the pool asks once for a token, and each request waits for it" |
+| Q233 | `pool_state.zig` | the token stays in memory after `close` | "a new password is for the logins that come" |
+| Q234 | `pool_state.zig` | a pool that closes still asks | "a pool that has a token does not ask, and one that waits has nothing to do" |
+| Q235 | `pool_state.zig` | a new password keeps the keys of the old one | "the end of a cancel does not hide why the pool lacks a connection" |
+| Q236 | `credential.zig` | the time that the program gives is not used | "the pool asks once, keeps a credential for its time, and asks again after a refusal" |
 
 ## io
 
@@ -762,6 +800,7 @@ With the change, the comparison of `bench/competitors/` failed on such a machine
 | D71 | `client.zig` | a COPY has no manual flow | "a load and a COPY take the options of the program" |
 | D72 | `client.zig` | a COPY is not in its transaction | "a load and a COPY take the options of the program" |
 | D73 | `client.zig` | a channel has no token | "a client hears a channel, and again after it lost the server" |
+| D74 | `client.zig` | `valid_for` is not used | "a client asks for a token, and asks again when its time has passed" |
 
 ## Real servers
 
@@ -774,6 +813,7 @@ Run on 2026-12-23 against PostgreSQL 18.7, with `tools/check_servers.py`. Each o
 | S3 | `connection/session_start.zig` | a standby counts as a primary | `failover` |
 | S4 | `value/constants.zig` | the first day of PostgreSQL's time is one day later | `types` |
 | S5 | `wire/client.zig` | a cancel carries the first 4 bytes of its key alone | `requests` |
+| S6 | `wire/constants.zig` | the first message of OAuth ends with one separator and not two | `login bearer` |
 
 ## The proofs
 

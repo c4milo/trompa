@@ -100,6 +100,8 @@ pub const ConnectionSlot = struct {
     address: u8 = 0,
     /// The round of `Reconnect` in which it started.
     round: u32 = 0,
+    /// The one of `Credential` in which it logged in.
+    credential_generation: u32 = 0,
 
     started_ns: u64 = 0,
 

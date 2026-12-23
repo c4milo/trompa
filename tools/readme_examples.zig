@@ -16,6 +16,7 @@ const examples = [_][]const u8{
     @embedFile("examples/load_items.zig"),
     @embedFile("examples/logs_and_traces.zig"),
     @embedFile("examples/one_query.zig"),
+    @embedFile("examples/token_login.zig"),
     @embedFile("examples/consumer/build.zig"),
 };
 

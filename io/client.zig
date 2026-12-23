@@ -72,6 +72,12 @@ pub const BeginOptions = struct {
     }
 };
 
+pub const TokenOptions = struct {
+    /// When it has passed, the client asks for another token at the next login. The connections that it has go on. With
+    /// null, it keeps the token until the server refuses it.
+    valid_for: ?std.Io.Duration = null,
+};
+
 /// A timeout below zero has passed. One that no clock reaches never does.
 fn deadline(now_ns: u64, timeout: std.Io.Duration) u64 {
     return now_ns +| std.math.lossyCast(u64, timeout.nanoseconds);
@@ -253,9 +259,16 @@ pub fn ClientWithTag(comptime options: trompa.PoolOptions, comptime tag: u16) ty
             return self.internal.pool.closed() and self.internal.resolver_phase == .none;
         }
 
-        /// Changes the password of each login that starts from now on. The sessions that run go on.
-        pub fn set_password(self: *Self, password: []const u8) error{ PasswordNotAscii, PasswordTooLong }!void {
+        /// Changes the password of each login that starts from now on. The sessions that run go on. It is also the answer to a
+        /// `credential_wanted` event.
+        pub fn set_password(self: *Self, password: []const u8) trompa.PasswordError!void {
             return self.internal.pool.set_password(password);
+        }
+
+        /// The same with a token, for a configuration whose `auth` is `token`. The client copies it.
+        pub fn set_token(self: *Self, token: []const u8, token_options: TokenOptions) trompa.TokenError!void {
+            const now_ns = read_clock(&self.internal);
+            return self.internal.pool.set_token(token, if (token_options.valid_for) |valid_for| deadline(now_ns, valid_for) else null);
         }
 
         /// What the connections and the requests do, as of the last `drive`. What `apply` took since then is not in it, so

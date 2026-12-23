@@ -146,6 +146,8 @@ pub const Ledger = struct {
                     request.rows += 1;
                 } else return error.TooManyRows;
             },
+            // The program takes it before the ledger.
+            .credential_wanted => unreachable,
             .listening => try know(request, database, now_ns),
             .notification => |notification| {
                 const place = try fixtures.place_of(notification.payload);

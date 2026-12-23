@@ -210,7 +210,7 @@ test "a URL with each part gives a configuration" {
     try testing.expectEqualStrings("db.test", config.endpoints[0].host.name);
     try testing.expectEqual(@as(u16, 6432), config.endpoints[0].port);
     try testing.expectEqualStrings("app", config.user);
-    try testing.expectEqualStrings("s@cret/", config.auth.scram.password);
+    try testing.expectEqualStrings("s@cret/", config.auth.scram.password.?);
     try testing.expect(config.auth.scram.is_binding_required);
     try testing.expectEqualStrings("shop", config.database.?);
     try testing.expectEqualStrings("my shop", config.application_name);

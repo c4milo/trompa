@@ -58,7 +58,7 @@ fn expect_heard(client: *Client, listener: Handle, request: Handle, name: []cons
             .failed => |failure| {
                 _ = try client_module.check_done(.{ .failed = failure }, .committed);
             },
-            .copy_writable, .copy_data, .listening => return error.UnexpectedEvent,
+            .copy_writable, .copy_data, .listening, .credential_wanted => return error.UnexpectedEvent,
         }
     }
     return error.Stuck;

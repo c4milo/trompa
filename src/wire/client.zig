@@ -20,8 +20,9 @@ pub const Tag = enum(u8) {
     execute = 'E',
     flush = 'H',
     parse = 'P',
+    /// Each answer of a login has this byte. What the server asked for says which one it is.
+    login_response = 'p',
     query = 'Q',
-    sasl_response = 'p',
     sync = 'S',
     terminate = 'X',
 };
@@ -92,19 +93,30 @@ pub fn cancel_request(writer: *Writer, key: *const session.CancelKey) Writer.Err
     message.end();
 }
 
-/// "SASLInitialResponse": the mechanism that the client chose, and its first message.
-pub fn sasl_initial_response(writer: *Writer, mechanism: []const u8, data: []const u8) Writer.StringError!void {
+/// "SASLInitialResponse": the mechanism that the client chose, and its first message, whose parts follow each other.
+pub fn sasl_initial_response(writer: *Writer, mechanism: []const u8, parts: []const []const u8) Writer.StringError!void {
     assert(mechanism.len > 0);
-    const message = try Open.begin(writer, .sasl_response);
+    const message = try Open.begin(writer, .login_response);
     errdefer message.discard();
     try writer.string(mechanism);
-    try writer.value(data);
+    var count: usize = 0;
+    for (parts) |part| count += part.len;
+    try writer.int(i32, @intCast(count));
+    for (parts) |part| try writer.put(part);
+    message.end();
+}
+
+/// "PasswordMessage": the password as it is.
+pub fn password(writer: *Writer, text: []const u8) Writer.StringError!void {
+    const message = try Open.begin(writer, .login_response);
+    errdefer message.discard();
+    try writer.string(text);
     message.end();
 }
 
 /// "SASLResponse": the next message of the mechanism.
 pub fn sasl_response(writer: *Writer, data: []const u8) Writer.Error!void {
-    const message = try Open.begin(writer, .sasl_response);
+    const message = try Open.begin(writer, .login_response);
     errdefer message.discard();
     try writer.put(data);
     message.end();
@@ -234,7 +246,9 @@ test "the messages before the session have no tag" {
 }
 
 test "the messages of a login" {
-    try expect_written("p\x00\x00\x00\x0fSCRAM\x00\x00\x00\x00\x01n", sasl_initial_response, .{ "SCRAM", "n" });
+    try expect_written("p\x00\x00\x00\x0fSCRAM\x00\x00\x00\x00\x01n", sasl_initial_response, .{ "SCRAM", &[_][]const u8{"n"} });
+    try expect_written("p\x00\x00\x00\x0cX\x00\x00\x00\x00\x02ab", sasl_initial_response, .{ "X", &[_][]const u8{ "a", "b" } });
+    try expect_written("p\x00\x00\x00\x07ab\x00", password, .{"ab"});
     try expect_written("p\x00\x00\x00\x06c=", sasl_response, .{"c="});
 }
 
@@ -266,6 +280,7 @@ test "a text with a zero byte is refused, and the message before it stays" {
     const before = writer.written().len;
     try testing.expectError(error.ZeroByteInText, query(&writer, "SELECT 1\x00; DROP"));
     try testing.expectError(error.ZeroByteInText, parse(&writer, "s1", "SELECT\x00", &.{}));
+    try testing.expectError(error.ZeroByteInText, password(&writer, "a\x00"));
     try testing.expectError(error.ZeroByteInText, startup(&writer, constants.protocol_3_0, &.{.{ .name = "user", .value = "a\x00b" }}));
     try testing.expectEqual(before, writer.written().len);
 }

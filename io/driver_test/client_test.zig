@@ -162,6 +162,25 @@ test "a client hears a channel, and again after it lost the server" {
     try program.deinit(clients);
 }
 
+test "a client asks for a token, and asks again when its time has passed" {
+    try program.init();
+    program.config.auth = .{ .token = .{ .form = .oauth } };
+    program.server.options.session.token = .{ .form = .oauth, .text = "token-2" };
+    try client.init(program.client_options());
+    const clients = .{&client};
+    const handle = try client.submit(fixtures.Select, .{}, .{ .token = 7 });
+    try testing.expect((try program.next(clients, &client)).kind == .credential_wanted);
+    try client.set_token("token-1", .{ .valid_for = .zero });
+    try testing.expect((try program.next(clients, &client)).kind == .credential_wanted);
+    try testing.expectEqual(0, program.server.connections);
+    try testing.expect(client.status().wants_credential);
+    try client.set_token("token-2", .{ .valid_for = .fromSeconds(60) });
+    try program.expect_items(clients, &client, 7);
+    try testing.expect(!client.cancel(handle));
+    try testing.expectError(error.LoginTakesNoPassword, client.set_password("token-2"));
+    try program.deinit(clients);
+}
+
 const loop_options: rotor.Loop.Options = .{ .operations = Client.loop_operations + 1 };
 threadlocal var loop_memory: [rotor.Loop.memory_bytes(&loop_options)]u8 align(rotor.memory_alignment) = undefined;
 threadlocal var loop: rotor.Loop = undefined;

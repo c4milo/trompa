@@ -4,7 +4,7 @@ const modules = @import("modules.zig");
 const Import = std.Build.Module.Import;
 
 /// The example programs. `zig build examples` installs them, and a check runs each one.
-const examples = [_][]const u8{ "one_query", "answer_later", "compare_and_swap", "load_items", "job_queue", "logs_and_traces" };
+const examples = [_][]const u8{ "one_query", "answer_later", "compare_and_swap", "load_items", "job_queue", "logs_and_traces", "token_login" };
 
 /// Each Zig file of `examples/`. The README shows pieces of them alone (tools/readme_examples.zig).
 pub const example_files = [_][]const u8{
@@ -15,6 +15,7 @@ pub const example_files = [_][]const u8{
     "examples/load_items.zig",
     "examples/logs_and_traces.zig",
     "examples/one_query.zig",
+    "examples/token_login.zig",
     "examples/consumer/build.zig",
 };
 
@@ -74,6 +75,8 @@ pub fn add(b: *std.Build, options: Options) void {
         run.addArg(backend);
         run.addFileArg(b.path("src/sim/certificates/root.pem"));
         for (programs) |program| run.addArtifactArg(program);
+        // The file of the program that logs in with a token. tools/check_examples.zig has the same text.
+        run.addFileArg(b.addWriteFiles().add("token", "ZXhhbXBsZQ.dG9rZW4\n"));
         run.expectExitCode(0);
         options.test_step.dependOn(&run.step);
         options.narrow_step.dependOn(&run.step);

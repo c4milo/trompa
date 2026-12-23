@@ -260,7 +260,7 @@ test "a new password is for the logins that come" {
     try testing.expectError(error.PasswordNotAscii, bench.pool.set_password("contraseña"));
     try bench.pool.set_password("a much longer one");
     try bench.pool.set_password(password);
-    const memory = &bench.pool.internal.state.password;
+    const memory = &bench.pool.internal.credential;
     try testing.expectEqualStrings(password, memory[0..password.len]);
     try testing.expect(std.mem.allEqual(u8, memory[password.len..], 0));
     try bench.run_for(second_ns);

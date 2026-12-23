@@ -1,7 +1,8 @@
 //! The constants of the loopback servers that are no limit.
 
-/// The high half of the `user_data` of each server, in ASCII: "sim" and "dns".
+/// The high half of the `user_data` of each server, in ASCII: "sim", "s2m" and "dns".
 pub const server_tag: u32 = 0x73696d;
+pub const other_server_tag: u32 = 0x73326d;
 pub const name_server_tag: u32 = 0x646e73;
 pub const tag_shift: u6 = 32;
 pub const kind_shift: u6 = 8;

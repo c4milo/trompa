@@ -10,16 +10,19 @@ pub const Error = core.Reader.Error;
 pub const Mechanisms = struct {
     scram_sha_256: bool = false,
     scram_sha_256_plus: bool = false,
+    oauthbearer: bool = false,
 };
 
 pub const Authentication = union(enum) {
     /// The server takes the login.
     ok,
+    /// The server wants the password, or a token in its place, as it is.
+    cleartext_password,
     sasl: Mechanisms,
     /// A message of the SASL exchange. The mechanism gives its bytes their meaning.
     sasl_continue: []const u8,
     sasl_final: []const u8,
-    /// Another method, such as MD5 or a password in cleartext, by its number in the message.
+    /// Another method, such as MD5, by its number in the message.
     unsupported: u32,
 
     pub fn parse(body: []const u8) Error!Authentication {
@@ -29,6 +32,10 @@ pub const Authentication = union(enum) {
             constants.authentication_ok => {
                 try reader.finish();
                 return .ok;
+            },
+            constants.authentication_cleartext_password => {
+                try reader.finish();
+                return .cleartext_password;
             },
             constants.authentication_sasl => return .{ .sasl = try read_mechanisms(reader.rest()) },
             constants.authentication_sasl_continue => return .{ .sasl_continue = reader.rest() },
@@ -51,6 +58,7 @@ pub fn read_mechanisms(bytes: []const u8) Error!Mechanisms {
         }
         if (std.mem.eql(u8, name, constants.mechanism_scram_sha_256)) mechanisms.scram_sha_256 = true;
         if (std.mem.eql(u8, name, constants.mechanism_scram_sha_256_plus)) mechanisms.scram_sha_256_plus = true;
+        if (std.mem.eql(u8, name, constants.mechanism_oauthbearer)) mechanisms.oauthbearer = true;
     }
     return error.Malformed;
 }
@@ -61,7 +69,8 @@ const testing = std.testing;
 
 test "a list of mechanisms ends with an empty name and holds no byte after it" {
     const known = try read_mechanisms("SCRAM-SHA-256-PLUS\x00OAUTHBEARER\x00\x00");
-    try testing.expect(known.scram_sha_256_plus and !known.scram_sha_256);
+    try testing.expect(known.scram_sha_256_plus and !known.scram_sha_256 and known.oauthbearer);
+    try testing.expectEqual(Mechanisms{}, try read_mechanisms("OAUTHBEARER-PLUS\x00\x00"));
     try testing.expectEqual(Mechanisms{}, try read_mechanisms("\x00"));
     for ([_][]const u8{ "", "SCRAM-SHA-256", "SCRAM-SHA-256\x00", "SCRAM-SHA-256\x00\x00x" }) |list| {
         try testing.expectError(error.Malformed, read_mechanisms(list));
@@ -79,4 +88,9 @@ test "a method that is not SASL keeps its number, whatever its body" {
     try testing.expectEqual(@as(u32, 5), md5.unsupported);
     try testing.expectError(error.Malformed, Authentication.parse("\x00\x00\x00"));
     try testing.expectError(error.Malformed, Authentication.parse("\x00\x00\x00\x00x"));
+}
+
+test "a server that asks for the password itself says nothing more" {
+    try testing.expectEqual(.cleartext_password, try Authentication.parse("\x00\x00\x00\x03"));
+    try testing.expectError(error.Malformed, Authentication.parse("\x00\x00\x00\x03x"));
 }

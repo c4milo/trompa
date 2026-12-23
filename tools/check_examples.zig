@@ -1,7 +1,7 @@
 //! Runs each example program against a simulated server on the loopback, and compares what it prints.
 //!
 //!     check_examples <backend> <root.pem> <one_query> <answer_later> <compare_and_swap> <load_items> <job_queue>
-//!         <logs_and_traces>
+//!         <logs_and_traces> <token_login> <token>
 //!
 //! The programs get the server from the environment, as they get a real one. The servers run on this thread, and
 //! another one starts the programs and waits for them.
@@ -107,11 +107,16 @@ const outputs = [_][]const u8{
         "span from N to N\n  db.system.name = postgresql\n  db.query.text = SELECT email FROM users WHERE id = $N\n" ++
         "  server.address = " ++ sim.certificates.host ++ "\n  waited for N ns\n  answered after N ns\n" ++
         "info(trompa): connection N, endpoint N, server process N: ended (closed)\n",
+    "ada@example.com\n",
 };
 /// The program that finds its server by its name.
 const program_with_name = 1;
 /// The program that prints times. Each number of its output is an `N` here.
 const program_with_times = 5;
+/// The program that logs in with a token, at a server of its own.
+const program_with_token = 6;
+/// What `build/io.zig` writes in the file of the token.
+const token = "ZXhhbXBsZQ.dG9rZW4";
 
 const password = "pencil";
 /// PostgreSQL's own count, which is the least that trompa takes by default.
@@ -124,6 +129,7 @@ const loop_options: rotor.Loop.Options = .{ .operations = 256 };
 var loop_memory: [rotor.Loop.memory_bytes(&loop_options)]u8 align(rotor.memory_alignment) = undefined;
 var loop: rotor.Loop = undefined;
 var server: loopback.Server = undefined;
+var token_server: loopback.Server = undefined;
 var name_server: loopback.NameServer = undefined;
 var identity: sim.certificates.Identity = undefined;
 
@@ -137,7 +143,7 @@ const Shared = struct {
 
 pub fn main(init: std.process.Init) !void {
     const arguments = try init.minimal.args.toSlice(init.arena.allocator());
-    if (arguments.len != 3 + outputs.len) return error.WrongArguments;
+    if (arguments.len != 4 + outputs.len) return error.WrongArguments;
     const backend = std.meta.stringToEnum(rotor.Backend, arguments[1]) orelse return error.UnknownBackend;
     rotor.require_backend(backend) catch |err| {
         std.debug.print("this machine cannot run {s}: {t}\n", .{ arguments[1], err });
@@ -146,11 +152,10 @@ pub fn main(init: std.process.Init) !void {
     const crypto = stdx.crypto.init(stdx.platform.CpuFeatures.detect(), .{ .ptr = @constCast(&init.io), .fillFn = fill });
     try identity.load(crypto, .good);
     try loop.init(&loop_memory, &loop_options);
-    try server.init(&loop, .{
-        .script = script,
-        .session = .{ .login = .{ .password = password, .iterations = login_iterations } },
-        .tls = .{ .crypto = crypto, .options = .{ .identity = &identity } },
-    });
+    const server_tls: @FieldType(loopback.server.Options, "tls") = .{ .crypto = crypto, .options = .{ .identity = &identity } };
+    const with_password: sim.server.Options = .{ .login = .{ .password = password, .iterations = login_iterations } };
+    try server.init(&loop, .{ .script = script, .session = with_password, .tls = server_tls });
+    try token_server.init(&loop, .{ .script = script, .session = .{ .token = .{ .form = .oauth, .text = token } }, .tls = server_tls, .tag = loopback.constants.other_server_tag });
     try name_server.init(&loop, .{ .name = sim.certificates.host, .ipv4 = loopback.constants.loopback_ipv4 });
 
     var shared: Shared = .{ .init = init, .arguments = arguments };
@@ -175,9 +180,10 @@ fn serve(io: std.Io, shared: *Shared) !void {
     while (!shared.has_ended.load(.acquire)) {
         const now_ns: u64 = @intCast(std.Io.Clock.awake.now(io).nanoseconds);
         try server.drive(now_ns);
+        try token_server.drive(now_ns);
         const count = try loop.tick(&events, tick_ns);
         for (events[0..count]) |event| {
-            if (try server.apply(event, now_ns)) continue;
+            if (try server.apply(event, now_ns) or try token_server.apply(event, now_ns)) continue;
             if (!try name_server.apply(event)) return error.UnexpectedEvent;
         }
     }
@@ -200,10 +206,12 @@ fn run_program(shared: *const Shared, index: usize, expected: []const u8) !void 
     } else {
         try environment.put("PGHOST", sim.certificates.host);
         try environment.put("PGHOSTADDR", "127.0.0.1");
-        try environment.put("PGPORT", try std.fmt.allocPrint(allocator, "{d}", .{server.port}));
+        const port = if (index == program_with_token) token_server.port else server.port;
+        try environment.put("PGPORT", try std.fmt.allocPrint(allocator, "{d}", .{port}));
         try environment.put("PGUSER", "app");
         try environment.put("PGPASSWORD", password);
         try environment.put("PGSSLROOTCERT", shared.arguments[2]);
+        if (index == program_with_token) try environment.put("PGTOKENFILE", shared.arguments[shared.arguments.len - 1]);
     }
 
     const path = shared.arguments[3 + index];

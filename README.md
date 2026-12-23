@@ -28,7 +28,7 @@ The name is Spanish for an elephant's trunk. The elephant is PostgreSQL's animal
 - **A statement is a type.** Its parameters and its rows are Zig structs. trompa compares them with the server's
   types before the statement runs, so a wrong type cannot change data.
 - **It is secure by default.** TLS 1.3 checks the certificate and the host name. trompa never falls back to
-  cleartext, and it refuses MD5 and cleartext passwords.
+  cleartext, and it refuses MD5. It sends a password as it is only when you ask for that.
 - **Its memory is fixed.** trompa allocates nothing. The size of a pool is known when your program compiles.
 - **The server is not trusted.** A bad message is an error and never a crash. Proofs cover the decoder and the
   state machine.
@@ -38,7 +38,7 @@ The name is Spanish for an elephant's trunk. The elephant is PostgreSQL's animal
 | | |
 | --- | --- |
 | PostgreSQL | 15, 16, 17, 18 and 19, with protocol 3.0 and 3.2 |
-| Security | TLS 1.3, with trusted authorities or pinned keys. SCRAM-SHA-256 and SCRAM-SHA-256-PLUS |
+| Security | TLS 1.3, with trusted authorities or pinned keys. SCRAM-SHA-256 and SCRAM-SHA-256-PLUS. Tokens of OAuth |
 | Queries | Prepared statements, batches in one round trip, transactions, SQL built at run time, and scripts for migrations |
 | Many rows | COPY in both directions: rows as Zig structs into a table, and text or CSV into a table and out of it |
 | Notifications | LISTEN and NOTIFY, on a connection of its own that comes back after a loss |
@@ -209,6 +209,7 @@ Give each request a `token`, such as the index of its caller. Each event of the 
 | [load_items.zig](examples/load_items.zig) | Many rows into a table with COPY, and the table as CSV |
 | [job_queue.zig](examples/job_queue.zig) | A queue of jobs in a table, with workers that wake up when a job comes |
 | [logs_and_traces.zig](examples/logs_and_traces.zig) | What to give to your log and your tracer |
+| [token_login.zig](examples/token_login.zig) | A login with a token of an identity provider, and a new one when its time is over |
 
 ### Many rows at once
 
@@ -310,6 +311,35 @@ warning(trompa): connection 0, endpoint 0, server process 4711: ended (lost), ne
 Neither one holds a password or a parameter. The server's own message can hold a value from a table, so the line has
 its code alone. [logs_and_traces.zig](examples/logs_and_traces.zig) prints both, with the names of OpenTelemetry.
 
+### Tokens and passwords that change
+
+An identity provider gives you a token that lasts for some minutes or hours. Write in the configuration that you log in
+with one:
+
+```zig
+config.auth = .{ .token = .{ .form = .oauth } };
+```
+
+trompa then asks for the token when it opens a connection. It does not talk to the provider: you get the token, from
+the network or from a file, and you give it when you have it. Your other requests wait in the queue.
+
+```zig
+.credential_wanted => {
+    const text = try std.Io.Dir.cwd().readFile(init.io, token_path, &token_text);
+    try client.set_token(std.mem.trimEnd(u8, text, "\n"), .{ .valid_for = .fromSeconds(15 * 60) });
+},
+```
+
+trompa keeps the token until its time is over or the server refuses it, and then it asks again. The connections that are
+open go on. There are two forms:
+
+- **`.oauth`** is for PostgreSQL 18 and later, with a module on the server that checks the token.
+- **`.password_in_clear_text`** sends the token in the place of a password. It is for a server that takes tokens so, or
+  that checks a password with PAM or LDAP. trompa checks the server's certificate first.
+
+For a password that changes, set `.auth = .{ .scram = .{ .password = null } }` and answer with `set_password`.
+[token_login.zig](examples/token_login.zig) is a whole program.
+
 ### Types
 
 A value travels in PostgreSQL's binary form. trompa checks each type of a statement against the server before the
@@ -372,7 +402,7 @@ design](docs/design.md#4-the-public-api) has the rules.
 - **You need logical replication.** trompa does not have it yet.
 - **You read a type that is not [in the table](#types),** such as a range or a type of PostGIS. Cast it to `text`
   in the SQL, or use another client.
-- **Your server is reached through a Unix socket,** or it logs in with GSSAPI, LDAP or a cleartext password.
+- **Your server is reached through a Unix socket,** or it logs in with GSSAPI or a client certificate.
 - **Your program runs on Windows.** rotor has no backend for it.
 
 ## How it is tested

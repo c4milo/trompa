@@ -38,6 +38,8 @@ pub const Options = struct {
     server: sim.server.Options = .{},
     /// Null for a program that takes a server with no login.
     login: ?Login = null,
+    /// A token or a password that the program shows as it is, in place of `login`.
+    token: ?Token = null,
     /// Whether the requests of a transaction go out together.
     is_pipelined: bool = false,
     /// Whether the program has the data of a COPY only after it had the writer once and had no use for it.
@@ -57,6 +59,8 @@ pub const Options = struct {
     changes: []const Change = &.{},
 
     pub const Change = struct { at: usize, with: u8 };
+
+    pub const Token = struct { form: enum { oauth, password }, text: []const u8 };
 
     pub const Tls = struct {
         server: sim.tls_server.Options,
@@ -88,6 +92,7 @@ pub const Link = struct {
     connection: Connection = undefined,
     exchange: scram.Exchange = undefined,
     key_cache: scram.KeyCache = .{},
+    demand: connection.TokenDemand = .{},
     input: [tls.limits.record_bytes_max + input_bytes]u8 = undefined,
     output: [limits.tls_output_bytes_max]u8 = undefined,
     now_ns: u64 = 0,
@@ -156,10 +161,14 @@ pub const Link = struct {
     }
 
     fn login(self: *Link) connection.Login {
+        if (self.options.token) |*token| return switch (token.form) {
+            .oauth => .{ .oauth = .{ .token = &token.text, .demand = &self.demand } },
+            .password => .{ .clear_text = &token.text },
+        };
         const known = self.options.login orelse return .trust;
         self.exchange = .init(&.{
             .crypto = test_crypto.context(),
-            .password = known.password,
+            .password = &self.options.login.?.password,
             .cache = &self.key_cache,
             .is_binding_required = known.is_binding_required,
             .iterations_min = known.iterations_min,

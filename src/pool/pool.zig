@@ -9,6 +9,7 @@ const tls = @import("tls");
 const value = @import("value");
 const config_module = @import("config.zig");
 const connection_slot = @import("connection_slot.zig");
+const credential_module = @import("credential.zig");
 const event_module = @import("event.zig");
 const listen_module = @import("pool_listen.zig");
 const log_module = @import("log.zig");
@@ -28,6 +29,9 @@ pub const ConnectionUrl = @import("connection_url.zig").ConnectionUrl;
 pub const Endpoint = config_module.Endpoint;
 pub const InitError = config_module.InitError;
 pub const Tls = config_module.Tls;
+pub const PasswordError = credential_module.PasswordError;
+pub const TokenError = credential_module.TokenError;
+pub const TokenForm = config_module.TokenForm;
 pub const ConnectCause = connection_slot.ConnectCause;
 pub const Operation = connection_slot.Operation;
 pub const OperationId = connection_slot.OperationId;
@@ -80,6 +84,8 @@ pub const Options = struct {
     /// The entries of the log that wait for `take_log`. When they are full, new ones are dropped and counted. With zero,
     /// the pool has no log.
     log_entries: usize = 64,
+    /// The longest token that `set_token` takes.
+    token_bytes: usize = 8192,
 
     fn check(comptime self: Options) void {
         if (self.connections == 0 or self.connections > limits.connections_max) @compileError("trompa: a pool has from 1 to `connections_max` connections");
@@ -91,11 +97,18 @@ pub const Options = struct {
         if (self.request_bytes < limits.begin_bytes_max) @compileError("trompa: `request_bytes` must hold a BEGIN");
         if (self.message_bytes < connection.limits.error_field_bytes_max) @compileError("trompa: `message_bytes` must hold an error of the server");
         if (self.listener) self.check_listener();
+        self.check_output();
+    }
+
+    fn check_output(comptime self: Options) void {
         var sql_bytes_max: usize = 0;
         for (self.statements) |S| sql_bytes_max = @max(sql_bytes_max, S.description.sql.len);
         const longest = sql_bytes_max + self.request_bytes + connection.limits.statement_overhead_bytes_max;
         const least = output_bytes_least(@max(longest, scram.limits.message_bytes_max));
         if (self.output_bytes < least) @compileError(std.fmt.comptimePrint("trompa: `output_bytes` must be {d} for these statements", .{least}));
+        if (self.token_bytes == 0 or self.token_bytes > limits.token_bytes_max) @compileError("trompa: a token has from 1 to `token_bytes_max` bytes");
+        const token_least = output_bytes_least(self.token_bytes + connection.limits.token_overhead_bytes_max);
+        if (self.output_bytes < token_least) @compileError(std.fmt.comptimePrint("trompa: `output_bytes` must be {d} for a token of `token_bytes`, or `token_bytes` must be less", .{token_least}));
     }
 
     fn check_listener(comptime self: Options) void {
@@ -141,6 +154,7 @@ pub fn Pool(comptime options: Options) type {
             requests: [options.requests]RequestSlot,
             request_memory: [options.requests][request_bytes]u8 align(@alignOf(u32)),
             log_entries: [options.log_entries]LogEntry,
+            credential: [@max(options.token_bytes, scram.limits.password_bytes_max)]u8,
         },
 
         const request_bytes = std.mem.alignForward(usize, options.request_bytes, @alignOf(u32));
@@ -172,6 +186,7 @@ pub fn Pool(comptime options: Options) type {
                 .is_room_used = &self.internal.is_room_used,
                 .requests = &self.internal.requests,
                 .log_entries = &self.internal.log_entries,
+                .credential = &self.internal.credential,
             }, config, crypto);
         }
 
@@ -291,10 +306,16 @@ pub fn Pool(comptime options: Options) type {
             return self.internal.state.log.take();
         }
 
-        /// Changes the password of each login that starts from now on. The sessions that run go on.
-        pub fn set_password(self: *Self, password: []const u8) error{ PasswordNotAscii, PasswordTooLong }!void {
-            try scram.check_password(password);
-            self.internal.state.keep_password(password);
+        /// Changes the password of each login that starts from now on. The sessions that run go on. It is also the answer to
+        /// `credential_wanted`.
+        pub fn set_password(self: *Self, password: []const u8) PasswordError!void {
+            return self.internal.state.set_password(password);
+        }
+
+        /// The same with a token. When `valid_until_ns` has passed, the pool asks for another one at the next login. With
+        /// null, it keeps the token until the server refuses it.
+        pub fn set_token(self: *Self, token: []const u8, valid_until_ns: ?u64) TokenError!void {
+            return self.internal.state.set_token(token, options.token_bytes, valid_until_ns);
         }
 
         pub fn status(self: *const Self) Status {
@@ -388,6 +409,7 @@ test "a statement of a batch has the defaults of its parameters" {
 test {
     _ = config_module;
     _ = @import("connection_url.zig");
+    _ = credential_module;
     _ = event_module;
     _ = listen_module;
     _ = log_module;

@@ -22,29 +22,43 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROGRAM = os.path.join(ROOT, "zig-out", "bin", "server_check")
+VALIDATOR = os.path.join(ROOT, "tools", "server_check", "token_validator.c")
 CERTIFICATES = os.path.join(ROOT, "src", "sim", "certificates")
 HOST_NAME = "db.test"
 PASSWORD = "pencil"
 # The first versions with protocol 3.2 and with TLS from the first byte.
 PROTOCOL_3_2_VERSION = 18
 DIRECT_TLS_VERSION = 17
+# The first version that takes a token of OAuth.
+OAUTH_VERSION = 18
 PART_SECONDS_MAX = 180
 # How much of the log of a server that does not start is shown.
 LOG_LINES = 10
 
 RULES = """
 local all all trust
+hostssl all clear_text 127.0.0.1/32 password
 hostssl all all 127.0.0.1/32 scram-sha-256
 hostssl replication all 127.0.0.1/32 scram-sha-256
 hostnossl app app 127.0.0.1/32 scram-sha-256
+"""
+OAUTH_RULE = """
+hostssl all bearer 127.0.0.1/32 oauth issuer="https://issuer.example" scope="read_items" delegate_ident_mapping=1
+"""
+# The users of `server_check login`.
+USERS = f"""
+CREATE ROLE asked_password LOGIN PASSWORD '{PASSWORD}';
+CREATE ROLE clear_text LOGIN PASSWORD '{PASSWORD}';
+CREATE ROLE bearer LOGIN;
 """
 
 
 class Server:
     """One server in a directory of its own."""
 
-    def __init__(self, programs, directory, name, port=None):
+    def __init__(self, programs, version, directory, name, port=None):
         self.programs = programs
+        self.has_oauth = version >= OAUTH_VERSION
         self.data = os.path.join(directory, name)
         self.log = os.path.join(directory, name + ".log")
         self.sockets = directory
@@ -64,10 +78,22 @@ class Server:
             file.write(PASSWORD)
         self.run("initdb", "-D", self.data, "-U", "app", "--pwfile", password, "-A", "scram-sha-256", "--locale=C", "-E", "UTF8", "--no-sync")
         with open(os.path.join(self.data, "pg_hba.conf"), "w") as file:
-            file.write(RULES)
+            file.write((OAUTH_RULE if self.has_oauth else "") + RULES)
+        if self.has_oauth:
+            with open(os.path.join(self.data, "postgresql.conf"), "a") as file:
+                file.write(f"oauth_validator_libraries = '{self.build_validator()}'\n")
         self.set_certificate()
         self.start()
-        self.run("psql", "-h", self.sockets, "-p", str(self.port), "-U", "app", "-d", "postgres", "-c", "CREATE DATABASE app")
+        for sql in ("CREATE DATABASE app", USERS):
+            self.run("psql", "-h", self.sockets, "-p", str(self.port), "-U", "app", "-d", "postgres", "-c", sql)
+
+    def build_validator(self):
+        """It needs the headers of the server, which some packages have apart."""
+        library = os.path.join(self.sockets, "token_validator")
+        headers = self.run("pg_config", "--includedir-server").strip()
+        how = ["-bundle", "-undefined", "dynamic_lookup"] if sys.platform == "darwin" else ["-shared", "-fPIC"]
+        subprocess.run(["cc", *how, "-Wall", "-Wextra", "-Werror", "-isystem", headers, "-o", library + ".so", VALIDATOR], check=True)
+        return library + ".so"
 
     def copy_from(self, primary):
         address = f"host=127.0.0.1 port={primary.port} user=app password={PASSWORD} sslmode=require"
@@ -168,12 +194,14 @@ def check_version(programs):
     print(text.strip(), flush=True)
     version = int(re.search(r"\) (\d+)", text)[1])
     with tempfile.TemporaryDirectory() as directory:
-        primary = Server(programs, directory, "primary")
-        standby = Server(programs, directory, "standby")
+        primary = Server(programs, version, directory, "primary")
+        standby = Server(programs, version, directory, "standby")
         try:
             primary.create()
             results = check_starts(primary, version)
             results += [check(primary, part) for part in ("tables", "types", "requests", "copies", "channels", "logs", "idle")]
+            logins = ("asked_password", "clear_text") + (("bearer",) if version >= OAUTH_VERSION else ())
+            results += [check(primary, "login", kind) for kind in logins]
             results.append(check(primary, "losses", orders={"restart": primary.restart_after_kill}))
             standby.copy_from(primary)
 

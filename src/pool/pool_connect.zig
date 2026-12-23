@@ -26,6 +26,7 @@ pub fn start_connections(state: *State) void {
     for (state.sessions()) |*slot| {
         if (starting >= starting_max) return;
         if (!slot.is_free()) continue;
+        if (!state.credential.is_ready(state.now.monotonic_ns)) return state.credential.want();
         free_room(state, slot);
         slot.reset();
         slot.room = claim_room(state) orelse return;
@@ -144,15 +145,21 @@ fn secure(state: *State, slot: *ConnectionSlot) error{Invalid}!connection.Securi
 }
 
 fn log_in(state: *State, slot: *ConnectionSlot) connection.Login {
+    const credential = &state.credential;
+    slot.credential_generation = credential.generation;
     const login = switch (state.config.auth) {
         .trust => return .trust,
         .scram => |*login| login,
+        .token => |token| return switch (token.form) {
+            .oauth => .{ .oauth = .{ .token = &credential.text, .demand = &credential.demand } },
+            .password_in_clear_text => .{ .clear_text = &credential.text },
+        },
     };
     var entropy: [scram.constants.entropy_bytes]u8 = undefined;
     state.crypto.random.bytes(&entropy);
     slot.exchange = .init(&.{
         .crypto = state.crypto,
-        .password = state.password[0..state.password_bytes],
+        .password = &credential.text,
         .cache = &state.keys,
         .is_binding_required = login.is_binding_required,
         .iterations_min = login.iterations_min,
@@ -240,9 +247,18 @@ pub fn on_closed(state: *State, index: u8, closed: *const connection.Closed) voi
         if (closed.cause != .closed) state.reconnect.lose(state.crypto.random.int(u64), state.now.monotonic_ns);
         pool_log.on_ended(state, index, closed);
     } else if (closed.cause != .closed) {
+        if (is_credential_refused(slot, closed)) state.credential.refuse(slot.credential_generation);
         fail_start(state, index, cause_of(closed.cause), closed);
     }
     slot.start_closing(state.now.monotonic_ns);
+}
+
+/// Whether the server ended the login because of what the client showed. `auth_failed` in PostgreSQL's auth.c gives
+/// these two codes. A server that never asked has another reason, such as a user that has no line in its pg_hba.conf.
+fn is_credential_refused(slot: *const ConnectionSlot, closed: *const connection.Closed) bool {
+    const found = closed.server orelse return false;
+    if (slot.is_canceler or !slot.connection.has_shown_credential()) return false;
+    return found.sqlstate == .invalid_password or found.sqlstate == .invalid_authorization_specification;
 }
 
 fn keep_reason(state: *State, slot: *const ConnectionSlot, closed: *const connection.Closed) void {

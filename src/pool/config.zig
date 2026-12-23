@@ -26,12 +26,25 @@ pub const Auth = union(enum) {
     /// The server takes the user with no question, and proves nothing. The program writes this word itself.
     trust,
     scram: struct {
-        password: []const u8,
+        /// Null: the pool asks the program with a `credential_wanted` event, and `set_password` is the answer.
+        password: ?[]const u8,
         /// Whether to refuse a server that does not bind the login to its certificate.
         is_binding_required: bool = false,
         iterations_min: u32 = scram.constants.iterations_min_default,
         iterations_max: u32 = scram.constants.iterations_max_default,
     },
+    /// The program shows what another service gave it. The pool asks for it with a `credential_wanted` event, and
+    /// `set_token` is the answer. The server proves itself with its certificate alone, so this needs TLS.
+    token: struct { form: TokenForm },
+};
+
+/// How a token goes to the server. In both forms, a server that gets it can use it as the program does.
+pub const TokenForm = enum {
+    /// As a token of OAuth 2.0, with the SASL mechanism OAUTHBEARER (RFC 7628). PostgreSQL has it since version 18.
+    oauth,
+    /// In the place of a password. The servers of cloud providers take their tokens so, and it is how a server asks that
+    /// checks a password with PAM or LDAP.
+    password_in_clear_text,
 };
 
 /// How the program knows that the server is the right one.
@@ -81,9 +94,10 @@ pub const Config = struct {
         switch (self.auth) {
             .trust => {},
             .scram => |*login| {
-                try scram.check_password(login.password);
+                if (login.password) |password| try scram.check_password(password);
                 if (login.iterations_min == 0 or login.iterations_min > login.iterations_max) return error.InvalidLimit;
             },
+            .token => if (self.tls == .cleartext) return error.TokenNeedsTls,
         }
     }
 
@@ -134,6 +148,8 @@ pub const InitError = error{
     TextsTooLong,
     PasswordNotAscii,
     PasswordTooLong,
+    /// `Config.auth` is `token`, and `Config.tls` is `cleartext`.
+    TokenNeedsTls,
 };
 
 // Tests.
@@ -159,7 +175,8 @@ test "a configuration that cannot work is refused" {
         .{ "database", "a\x00b", error.InvalidText },
         .{ "application_name", "\x00", error.InvalidText },
         .{ "auth", Auth{ .scram = .{ .password = "é" } }, error.PasswordNotAscii },
-        .{ "auth", Auth{ .scram = .{ .password = "a", .iterations_min = 0 } }, error.InvalidLimit },
+        .{ "auth", Auth{ .scram = .{ .password = null, .iterations_min = 0 } }, error.InvalidLimit },
+        .{ "auth", Auth{ .token = .{ .form = .oauth } }, error.TokenNeedsTls },
         .{ "auth", Auth{ .scram = .{ .password = "a", .iterations_min = 2, .iterations_max = 1 } }, error.InvalidLimit },
         .{ "backoff_ns_min", 0, error.InvalidLimit },
         .{ "backoff_ns_max", 1, error.InvalidLimit },

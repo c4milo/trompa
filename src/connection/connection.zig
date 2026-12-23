@@ -42,6 +42,7 @@ pub const ServerError = server_error.ServerError;
 pub const StoredError = server_error.StoredError;
 pub const whole_characters = server_error.whole_characters;
 pub const Login = session_start.Login;
+pub const TokenDemand = session_start.TokenDemand;
 pub const Security = session_start.Security;
 pub const StartOptions = session_start.Options;
 
@@ -326,6 +327,11 @@ pub const Connection = struct {
     /// The stream ended or failed. The messages that arrived before still count.
     pub fn end_of_stream(self: *Connection) void {
         self.input.is_ended = true;
+    }
+
+    /// Whether the server asked for the password or the token and has got it.
+    pub fn has_shown_credential(self: *const Connection) bool {
+        return self.start.has_shown_credential();
     }
 
     pub fn is_closing(self: *const Connection) bool {

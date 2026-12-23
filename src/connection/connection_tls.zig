@@ -57,7 +57,7 @@ fn start_session(self: *Connection, session: *tls.Session) void {
     self.output.session = session;
     self.phase = .starting;
     switch (self.start.login) {
-        .trust => {},
+        .trust, .oauth, .clear_text => {},
         .scram => |exchange| exchange.bind(session.binding()),
     }
     send.fill(self);

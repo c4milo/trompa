@@ -10,6 +10,7 @@ const constants = @import("constants.zig");
 const limits = @import("limits.zig");
 const LogCheck = @import("log_check.zig").LogCheck;
 const Draw = @import("draw.zig").Draw;
+const Source = @import("credential_source.zig").Source;
 const Ledger = ledger_module.Ledger;
 const Network = @import("network.zig").Network;
 const Request = ledger_module.Request;
@@ -31,11 +32,13 @@ const Program = struct {
     draw: Draw,
     ledger: Ledger,
     log: LogCheck,
+    source: Source,
 
     fn init(self: *Program, seed: u64, trusted: *Trusted) !void {
         self.draw = .init(seed);
         self.ledger = .{};
         self.log = .{};
+        self.source = .{};
         self.counter = .{};
         self.network.init(.of(Pool, &self.pool), fixtures.answers);
         self.network.draw = .init(seed +% std.math.maxInt(u32));
@@ -45,6 +48,9 @@ const Program = struct {
         if (self.draw.once_in(constants.many)) {
             trusted.configure(&self.config);
             trusted.serve(&self.network);
+            self.source.draw_kind(&self.draw);
+            self.source.configure(&self.config);
+            self.source.serve(&self.network);
         }
         try self.pool.init(&self.config, self.counter.context());
     }
@@ -311,6 +317,11 @@ const Program = struct {
             const at_ns = self.now();
             self.network.is_quiet = false;
             if (self.draw.once_in(constants.few)) _ = try self.network.step(at_ns);
+            if (event.kind == .credential_wanted) {
+                try self.log.take_all(&self.pool, self.now());
+                try self.source.take_wanted(&self.log, at_ns);
+                continue;
+            }
             try self.ledger.take(&event, &self.network.database, at_ns);
             if (event.kind == .copy_writable) try self.give_data(event.handle, event.kind.copy_writable);
         }
@@ -342,6 +353,7 @@ const Program = struct {
         for (0..fixtures.channels.len) |channel| fixtures.notify(&self.network.database, channel);
         for (0..limits.rounds_max) |_| {
             try self.take_events();
+            try self.source.answer(&self.pool, &self.log);
             self.ask_for_more();
             self.network.is_quiet = false;
             if (self.ledger.is_settled(&self.network.database) and self.pool.status().idle == fixtures.random.connections) return;
@@ -388,6 +400,7 @@ pub fn run_seed(seed: u64, trusted: *Trusted) !u64 {
     const think_ns = paces_ns[program.draw.below(paces_ns.len)];
     for (0..program.draw.below(limits.program_steps_max)) |_| {
         try program.act();
+        try program.source.act(&program.pool, &program.network, &program.draw, &program.log);
         program.network.is_quiet = false;
         _ = try program.network.step(program.now() + program.draw.below(think_ns));
         try program.take_events();

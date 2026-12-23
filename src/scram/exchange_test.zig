@@ -16,7 +16,7 @@ const over_tls = &recorded_logins.logins[1];
 fn options_of(login: *const Login, cache: *KeyCache) exchange.Options {
     return .{
         .crypto = test_support.context(),
-        .password = login.password,
+        .password = &login.password,
         .cache = cache,
         .entropy = login.entropy,
     };

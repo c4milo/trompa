@@ -89,6 +89,9 @@ pub const Event = struct {
         notification: *connection.Notification,
         done: Done,
         failed: Failure,
+        /// The pool needs a password or a token to log in, and the program answers with `set_password` or `set_token`
+        /// when it has one. The event belongs to no request, and it comes once for each time that the pool needs one.
+        credential_wanted,
     };
 };
 

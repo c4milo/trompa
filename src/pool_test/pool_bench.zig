@@ -38,6 +38,10 @@ pub const Record = struct {
     news: [limits.news_max]News = undefined,
     news_count: usize = 0,
 
+    /// The `credential_wanted` events, and when the last one came.
+    asks: usize = 0,
+    asked_at_ns: u64 = 0,
+
     fn keep_news(self: *Record, event: *const Event, notice: ?usize) void {
         self.news[self.news_count] = .{ .handle = event.handle, .notice = notice };
         self.news_count += 1;
@@ -63,6 +67,12 @@ pub const Record = struct {
             .copy_writable => |writer| {
                 self.writable_count += 1;
                 return if (self.give) |give| give(self, writer);
+            },
+            .credential_wanted => {
+                try testing.expect(event.handle == .none and event.token == 0);
+                self.asks += 1;
+                self.asked_at_ns = now_ns;
+                return;
             },
             .listening => return self.keep_news(event, null),
             .notification => |notification| {
@@ -157,6 +167,16 @@ pub fn Bench(comptime options: pool_module.Options) type {
             const until_ns = self.network.now_ns + ns;
             self.network.is_quiet = false;
             for (0..constants.untaken_rounds) |_| _ = try self.network.step(until_ns);
+        }
+
+        /// Runs until a server has what the first login shows, and its answer is not there yet.
+        pub fn run_until_shown(self: *Self) !void {
+            for (0..limits.rounds_max) |_| {
+                if (self.pool.internal.connections[0].has_session and self.pool.internal.connections[0].connection.has_shown_credential()) return;
+                self.network.is_quiet = false;
+                _ = try self.network.step(self.network.now_ns + second_ns);
+            }
+            return error.Stuck;
         }
 
         /// Returns whether there was one.

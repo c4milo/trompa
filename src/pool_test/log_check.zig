@@ -14,6 +14,8 @@ pub const LogCheck = struct {
     entries: [limits.log_entries_max]LogEntry = undefined,
     count: usize = 0,
     at_ns: u64 = 0,
+    /// The logins that a server ended because of the user or the credential.
+    refused_logins: usize = 0,
 
     pub fn take_all(self: *LogCheck, pool: anytype, now_ns: u64) !void {
         for (0..limits.rounds_max) |_| {
@@ -38,7 +40,10 @@ pub const LogCheck = struct {
                 try testing.expectEqual(session.*.?, entry.process_id);
                 session.* = null;
             },
-            .start_failed => try testing.expectEqual(null, session.*),
+            .start_failed => {
+                try testing.expectEqual(null, session.*);
+                self.refused_logins += @intFromBool(is_refusal(entry));
+            },
             .cancel_sent, .cancel_failed => try testing.expectEqual(session.*.?, entry.process_id),
             .notice => if (session.*) |process_id| try testing.expectEqual(process_id, entry.process_id),
         }
@@ -51,6 +56,11 @@ pub const LogCheck = struct {
         for (self.sessions) |session| try testing.expectEqual(null, session);
     }
 };
+
+fn is_refusal(entry: *const LogEntry) bool {
+    const server = if (entry.server) |*server| server else return false;
+    return server.sqlstate == .invalid_password or server.sqlstate == .invalid_authorization_specification;
+}
 
 /// Checks the span of a final event.
 pub fn check_span(kind: *const pool_module.Event.Kind, now_ns: u64) !void {
