@@ -172,6 +172,17 @@ pub const Program = struct {
         return error.Stuck;
     }
 
+    /// Closes the pool, and runs until the server has read this many goodbyes. The pool can be done before the server
+    /// reads its last bytes.
+    pub fn close_with_goodbyes(self: *Program, count: usize) !void {
+        try self.close_pool();
+        for (0..limits.ticks_max) |_| {
+            if (self.server.goodbyes == count) return;
+            try self.tick();
+        }
+        return error.Stuck;
+    }
+
     /// Runs until a connection could not start.
     pub fn wait_for_failure(self: *Program) !trompa.ConnectFailure {
         for (0..limits.ticks_max) |_| {

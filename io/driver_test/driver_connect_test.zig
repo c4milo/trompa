@@ -15,6 +15,7 @@ test "a request over TLS gets its rows, and the pool says goodbye when it closes
     try program.init(.{ .is_secure = true });
     try program.expect_items(try program.submit(fixtures.Select, .{}));
     try program.wait_for_connections(3);
+    try program.close_with_goodbyes(3);
     try program.deinit();
     try testing.expectEqual(3, program.server.connections);
     try testing.expectEqual(3, program.server.goodbyes);
