@@ -9,6 +9,7 @@ const constants = @import("constants.zig");
 const Conversation = @import("conversation.zig").Conversation;
 const limits = @import("limits.zig");
 const recorded_copies = @import("recorded_copies.zig");
+const recorded_listens = @import("recorded_listens.zig");
 const recorded_requests = @import("recorded_requests.zig");
 const recorded_waits = @import("recorded_waits.zig");
 const script_module = @import("script.zig");
@@ -16,7 +17,7 @@ const Server = @import("server.zig").Server;
 const Stream = @import("stream.zig").Stream;
 const Answer = script_module.Answer;
 
-const conversations = recorded_requests.conversations ++ recorded_copies.conversations ++ recorded_waits.conversations;
+const conversations = recorded_requests.conversations ++ recorded_copies.conversations ++ recorded_listens.conversations ++ recorded_waits.conversations;
 const minute_ns: u64 = 60_000_000_000;
 const int4_id: u32 = 23;
 const int8_id: u32 = 20;
@@ -87,6 +88,7 @@ const answers = [_]Answer{
         .rows = &.{&.{"\x01"}},
         .failure = .{ .stage = .after_rows, .report = .{ .severity = .fatal, .code = "57P01", .message = "terminating connection" } },
     },
+    .{ .sql = "NOTIFY changes, 'item 1'", .tag = "NOTIFY", .notifies = .{ .channel = "changes", .payload = "item 1" } },
     .{ .sql = "SELECT pg_sleep(60)", .columns = &.{.{ .name = "pg_sleep", .type_id = void_id }}, .delay_ns = minute_ns },
 };
 
@@ -158,10 +160,22 @@ const Replay = struct {
         return false;
     }
 
+    /// What another session does behind the first part.
+    fn act(self: *Replay) void {
+        switch (self.wait) {
+            .copy_canceled => self.server.cancel(self.now_ns),
+            .notified => {
+                self.database.notify("changes", "item 1", self.server.options.process_id);
+                self.server.turn(self.now_ns);
+            },
+            .none, .timeout, .canceled, .standby_canceled => {},
+        }
+    }
+
     fn give_all(self: *Replay, conversation: *const Conversation, pieces: Pieces) void {
         for (conversation.client, 0..) |part, index| {
             self.give_part(part, pieces);
-            if (index == 0 and self.wait == .copy_canceled) self.server.cancel(self.now_ns);
+            if (index == 0) self.act();
         }
         self.give("");
         if (self.server.deadline() != null) self.server.cancel(self.now_ns);

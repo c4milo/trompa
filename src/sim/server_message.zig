@@ -101,6 +101,14 @@ pub fn data_row(writer: *Writer, values: []const ?[]const u8) Error!void {
     end(writer, message);
 }
 
+pub fn notification_response(writer: *Writer, process_id: u32, channel: []const u8, payload: []const u8) Error!void {
+    const message = try begin(writer, 'A');
+    try writer.int(u32, process_id);
+    try writer.string(channel);
+    try writer.string(payload);
+    end(writer, message);
+}
+
 pub fn command_complete(writer: *Writer, tag: []const u8) Error!void {
     const message = try begin(writer, 'C');
     try writer.string(tag);

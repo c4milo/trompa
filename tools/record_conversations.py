@@ -3,7 +3,8 @@
 
     python3 tools/record_conversations.py <directory of initdb and pg_ctl> <directory to write in>
 
-It writes recorded_requests.zig, recorded_copies.zig and recorded_waits.zig, whose place is src/sim/.
+It writes recorded_requests.zig, recorded_copies.zig, recorded_listens.zig and recorded_waits.zig, whose place is
+src/sim/.
 
 Each conversation holds the messages of a client as trompa sends them, and the answers of the server. A
 test gives the client's half to the simulated server and compares the answers. recording_server.py says
@@ -150,6 +151,26 @@ CANCELED_COPIES = {
     "a COPY that is canceled behind its last row": [(once(COPY) + FLUSH + copy_data(b"3\tthree\n"), "G"), (DONE + SYNC, "Z")],
     "a COPY that is canceled, and has no row": [(once(COPY) + FLUSH, "G"), (DONE + SYNC, "Z")],
 }
+NOTIFY = "NOTIFY changes, 'item 1'"
+LISTENS = {
+    "a session hears its own notification, behind the result": [(query('LISTEN "changes"'), "Z"), (query(NOTIFY), "Z"), (once(NOTIFY) + SYNC, "Z")],
+    "a notification comes when its transaction commits": [
+        (query('LISTEN "changes"'), "Z"), (once("BEGIN") + once(NOTIFY) + SYNC, "Z"), (once(INSERT) + SYNC, "Z"), (query("COMMIT"), "Z")],
+    "a transaction that rolls back notifies nobody": [
+        (query('LISTEN "changes"'), "Z"), (once("BEGIN") + once(NOTIFY) + SYNC, "Z"), (query("ROLLBACK"), "Z"), (query(INSERT), "Z")],
+    "the same text comes once for one transaction": [(query('LISTEN "changes"'), "Z"), (query(NOTIFY + ";" + NOTIFY), "Z")],
+    "a LISTEN in the transaction of the NOTIFY hears it": [(query('LISTEN "changes";' + NOTIFY), "Z")],
+    "a LISTEN that rolls back hears nothing": [(query('BEGIN;LISTEN "changes";ROLLBACK'), "Z"), (query(NOTIFY), "Z")],
+    "a session hears nothing after its UNLISTEN": [
+        (query('LISTEN "changes"'), "Z"), (query('UNLISTEN "changes"'), "Z"), (query(NOTIFY), "Z"), (query('UNLISTEN "changes"'), "Z")],
+    "the name of a channel in quotes keeps its capital letters": [(query('LISTEN "Changes"'), "Z"), (query(NOTIFY), "Z")],
+}
+# Another session notifies behind the first part.
+NOTIFIED = {
+    "a session that waits hears the notification of another": [(query('LISTEN "changes"'), "Z"), (b"", "A"), (query(INSERT), "Z")],
+    "a transaction hears the notification of another session at its end": [
+        (query('LISTEN "changes"') + query("BEGIN"), "ZZ"), (once(INSERT) + SYNC, "Z"), (query("COMMIT"), "Z")],
+}
 TIMEOUTS = {"a statement takes longer than its timeout": [once(SLEEP) + SYNC, once(INSERT) + SYNC]}
 CANCELS = {
     "a statement is canceled": [once(SLEEP) + SYNC],
@@ -176,13 +197,15 @@ def answers(connection, count, stops_at_copy):
 
 
 def answers_until(connection, tag):
-    """The server's messages up to one with this tag. The empty tag is for a part that has no answer."""
+    """The server's messages up to one with this tag, or up to one for each of several. No tag is for a part that has
+    no answer."""
     received = b""
-    is_over = tag == ""
-    while not is_over:
+    left = tag.encode()
+    while left:
         found = connection.receive()
         received += found
-        is_over = found[:1] == tag.encode()
+        if found[:1] == left[:1]:
+            left = left[1:]
     return received
 
 
@@ -227,7 +250,7 @@ def has_row(setup):
     return first(setup.query("SELECT count(*) FROM item WHERE id = 3"), "D").endswith(b"1")
 
 
-def converse_copy(port, parts, is_canceled):
+def converse_by_tags(port, parts, wait):
     setup = ready(port)
     setup.query(TABLES)
     connection = Connection(port)
@@ -237,12 +260,27 @@ def converse_copy(port, parts, is_canceled):
     for index, (part, tag) in enumerate(parts):
         connection.socket.sendall(part)
         received += answers_until(connection, tag)
-        if is_canceled and index == 0:
+        if index > 0 or wait == "none":
+            continue
+        if wait == "copy_canceled":
             cancel(port, connection, key)
-            time.sleep(0.3)
+        else:
+            setup.query("NOTIFY changes, 'item 1'")
+        time.sleep(0.3)
     connection.socket.close()
     wait_for_end(setup, key)
-    return received, has_row(setup)
+    return without_processes(received), has_row(setup)
+
+
+def without_processes(received):
+    """The messages with the process 1 in each NotificationResponse. A real one is new in each run."""
+    changed, index = b"", 0
+    while index < len(received):
+        end = index + 1 + struct.unpack(">i", received[index + 1 : index + 5])[0]
+        body = received[index + 5 : end]
+        changed += received[index : index + 5] + (struct.pack(">i", 1) + body[4:] if received[index : index + 1] == b"A" else body)
+        index = end
+    return changed
 
 
 def wait_for_end(setup, key):
@@ -288,11 +326,12 @@ def main():
             is_canceled = wait.endswith("canceled")
             return [zig_conversation(name, wait, parts, *converse(port, parts, is_canceled, **settings)) for name, parts in conversations.items()]
 
-        def record_copies(conversations, wait):
-            return [zig_conversation(name, wait, [part for part, _ in parts], *converse_copy(port, parts, wait != "none")) for name, parts in conversations.items()]
+        def record_by_tags(conversations, wait):
+            return [zig_conversation(name, wait, [part for part, _ in parts], *converse_by_tags(port, parts, wait)) for name, parts in conversations.items()]
 
         requests = record(CONVERSATIONS, "none")
-        copies = record_copies(COPIES, "none") + record_copies(CANCELED_COPIES, "copy_canceled")
+        copies = record_by_tags(COPIES, "none") + record_by_tags(CANCELED_COPIES, "copy_canceled")
+        listens = record_by_tags(LISTENS, "none") + record_by_tags(NOTIFIED, "notified")
         waits = record(TIMEOUTS, "timeout", statement_timeout="100") + record(CANCELS, "canceled")
         # No standby has this name, so each commit waits until a cancel.
         setup.query("ALTER SYSTEM SET synchronous_standby_names = 'none'")
@@ -301,6 +340,7 @@ def main():
         waits += record(STANDBY_CANCELS, "standby_canceled")
         write(os.path.join(directory, "recorded_requests.zig"), server_version(setup), requests)
         write(os.path.join(directory, "recorded_copies.zig"), server_version(setup), copies)
+        write(os.path.join(directory, "recorded_listens.zig"), server_version(setup), listens)
         write(os.path.join(directory, "recorded_waits.zig"), server_version(setup), waits)
 
 

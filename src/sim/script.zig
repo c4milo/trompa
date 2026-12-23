@@ -56,6 +56,8 @@ pub const Answer = struct {
     tag: []const u8 = "",
     /// Whether the statement changes the database, which counts each change that commits.
     writes: bool = false,
+    /// The channel and the payload of a statement that notifies.
+    notifies: ?struct { channel: []const u8, payload: []const u8 = "" } = null,
     warning: ?Report = null,
     failure: ?Failure = null,
     /// A COPY has the count of `columns`, and its SQL says whether the format is binary.
@@ -82,9 +84,21 @@ pub const Answer = struct {
     }
 };
 
+/// A NOTIFY, and the session that sent it. The texts are of the script or of the test.
+pub const Notice = struct { channel: []const u8, payload: []const u8, process_id: u32 };
+
 /// What the server knows and the client may not: how often the change of each answer has committed.
 pub const Database = struct {
     committed: [limits.answers_max]u32 = @splat(0),
+    /// Each NOTIFY that committed, in the order of the commits.
+    notices: [limits.notices_max]Notice = undefined,
+    notice_count: usize = 0,
+
+    /// Another session notifies. The sessions that listen say so at their next turn.
+    pub fn notify(self: *Database, channel: []const u8, payload: []const u8, process_id: u32) void {
+        self.notices[self.notice_count] = .{ .channel = channel, .payload = payload, .process_id = process_id };
+        self.notice_count += 1;
+    }
 };
 
 /// The place in `script` of the answer to `sql`, or null.

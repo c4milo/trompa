@@ -12,6 +12,7 @@ const limits = @import("limits.zig");
 const run = @import("server_run.zig");
 const script_module = @import("script.zig");
 const server_copy = @import("server_copy.zig");
+const server_listen = @import("server_listen.zig");
 const server_login = @import("server_login.zig");
 const server_message = @import("server_message.zig");
 const server_statements = @import("server_statements.zig");
@@ -61,6 +62,7 @@ pub const Server = struct {
     is_skipping: bool = false,
     work: run.Work = .{},
     copy: server_copy.Copy = .{},
+    channels: server_listen.Channels = .{},
     statement_timeout_ns: ?u64 = null,
     is_client_gone: bool = false,
     /// Whether the client said that it goes.
@@ -96,10 +98,10 @@ pub const Server = struct {
         unreachable;
     }
 
-    /// The time when a statement or a commit ends its wait, or null.
+    /// The time when a statement or a commit ends its wait, or null. A notification is due at once.
     pub fn deadline(self: *const Server) ?u64 {
-        const wait = self.work.wait orelse return null;
-        return wait.until_ns;
+        if (self.work.wait) |*wait| return wait.until_ns;
+        return if (server_listen.has_news(self)) 0 else null;
     }
 
     /// Another connection asked to cancel what this session runs. A session that runs nothing drops it.
@@ -153,7 +155,7 @@ pub const Server = struct {
         const len = client_message.whole_len(input, tag_bytes) catch return self.violate("a length is too short");
         const message = input[0 .. len orelse {
             if (self.is_client_gone) self.end_session();
-            return false;
+            return server_listen.tell_at_once(self);
         }];
         if (self.phase != .copying) self.work.request = .extended;
         self.handle(message, now_ns);
@@ -325,6 +327,7 @@ pub const Server = struct {
     }
 
     pub fn send_ready(self: *Server) void {
+        if (self.work.status() == .idle) server_listen.tell(self);
         self.send(server_message.ready_for_query, .{self.work.status()});
     }
 
@@ -351,7 +354,7 @@ pub const Server = struct {
         };
     }
 
-    fn flush(self: *Server) void {
+    pub fn flush(self: *Server) void {
         self.flushed_len = self.output_len;
     }
 

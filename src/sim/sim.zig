@@ -31,6 +31,7 @@ test {
     _ = server_message;
     _ = server;
     _ = server_copy;
+    _ = @import("server_listen.zig");
     _ = server_login;
     _ = stream;
     _ = @import("server_run.zig");

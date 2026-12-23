@@ -5,7 +5,9 @@ const assert = std.debug.assert;
 const limits = @import("limits.zig");
 const script_module = @import("script.zig");
 const server_copy = @import("server_copy.zig");
+const server_listen = @import("server_listen.zig");
 const server_message = @import("server_message.zig");
+const Name = @import("server_statements.zig").Name;
 const Answer = script_module.Answer;
 const Report = script_module.Report;
 const Server = @import("server.zig").Server;
@@ -16,6 +18,8 @@ pub const Command = union(enum) {
     begin,
     commit,
     rollback,
+    listen: Name,
+    unlisten: Name,
     scripted: usize,
 
     /// The command of `sql`, or null when the script has no answer to it.
@@ -25,6 +29,8 @@ pub const Command = union(enum) {
         if (std.mem.startsWith(u8, sql, "BEGIN")) return .begin;
         if (std.mem.eql(u8, sql, "COMMIT")) return .commit;
         if (std.mem.eql(u8, sql, "ROLLBACK")) return .rollback;
+        if (server_listen.channel_of(sql, "LISTEN ")) |channel| return .{ .listen = channel };
+        if (server_listen.channel_of(sql, "UNLISTEN ")) |channel| return .{ .unlisten = channel };
         return null;
     }
 
@@ -90,6 +96,7 @@ pub const Work = struct {
     commit_failure: ?*const Report = null,
     committed_failure: ?*const Report = null,
     standby_ns: u64 = 0,
+    channels: server_listen.Pending = .{},
     wait: ?Wait = null,
     /// The commands of a "Query" that have not run, and the bytes of its message.
     query: ?[]const u8 = null,
@@ -186,6 +193,15 @@ pub fn execute(server: *Server, command: Command, place: Place, now_ns: u64) voi
         },
         .commit => end_transaction(server, true, place, now_ns),
         .rollback => end_transaction(server, false, place, now_ns),
+        .listen => |channel| {
+            if (server.options.is_standby) return fail(server, &server_listen.standby_refusal);
+            server.work.channels.add_change(.{ .channel = channel, .is_listen = true });
+            complete(server, "LISTEN", place, now_ns);
+        },
+        .unlisten => |channel| {
+            server.work.channels.add_change(.{ .channel = channel, .is_listen = false });
+            complete(server, "UNLISTEN", place, now_ns);
+        },
         .scripted => |index| start_scripted(server, index, place, now_ns),
     }
 }
@@ -238,6 +254,7 @@ fn finish_scripted(server: *Server, index: usize, place: Place, now_ns: u64) voi
 pub fn note_changes(server: *Server, index: usize, has_rows: bool) void {
     const answer = &server.script[index];
     server.work.pending[index] += @intFromBool(answer.writes and has_rows);
+    if (answer.notifies) |notice| server.work.channels.add_notice(.{ .channel = notice.channel, .payload = notice.payload, .process_id = server.options.process_id });
     if (failure_of(answer, .commit)) |report| server.work.commit_failure = report;
     if (failure_of(answer, .committed)) |report| server.work.committed_failure = report;
     server.work.standby_ns = @max(server.work.standby_ns, answer.standby_ns);
@@ -263,6 +280,7 @@ fn commit(server: *Server, reply: Reply, now_ns: u64) void {
         committed.* += pending.*;
         pending.* = 0;
     }
+    server_listen.commit(server);
     if (work.standby_ns == 0) return finish_commit(server, reply);
     work.wait = .{ .until_ns = now_ns + work.standby_ns, .then = .{ .commit = reply } };
 }

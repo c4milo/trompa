@@ -16,7 +16,7 @@ pub const Name = struct {
         return name;
     }
 
-    fn is(self: *const Name, text: []const u8) bool {
+    pub fn is(self: *const Name, text: []const u8) bool {
         return std.mem.eql(u8, self.bytes[0..self.len], text);
     }
 };

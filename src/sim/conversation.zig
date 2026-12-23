@@ -1,5 +1,6 @@
 //! A recorded conversation of a client and PostgreSQL. `tools/record_conversations.py` writes
-//! `recorded_requests.zig`, `recorded_copies.zig` and `recorded_waits.zig`, which hold a list of these.
+//! `recorded_requests.zig`, `recorded_copies.zig`, `recorded_listens.zig` and `recorded_waits.zig`, which hold a list of
+//! these.
 
 pub const Conversation = struct {
     name: []const u8,
@@ -19,5 +20,7 @@ pub const Conversation = struct {
         standby_canceled,
         /// A cancel comes behind the first part, while a COPY waits for data.
         copy_canceled,
+        /// Another session notifies the channel `changes` behind the first part, with the payload `item 1`.
+        notified,
     };
 };
