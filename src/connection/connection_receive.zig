@@ -326,15 +326,15 @@ fn columns_expected(self: *const Connection) usize {
 /// next call. What the rows hold is checked when the program takes them.
 fn collect_rows(self: *Connection) ?*const Event {
     const messages = self.input.messages();
-    var len: usize = 0;
-    // Each pass takes the header of a message at least.
     const body_bytes_max = self.input.body_bytes_max();
-    for (0..messages.len / wire.constants.header_bytes + 1) |_| {
-        len += wire.row.whole_len(messages[len..], body_bytes_max) orelse break;
+    var rest = messages;
+    // Each pass takes a byte at least.
+    for (0..messages.len) |_| {
+        rest = rest[wire.row.whole_len(rest, body_bytes_max) orelse break ..];
     }
+    const len = messages.len - rest.len;
     // The first row has no count of columns.
     if (len == 0) return violate(self);
-    assert(len <= messages.len);
     self.rows_bytes = len;
     const part = self.queue[0].progress.part;
     const is_dynamic = self.queue[0].request.parts[part].statement == .dynamic;

@@ -204,7 +204,7 @@ fn write_jsonb(writer: *core.Writer, text: []const u8) WriteError!void {
 
 /// RFC 3629. It uses the vectors that each CPU of the target has. The wider ones need the program's CPU
 /// features, and they matter for long texts alone.
-fn is_utf8(text: []const u8) bool {
+inline fn is_utf8(text: []const u8) bool {
     return is_short_ascii(text) or utf8.is_valid(text, .{});
 }
 
@@ -231,6 +231,8 @@ const ascii_end: u8 = 0x80;
 
 const testing = std.testing;
 const longest_bytes: usize = 64;
+/// Longer than the texts that `is_short_ascii` knows.
+const longest_text_bytes: usize = 40;
 
 /// The value writes as `bytes` after their length, reads back from them, and writes nothing where the
 /// room is one byte too small.
@@ -305,6 +307,21 @@ test "the ends of each integer keep their value" {
     }
 }
 
+test "each type whose values have one size says that size" {
+    const moment: Timestamp = .{ .unix_microseconds = 1 };
+    const local: LocalTimestamp = .{ .microseconds = 1 };
+    const time: Time = .{ .microseconds = 1 };
+    const day: Date = try .from_calendar(2026, 12, 23);
+    const uuid: Uuid = .{ .bytes = @splat(1) };
+    inline for (.{ true, @as(i16, 1), @as(i32, 1), @as(i64, 1), @as(u32, 1), @as(f32, 1), @as(f64, 1), moment, local, time, day, uuid }) |sized| {
+        var buffer: [longest_bytes]u8 = undefined;
+        var writer = core.Writer.init(&buffer);
+        try write(@TypeOf(sized), &writer, sized);
+        try testing.expectEqual(sized_bytes(@TypeOf(sized)), writer.index - @sizeOf(i32));
+    }
+    try testing.expectEqual(null, sized_bytes([]const u8));
+}
+
 test "a float keeps each of its bits" {
     for ([_]u64{ 0x7ff8000000000000, 0xfff8000000000001, 0x7ff0000000000000, 0x8000000000000000, 1 }) |bits| {
         var buffer: [longest_bytes]u8 = undefined;
@@ -346,6 +363,18 @@ test "a value of the wrong size or the wrong bytes is malformed" {
     try testing.expectError(error.Malformed, read(Jsonb, ""));
     try testing.expectError(error.Malformed, read(Jsonb, "\x02{}"));
     try testing.expectError(error.TimestampOutOfRange, read(Timestamp, "\x7f\xff\xff\x5b\xb3\xb2\x9f\xff"));
+}
+
+test "one byte that is not ASCII makes a text no UTF-8, wherever it is" {
+    var text: [longest_text_bytes]u8 = @splat('a');
+    for (0..text.len + 1) |len| {
+        try testing.expectEqualStrings(text[0..len], try read_text(text[0..len]));
+        for (0..len) |at| {
+            text[at] = ascii_end;
+            try testing.expectError(error.InvalidUtf8, read_text(text[0..len]));
+            text[at] = 'a';
+        }
+    }
 }
 
 test "a text and a jsonb are UTF-8 in both directions" {

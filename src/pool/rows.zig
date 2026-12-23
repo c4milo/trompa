@@ -97,7 +97,8 @@ test "a row that breaks the protocol ends the rows, and a value of another form 
             broken[at] ^= 0x04;
             var given = given_rows(&.{ int8_id, text_id }, 2, &(broken ++ row.*));
             var rows: Rows = .{ .part = 0, .internal = .{ .statement = statement, .rows = &given } };
-            try testing.expect(if (statement == null) !rows.advance() else try rows.next(Item) == null);
+            // The row behind it is right, and it does not come.
+            for (0..2) |_| try testing.expect(if (statement == null) !rows.advance() else try rows.next(Item) == null);
             try testing.expect(given.is_broken and !given.finish());
         }
     }
@@ -123,6 +124,7 @@ test "the rows of a statement read as its type, and as no other" {
     try testing.expectError(error.WrongStatement, rows.next(Twin));
     try testing.expectError(error.WrongStatement, rows.next(Renamed));
     try testing.expectEqualStrings("a", (try rows.next(Item)).?.name.?);
+    try testing.expectError(error.WrongStatement, rows.next(Twin));
     try testing.expectError(error.WrongStatement, rows.get(i64, 0));
     const second = (try rows.next(Item)).?;
     try testing.expect(second.id == 8 and second.name == null);

@@ -227,6 +227,79 @@ test "a connection that has run nothing takes no row" {
     try testing.expectEqual(connection.CloseCause.protocol, client.next().?.closed.cause);
 }
 
+/// What the server answers to `SELECT items`: a row, and then something that is no row of it.
+const bad_rows = blk: {
+    const start = wire.fixtures.bind_complete;
+    const row = "D\x00\x00\x00\x17\x00\x02\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x07\x00\x00\x00\x01a";
+    break :blk [_]struct { bytes: []const u8, right: usize }{
+        // The second value ends behind the row.
+        .{ .bytes = start ++ row ++ "D\x00\x00\x00\x17\x00\x02\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x07\x00\x00\x00\x02a", .right = 1 },
+        // A byte is left behind the second value.
+        .{ .bytes = start ++ row ++ "D\x00\x00\x00\x18\x00\x02\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x07\x00\x00\x00\x01ab", .right = 1 },
+        // The row has another count of columns than the statement, and it is whole.
+        .{ .bytes = start ++ row ++ "D\x00\x00\x00\x12\x00\x01\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x07" ++ row, .right = 1 },
+        // There is no place for the count of columns.
+        .{ .bytes = start ++ row ++ "D\x00\x00\x00\x05\x00", .right = 1 },
+        .{ .bytes = start ++ "D\x00\x00\x00\x04" ++ row, .right = 0 },
+    };
+};
+
+test "a row that breaks the protocol ends the session, whether or not the program reads it" {
+    for (&bad_rows) |*bad| for ([_]bool{ true, false }) |is_read| {
+        var link: Link = undefined;
+        try link.run_requests(find("a statement, at its first use and at its second"), &.{});
+        const client = &link.connection;
+        ask_again(client, &link.scenario.requests[0], bad.bytes);
+        if (bad.right > 0) {
+            try testing.expect(client.next().?.* == .rows);
+            if (is_read) try testing.expectEqual(bad.right, count_rows(&client.event.rows));
+        }
+        try testing.expectEqual(.protocol, client.next().?.ended.cause);
+        try testing.expectEqual(.protocol, client.next().?.closed.cause);
+    };
+}
+
+test "a row that nobody gets must be right too" {
+    var link: Link = undefined;
+    try link.run_requests(find("a script, and one that fails"), &.{});
+    ask_again(&link.connection, &link.scenario.requests[0], wire.fixtures.row_description ++ bad_row);
+    try testing.expectEqual(.protocol, link.connection.next().?.ended.cause);
+    // Behind a row that is too long, a statement gets no row. This one has one column, and then two.
+    const long_bytes = link.connection.input.body_bytes_max() + 1;
+    const long_row = wire.fixtures.bind_complete ++ "D\x00\x00\x02\x00" ++ "\x00" ** (0x200 - @sizeOf(i32));
+    try testing.expect(long_row.len > long_bytes);
+    for ([_][]const u8{ bad_row, "D\x00\x00\x00\x0e\x00\x02\xff\xff\xff\xff\xff\xff\xff\xff" }) |wrong| {
+        try link.run_requests(find("a row that is too long"), &.{});
+        ask_again(&link.connection, &link.scenario.requests[0], long_row[0 .. long_row.len / 2]);
+        try testing.expectEqual(null, link.connection.next());
+        give(&link.connection, long_row[long_row.len / 2 ..]);
+        try testing.expectEqual(null, link.connection.next());
+        give(&link.connection, wrong);
+        try testing.expectEqual(.row_too_large, link.connection.next().?.ended.cause);
+        try testing.expectEqual(.protocol, link.connection.next().?.closed.cause);
+    }
+}
+
+/// A row of one column whose value ends behind the row.
+const bad_row = "D\x00\x00\x00\x0b\x00\x01\x00\x00\x00\x02a";
+
+/// Runs a request that the connection ran before, and gives it what the server says first.
+fn ask_again(client: *connection.Connection, request: *const connection.Request, bytes: []const u8) void {
+    client.submit(request);
+    client.sent(client.send_buffer().len);
+    give(client, bytes);
+}
+
+fn give(client: *connection.Connection, bytes: []const u8) void {
+    @memcpy(client.receive_buffer()[0..bytes.len], bytes);
+    client.received(bytes.len);
+}
+
+fn count_rows(rows: *connection.Rows) usize {
+    for (0..rows.messages.len + 1) |count| if (rows.next() == null) return count;
+    unreachable;
+}
+
 test "a server that speaks protocol 3.2 gives a longer key" {
     const options: link_module.Options = .{ .server = .{ .version_max = wire.constants.protocol_3_2, .process_id = 9, .secret = "k" ** 32 } };
     var link: Link = undefined;

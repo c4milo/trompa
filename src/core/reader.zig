@@ -128,11 +128,21 @@ test "a value is its length and its bytes, and NULL is apart from an empty value
     try reader.finish();
 }
 
+test "a value of one size is the next value, or it takes nothing" {
+    var reader = Reader.init("\x00\x00\x00\x02ab\x00\x00\x00\x02c");
+    try testing.expectEqual(null, reader.sized_value(1));
+    try testing.expectEqual(null, reader.sized_value(3));
+    try testing.expectEqualStrings("ab", reader.sized_value(2).?);
+    // The length is right, and the last byte is not there.
+    try testing.expectEqual(null, reader.sized_value(2));
+    try testing.expectEqualStrings("\x00\x00\x00\x02c", reader.left);
+}
+
 test "a value that is cut or has a negative length fails and takes nothing" {
     const inputs = [_][]const u8{ "", "\x00\x00\x00", "\x00\x00\x00\x02a", "\xff\xff\xff\xfeab", "\x80\x00\x00\x00" };
     for (inputs) |input| {
         var reader = Reader.init(input);
         try testing.expectError(error.Malformed, reader.value());
-        try testing.expectEqual(@as(usize, 0), reader.left.len);
+        try testing.expectEqualStrings(input, reader.left);
     }
 }

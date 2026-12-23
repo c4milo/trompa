@@ -5,16 +5,16 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: "The variants of bench/receive_cost/receive_cost.c"
+        description: "The works"
         type: string
-        default: "epoll plain-tmo first-tmo multi-tmo multi-first-tmo direct-tmo direct-multi-tmo skip-multi-tmo"
+        default: "one many"
 
 permissions:
   contents: read
 
 jobs:
   measure:
-    name: receive_cost, machine ${{ matrix.machine }}
+    name: clients, machine ${{ matrix.machine }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     strategy:
@@ -24,14 +24,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/zig
-      - name: Measure code lines
-        env:
-          VARIANTS: ${{ inputs.only }}
-        run: |
-          lscpu | grep "Model name\|L1i\|L2"; uname -r
-          gcc -O2 -o receive_cost bench/receive_cost/receive_cost.c
-          # shellcheck disable=SC2086 # Each word is a variant.
-          python3 bench/receive_cost/run.py ./receive_cost 7 1 1 90 230 30 $VARIANTS
       - name: Install PostgreSQL 18 and libpq
         run: |
           sudo apt-get update -q
@@ -41,19 +33,21 @@ jobs:
           sudo apt-get install -y -q postgresql-18 libpq-dev
       - name: Build
         run: |
+          lscpu | grep "Model name\|L1\|L2"; uname -r
           mkdir -p out
-          for mode in ReleaseSafe ReleaseFast ReleaseSmall; do
-            sed -i "s/if (release) \.Release[A-Za-z]* else/if (release) .$mode else/" build.zig
-            zig build competitors -Drelease --prefix out/$mode
+          zig build competitors -Drelease --prefix out/0-base
+          for patch in bench/lab/*.patch; do
+            git apply "$patch"
+            zig build competitors -Drelease --prefix "out/$(basename "$patch" .patch)"
           done
-          git checkout -q build.zig
-          git clone -q https://github.com/c4milo/rotor "$RUNNER_TEMP/rotor-first"
-          git -C "$RUNNER_TEMP/rotor-first" checkout -q 8079d2343c77ef3ececf5ad30d4363cadfa1b08a
-          python3 bench/receive_cost/first.py "$RUNNER_TEMP/rotor-first" build.zig.zon
-          zig build competitors -Drelease --prefix out/first
+          sed -i "s/if (release) \.ReleaseSafe else/if (release) .ReleaseFast else/" build.zig
+          zig build competitors -Drelease --prefix out/9-fast
           cc -O2 -o out/libpq_client bench/competitors/libpq/client.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
       - name: Measure clients
+        env:
+          WORKS: ${{ inputs.only }}
         run: |
-          python3 bench/receive_cost/clients.py /usr/lib/postgresql/18/bin 7 2 one many -- safe=out/ReleaseSafe/bin/trompa_client \
-            "epoll=env ROTOR_BACKEND=epoll out/ReleaseSafe/bin/trompa_client" fast=out/ReleaseFast/bin/trompa_client \
-            small=out/ReleaseSmall/bin/trompa_client first=out/first/bin/trompa_client libpq=out/libpq_client
+          names=()
+          for directory in out/*/; do names+=("$(basename "$directory")=$directory/bin/trompa_client"); done
+          # shellcheck disable=SC2086 # Each word is a work.
+          python3 bench/receive_cost/clients.py /usr/lib/postgresql/18/bin 11 2 $WORKS -- "${names[@]}" libpq=out/libpq_client
