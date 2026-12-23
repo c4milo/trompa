@@ -9,6 +9,11 @@
 #include <sys/socket.h>
 #include <time.h>
 #include <stdint.h>
+#include <linux/io_uring.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#include <errno.h>
 #define N 16
 static long long wall(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000LL + t.tv_nsec; }
 static long long cpu(void) { struct rusage u; getrusage(RUSAGE_SELF, &u); return (u.ru_utime.tv_sec + u.ru_stime.tv_sec) * 1000000LL + u.ru_utime.tv_usec + u.ru_stime.tv_usec; }
@@ -25,6 +30,62 @@ static void give(int fd) {
     for (int i = 0; i < 4; i++) message[21 + i] = (char)(k >> (24 - 8 * i));
     if (send(fd, message, length, MSG_NOSIGNAL) != length) { perror("send"); exit(1); }
 }
+/* io_uring with no library. The letters: u = a multishot receive and a send of the ring, w = waits for the sends and one more,
+   m = the send is a call of its own. */
+static struct io_uring_params p; static int ring; static unsigned *sq_tail, *sq_mask, *cq_head, *cq_tail, *cq_mask;
+static struct io_uring_sqe *sqes; static struct io_uring_cqe *cqes; static unsigned tail_local, pending;
+static struct io_uring_buf_ring *buffers; static char *buffer_memory; static unsigned short buffer_tail;
+#define BUFFERS 32
+#define BUFFER_BYTES 2048
+static char messages[N][64];
+static struct io_uring_sqe *entry(void) { struct io_uring_sqe *s = &sqes[tail_local & *sq_mask]; memset(s, 0, sizeof *s); tail_local++; pending++; return s; }
+static void provide(int id) {
+    struct io_uring_buf *b = &buffers->bufs[buffer_tail & (BUFFERS - 1)]; b->addr = (unsigned long)(buffer_memory + id * BUFFER_BYTES); b->len = BUFFER_BYTES; b->bid = id;
+    __atomic_store_n(&buffers->tail, ++buffer_tail, __ATOMIC_RELEASE);
+}
+static void ring_start(void) {
+    p.flags = IORING_SETUP_SINGLE_ISSUER | IORING_SETUP_DEFER_TASKRUN | IORING_SETUP_SUBMIT_ALL | IORING_SETUP_NO_SQARRAY;
+    ring = syscall(SYS_io_uring_setup, 256, &p); if (ring < 0) { perror("io_uring_setup"); exit(1); }
+    char *m = mmap(0, p.cq_off.cqes + p.cq_entries * sizeof *cqes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, ring, IORING_OFF_SQ_RING);
+    sqes = mmap(0, p.sq_entries * sizeof *sqes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, ring, IORING_OFF_SQES);
+    sq_tail = (void *)(m + p.sq_off.tail); sq_mask = (void *)(m + p.sq_off.ring_mask);
+    cq_head = (void *)(m + p.cq_off.head); cq_tail = (void *)(m + p.cq_off.tail); cq_mask = (void *)(m + p.cq_off.ring_mask); cqes = (void *)(m + p.cq_off.cqes);
+    buffers = mmap(0, 65536 + BUFFERS * BUFFER_BYTES, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE | MAP_POPULATE, -1, 0); buffer_memory = (char *)buffers + 65536;
+    struct io_uring_buf_reg r = {.ring_addr = (unsigned long)buffers, .ring_entries = BUFFERS, .bgid = 0};
+    if (syscall(SYS_io_uring_register, ring, IORING_REGISTER_PBUF_RING, &r, 1)) { perror("register"); exit(1); }
+    for (int i = 0; i < BUFFERS; i++) provide(i);
+}
+static void ring_give(int fd, int index, int direct) {
+    if (direct) { give(fd); return; }
+    key = (key * 1103515245 + 12345) & 0x7fffffff; int k = key % 10000 + 1; char *m = messages[index]; memcpy(m, message, length);
+    for (int i = 0; i < 4; i++) m[21 + i] = (char)(k >> (24 - 8 * i));
+    struct io_uring_sqe *s = entry(); s->opcode = IORING_OP_SEND; s->fd = fd; s->addr = (unsigned long)m; s->len = length; s->msg_flags = MSG_NOSIGNAL; s->user_data = 1000;
+}
+static void ring_run(int *fds, double seconds, const char *raw) {
+    int whole = !!strchr(raw, 'w'), direct = !!strchr(raw, 'm'); ring_start(); tail_local = *sq_tail;
+    for (int i = 0; i < N; i++) { struct io_uring_sqe *s = entry(); s->opcode = IORING_OP_RECV; s->fd = fds[i]; s->flags = IOSQE_BUFFER_SELECT; s->ioprio = IORING_RECV_MULTISHOT; s->user_data = i; }
+    for (int i = 0; i < N; i++) ring_give(fds[i], i, direct);
+    long long begin = 0, begin_cpu = 0, count = 0, start = wall(), now = start; int first = 1;
+    while (now - start < (seconds + 0.2) * 1e9) {
+        __atomic_store_n(sq_tail, tail_local, __ATOMIC_RELEASE);
+        int wait = 1 + (whole && !first ? pending : 0); first = 0;
+        long done = syscall(SYS_io_uring_enter, ring, pending, wait, IORING_ENTER_GETEVENTS, 0, 0);
+        if (done < 0) { perror("enter"); exit(1); }
+        pending -= done;
+        unsigned head = *cq_head, tail = __atomic_load_n(cq_tail, __ATOMIC_ACQUIRE);
+        for (; head != tail; head++) {
+            struct io_uring_cqe *c = &cqes[head & *cq_mask];
+            if (c->user_data == 1000) { if (c->res != length) { fprintf(stderr, "sent %d\n", c->res); exit(1); } continue; }
+            int id = c->flags >> IORING_CQE_BUFFER_SHIFT; char *b = buffer_memory + id * BUFFER_BYTES;
+            if (c->res < 6 || b[c->res - 6] != 'Z' || !(c->flags & IORING_CQE_F_MORE)) { fprintf(stderr, "answer of %d\n", c->res); exit(1); }
+            memcpy(input, b, c->res); provide(id); count++; ring_give(fds[c->user_data], c->user_data, direct);
+        }
+        __atomic_store_n(cq_head, head, __ATOMIC_RELEASE);
+        now = wall();
+        if (!begin && now - start > 2e8) { begin = now; begin_cpu = cpu(); count = 0; }
+    }
+    printf("{\"statements\": %lld, \"wall_ns\": %lld, \"cpu_us\": %lld}\n", count, now - begin, cpu() - begin_cpu);
+}
 int main(int argc, char **argv) {
     const char *raw = getenv("RAW"); if (!raw) raw = "";
     int batch = !!strchr(raw, 'b'), timed = !!strchr(raw, 't'), small = !!strchr(raw, 's'), quiet = !!strchr(raw, 'k');
@@ -40,6 +101,7 @@ int main(int argc, char **argv) {
         fds[i] = PQsocket(c); int off = 0; if (quiet) setsockopt(fds[i], SOL_SOCKET, SO_KEEPALIVE, &off, sizeof off);
         struct epoll_event w = {.events = EPOLLIN, .data.u32 = i}; epoll_ctl(e, EPOLL_CTL_ADD, fds[i], &w);
     }
+    if (strchr(raw, 'u')) { ring_run(fds, seconds, raw); return 0; }
     for (int i = 0; i < N; i++) give(fds[i]);
     long long begin = 0, begin_cpu = 0, count = 0, start = wall(), now = start;
     while (now - start < (seconds + 0.2) * 1e9) {

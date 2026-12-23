@@ -16,8 +16,6 @@ pub const Receiving = struct {
     wanted: ?[]u8 = null,
     /// The receive that stays in the loop.
     staying: ?rotor.Handle = null,
-    /// Whether the driver has asked the loop to end it.
-    is_ending: bool = false,
     /// How many answers in a row were short, up to `short_answers_min`.
     short_count: u8 = 0,
     /// The buffers whose bytes the pool does not have yet, in their order.
@@ -63,7 +61,6 @@ pub const SharedBuffers = struct {
         var handles: [1]rotor.Handle = undefined;
         if (loop.submit(&.{.receive_group(user_data, descriptor, self.group.?)}, &handles) == 0) return false;
         receiving.staying = handles[0];
-        receiving.is_ending = false;
         return true;
     }
 
@@ -117,10 +114,9 @@ pub const SharedBuffers = struct {
     }
 
     fn stop(loop: *rotor.Loop, receiving: *Receiving) void {
-        const handle = receiving.staying orelse return;
-        if (receiving.is_ending) return;
-        receiving.is_ending = true;
-        loop.cancel(handle);
+        // The loop can have ended the receive by itself. It must not start again.
+        receiving.short_count = 0;
+        if (receiving.staying) |handle| loop.cancel(handle);
     }
 
     /// Copies what the connection has to `bytes`, and returns the count.

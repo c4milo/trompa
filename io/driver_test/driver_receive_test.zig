@@ -22,6 +22,8 @@ const Link = struct {
     pool: ScriptedPool,
     driver: *Driver,
     peer: ?rotor.Descriptor,
+    /// Whether the test has taken each shared buffer.
+    has_buffers: bool,
     bytes: [limits.link_bytes_max]u8,
 
     fn init(self: *Link) !void {
@@ -31,6 +33,7 @@ const Link = struct {
         defer rotor.sync.close_now(listener);
         self.pool = .{};
         self.peer = null;
+        self.has_buffers = false;
         self.driver = &driver_memory;
         try self.driver.init(&self.pool, &self.loop);
         const port = (try rotor.sync.local_address(listener)).port;
@@ -55,9 +58,27 @@ const Link = struct {
         const found = try self.loop.tick(&events, limits.tick_ns_max);
         for (events[0..found]) |event| {
             if (self.driver.apply(event, now)) continue;
-            // A test ends its timers itself.
-            if (event.outcome()) |peer| self.peer = @intCast(peer) else |err| try testing.expectEqual(error.Canceled, err);
+            if (event.flags.buffer) continue;
+            if (event.outcome()) |peer| self.peer = @intCast(peer) else |err| switch (err) {
+                // A test ends its timers.
+                error.Canceled => {},
+                error.BuffersExhausted => self.has_buffers = true,
+                else => return err,
+            }
         }
+    }
+
+    /// Takes each shared buffer, as many connections that are behind can. The driver sends, and the test receives.
+    fn take_buffers(self: *Link) !void {
+        const group = self.driver.internal.shared.group.?;
+        try testing.expectEqual(1, self.loop.submit(&.{.receive_group(0, self.peer.?, group)}, &.{}));
+        for (0..limits.ticks_max) |_| {
+            if (self.has_buffers) return;
+            self.pool.sent = null;
+            self.ask(.send, .{ .send = "x" });
+            while (self.pool.sent == null) try self.tick();
+        }
+        return error.Stuck;
     }
 
     /// Asks for bytes, and runs until some are there. Null says that the receive failed.
@@ -83,8 +104,12 @@ const Link = struct {
         };
     }
 
-    fn expect_answer(self: *Link, text: []const u8) !void {
+    fn send_whole(self: *Link, text: []const u8) !void {
         try testing.expectEqual(text.len, try self.send(text));
+    }
+
+    fn expect_answer(self: *Link, text: []const u8) !void {
+        try self.send_whole(text);
         try testing.expectEqualStrings(text, (try self.receive(self.bytes.len)).?);
     }
 
@@ -126,6 +151,11 @@ const Link = struct {
             if (self.pool.closed == 1 and self.loop.in_flight() == 0) break;
             try self.tick();
         } else return error.Stuck;
+        try self.end();
+    }
+
+    /// The loop has nothing of a driver whose connections have ended.
+    fn end(self: *Link) !void {
         try testing.expect(!self.driver.internal.shared.is_provided);
         if (self.peer) |peer| rotor.sync.close_now(peer);
         self.loop.deinit();
@@ -141,7 +171,7 @@ test "a connection with short answers leaves one receive in the loop" {
     for (0..constants.shared_buffers + 1) |_| try link.expect_answer("three");
     try testing.expectEqual(first, link.staying());
     // Bytes can come before the pool asks for them. A receive that has less space than there are bytes leaves the rest.
-    try testing.expectEqual(4, try link.send("four"));
+    try link.send_whole("four");
     try link.wait_for_kept();
     try testing.expectEqualStrings("fo", (try link.receive(2)).?);
     try testing.expectEqualStrings("ur", (try link.receive(link.bytes.len)).?);
@@ -172,12 +202,42 @@ test "a long answer comes whole and in order, and then each receive is one of it
     try link.deinit();
 }
 
+test "a long answer that comes by itself starts the count of the short ones again" {
+    var link: Link = undefined;
+    try link.init();
+    for (1..constants.answers_before_shared) |_| try link.expect_answer("one");
+    try link.expect_answer(constants.long_answer[0..constants.shared_buffer_bytes]);
+    try link.make_short();
+    try link.deinit();
+}
+
+test "a long answer ends the short ones, also when the loop has ended the receive" {
+    var link: Link = undefined;
+    try link.init();
+    try link.make_short();
+    const staying = link.staying().?;
+    const text = constants.long_answer[0..constants.shared_buffer_bytes];
+    try link.send_whole(text);
+    var events: [limits.events_per_tick_max]rotor.Event = undefined;
+    for (0..limits.ticks_max) |_| {
+        if (try link.loop.tick(&events, limits.tick_ns_max) > 0) break;
+    } else return error.Stuck;
+    // The kernel can end such a receive with each answer. Here the test says so, and ends it.
+    events[0].flags.more = false;
+    try testing.expect(link.driver.apply(events[0], now));
+    link.loop.cancel(staying);
+    while (link.loop.in_flight() > 0) _ = try link.loop.tick(&events, limits.tick_ns_max);
+    try testing.expectEqualStrings(text, (try link.receive(link.bytes.len)).?);
+    try link.make_short();
+    try link.deinit();
+}
+
 test "a connection that is behind does not take the buffers of the others" {
     var link: Link = undefined;
     try link.init();
     try link.make_short();
     for ([_][]const u8{ "first", "second" }) |text| {
-        try testing.expectEqual(text.len, try link.send(text));
+        try link.send_whole(text);
         // Each text comes in an event of its own.
         for (0..constants.quiet_ticks) |_| try link.tick();
     }
@@ -210,7 +270,7 @@ test "the bytes that came before the end of the stream come first" {
         var link: Link = undefined;
         try link.init();
         try link.make_short();
-        try testing.expectEqual(4, try link.send("last"));
+        try link.send_whole("last");
         try link.wait_for_kept();
         try link.close_peer(is_broken);
         for (0..constants.quiet_ticks) |_| try link.tick();
@@ -222,28 +282,50 @@ test "the bytes that came before the end of the stream come first" {
 
 test "a connection closes while its receive stays" {
     for ([_]bool{ false, true }) |is_wanted| {
-        var link: Link = undefined;
-        try link.init();
-        try link.make_short();
-        if (is_wanted) {
-            link.ask(.receive, .{ .receive = &link.bytes });
-        } else {
-            // The buffer with these bytes goes back at the close.
-            try testing.expectEqual(4, try link.send("left"));
-            try link.wait_for_kept();
+        // The end of the receive can come after the end of the close.
+        for ([_]bool{ false, true }) |is_backward| {
+            var link: Link = undefined;
+            try link.init();
+            try link.make_short();
+            if (is_wanted) link.ask(.receive, .{ .receive = &link.bytes }) else try leave_bytes(&link);
+            link.ask(.close, .close);
+            try finish_in_order(&link, is_backward);
+            try testing.expectEqual(@intFromBool(is_wanted), link.pool.failed);
+            try testing.expectEqual(1, link.pool.closed);
+            try link.end();
         }
-        try link.deinit();
-        try testing.expectEqual(@intFromBool(is_wanted), link.pool.failed);
     }
+}
+
+/// The buffer with these bytes goes back at the close.
+fn leave_bytes(link: *Link) !void {
+    try link.send_whole("left");
+    try link.wait_for_kept();
+}
+
+/// Runs until the loop has nothing, and gives the driver the events then.
+fn finish_in_order(link: *Link, is_backward: bool) !void {
+    var events: [limits.events_per_tick_max]rotor.Event = undefined;
+    var count: usize = 0;
+    for (0..limits.ticks_max) |_| {
+        if (link.loop.in_flight() == 0) break;
+        count += try link.loop.tick(events[count..], limits.tick_ns_max);
+    }
+    if (is_backward) std.mem.reverse(rotor.Event, events[0..count]);
+    for (events[0..count]) |event| try testing.expect(link.driver.apply(event, now));
 }
 
 test "a loop that has no buffers for the driver gives each answer its own receive" {
     var link: Link = undefined;
     try link.init();
-    for (0..rotor.constants.buffer_groups_max) |_| _ = try link.loop.reserve_buffer_group();
+    const first = try link.loop.reserve_buffer_group();
+    for (1..rotor.constants.buffer_groups_max) |_| _ = try link.loop.reserve_buffer_group();
     for (0..constants.shared_buffers) |_| try link.expect_answer("one");
     try testing.expectEqual(null, link.staying());
-    try testing.expect(link.driver.internal.shared.is_refused);
+    // It asks once.
+    link.driver.internal.shared.group = first;
+    try link.expect_answer("one");
+    try testing.expectEqual(null, link.staying());
     try link.deinit();
 }
 
@@ -257,11 +339,21 @@ test "a receive that is to stay waits in the driver while the loop is full, as e
     link.ask(.receive, .{ .receive = &link.bytes });
     try testing.expectEqual(null, link.staying());
     for (timers) |timer| link.loop.cancel(timer);
-    try testing.expectEqual(4, try link.send("late"));
+    try link.send_whole("late");
     for (0..limits.ticks_max) |_| {
         if (link.pool.received != null) break;
         try link.tick();
     }
-    try testing.expectEqual(4, link.pool.received);
+    try testing.expectEqual("late".len, link.pool.received);
+    try link.deinit();
+}
+
+test "a connection receives by itself while the others have each shared buffer" {
+    var link: Link = undefined;
+    try link.init();
+    try link.make_short();
+    try link.take_buffers();
+    try link.expect_answer("three");
+    try testing.expectEqual(null, link.staying());
     try link.deinit();
 }

@@ -36,10 +36,6 @@ jobs:
           lscpu | grep "Model name\|L1\|L2"; uname -r
           mkdir -p out
           zig build competitors -Drelease --prefix out/0-base
-          for mode in ReleaseFast ReleaseSmall; do
-            sed "s/if (release) \.ReleaseSafe else/if (release) .$mode else/" build.zig > build_mode.zig
-            zig build --build-file build_mode.zig competitors -Drelease --prefix "out/$mode"
-          done
           cc -O2 -o out/raw bench/lab/raw.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
           cc -O2 -o out/libpq_client bench/competitors/libpq/client.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
       - name: Measure clients
@@ -52,7 +48,7 @@ jobs:
             names+=("$name=$directory/bin/trompa_client")
           done
           export RAW_SQL='SELECT id, email, name, is_active, created_at FROM bench_users WHERE id = $1'
-          for raw in x; do
+          for raw in x u uw um; do
             printf '#!/bin/sh\nRAW=%s exec "%s" "$@"\n' "$raw" "$PWD/out/raw" > "out/raw-$raw"
             chmod +x "out/raw-$raw"
             epoll+=("raw-$raw=out/raw-$raw")

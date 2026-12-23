@@ -34,7 +34,7 @@ pub const other_process: u32 = 99;
 /// What the driver does with short answers: the limits of `io/limits.zig`.
 pub const answers_before_shared: usize = 4;
 pub const shared_buffers: usize = 32;
-const shared_buffer_bytes: usize = 2048;
+pub const shared_buffer_bytes: usize = 2048;
 
 /// An answer that does not fit in all shared buffers. No two pieces of it are the same.
 pub const long_answer: [(shared_buffers + 2) * shared_buffer_bytes + 1]u8 = blk: {
