@@ -31,9 +31,9 @@ pub const progress_copy = @import("progress_copy.zig");
 pub const Parameters = request_module.Parameters;
 pub const Part = request_module.Part;
 pub const Request = request_module.Request;
-pub const Data = @import("rows.zig").Data;
-pub const Room = @import("room.zig").Room;
-pub const RoomError = @import("room.zig").Error;
+pub const CopyReader = @import("rows.zig").CopyReader;
+pub const CopyWriter = @import("copy_writer.zig").CopyWriter;
+pub const CopyWriterError = @import("copy_writer.zig").Error;
 pub const Rows = @import("rows.zig").Rows;
 pub const Notification = wire.session.Notification;
 pub const ServerError = server_error.ServerError;
@@ -92,9 +92,9 @@ pub const Event = union(enum) {
     /// Rows of the oldest request.
     rows: Rows,
     /// The oldest request is a COPY from the client, and the program can give its data.
-    room: *Room,
+    copy_writable: *CopyWriter,
     /// The oldest request is a COPY to the client, and this is its data.
-    data: Data,
+    copy_data: CopyReader,
     /// A NOTIFY on a channel that the session listens to. Only a connection that hears notifications has this event.
     notification: Notification,
     /// A statement of the oldest request ran, and its transaction goes on. Only a bundle has this event.
@@ -165,7 +165,7 @@ pub const Connection = struct {
     tls_failure: ?tls.Failure = null,
     /// The answer to a COPY that the program did not ask for as one.
     copy_refusal: enum { none, alone, with_sync } = .none,
-    room: Room = .{},
+    copy_writer: CopyWriter = .{},
 
     start: session_start.SessionStart = .{},
     settings: session_start.Settings = .{},
@@ -331,15 +331,15 @@ pub const Connection = struct {
         const says_terminate = self.is_idle() and cause.is_of_client();
         self.phase = .closing;
         self.close_cause = cause;
-        self.room.end();
+        self.copy_writer.internal.end();
         self.start.forget_login();
         self.farewell = connection_tls.end(self, says_terminate);
     }
 
-    /// Takes back the room that the program has, and sends what is in it. When `waits` is true, the next room comes
-    /// after `go_on`.
-    pub fn end_room(self: *Connection, waits: bool) void {
-        connection_copy.end_room(self, waits);
+    /// Takes the writer back from the program, and sends what it wrote. When `waits` is true, the program gets the
+    /// writer again only after `go_on`.
+    pub fn take_writer_back(self: *Connection, waits: bool) void {
+        connection_copy.take_writer_back(self, waits);
     }
 
     /// Stops the oldest request when it is a COPY from the client. The server then keeps nothing of it.
@@ -350,20 +350,20 @@ pub const Connection = struct {
     /// Whether `next` has nothing to do. A pool asks each of its connections on each turn, and most of them wait for the
     /// server or for a request.
     pub fn is_quiet(self: *const Connection) bool {
-        return self.phase == .ready and self.input.is_quiet() and self.room.internal.phase == .none and !self.has_unwanted();
+        return self.phase == .ready and self.input.is_quiet() and self.copy_writer.internal.phase == .none and !self.has_unwanted();
     }
 
     /// The next event, or null when the connection waits for the socket or for a request. The event is valid until
     /// the next call.
     pub fn next(self: *Connection) ?*const Event {
         if (self.is_quiet()) return null;
-        if (self.room.is_given()) self.end_room(self.room.is_empty());
+        if (self.copy_writer.internal.is_given()) self.take_writer_back(self.copy_writer.internal.is_empty());
         self.input.drop_messages(self.rows_bytes);
         self.rows_bytes = 0;
         if (self.phase == .tls_requested) connection_tls.take_answer(self);
         if (self.phase == .tls_handshake) connection_tls.shake_hands(self);
         if (self.phase == .starting or self.phase == .ready) {
-            if (self.next_unwanted() orelse receive.next(self) orelse connection_copy.next_room(self)) |event| return event;
+            if (self.next_unwanted() orelse receive.next(self) orelse connection_copy.give_writer(self)) |event| return event;
         }
         return switch (self.phase) {
             .tls_requested, .tls_handshake, .starting, .ready, .closed => null,
@@ -472,7 +472,7 @@ test {
     _ = @import("progress.zig");
     _ = @import("progress_test.zig");
     _ = @import("server_error.zig");
-    _ = @import("room.zig");
+    _ = @import("copy_writer.zig");
     _ = @import("rows.zig");
     _ = @import("session_start.zig");
     _ = @import("write_cursor.zig");

@@ -114,14 +114,14 @@ test "a load and a COPY take the options of the program" {
     _ = try client.submit_load(fixtures.LoadItems, .{ .token = 1, .flow = .manual, .transaction = transaction });
     const first = try program.next(clients, &client);
     try testing.expectEqual(1, first.token);
-    try testing.expect(try first.kind.room.put(fixtures.LoadItems, .{ .id = 1 }));
-    // The next room waits for the program.
+    try testing.expect(try first.kind.copy_writable.put(fixtures.LoadItems, .{ .id = 1 }));
+    // The next event waits for the program.
     for (0..constants.quiet_ticks) |_| {
         try testing.expectEqual(null, client.take());
         try program.tick(clients);
     }
     try testing.expect(client.more(first.handle));
-    (try program.next(clients, &client)).kind.room.finish();
+    (try program.next(clients, &client)).kind.copy_writable.finish();
     try program.expect_done(clients, &client, .in_transaction);
     _ = try client.commit(transaction, .{});
     try program.expect_done(clients, &client, .committed);
@@ -130,12 +130,12 @@ test "a load and a COPY take the options of the program" {
     _ = try client.submit_copy(fixtures.copy_items, .{ .token = 2 });
     const event = try program.next(clients, &client);
     try testing.expectEqual(2, event.token);
-    for ([_][]const u8{ "1\n", "2\n" }) |line| try testing.expectEqualStrings(line, event.kind.data.next().?);
+    for ([_][]const u8{ "1\n", "2\n" }) |line| try testing.expectEqualStrings(line, event.kind.copy_data.next().?);
     try program.expect_done(clients, &client, .committed);
     // The program has no rows, so the load ends at its timeout.
     const start_ns = client_program.now_ns();
     _ = try client.submit_load(fixtures.LoadItems, .{ .timeout = .fromMilliseconds(30) });
-    try testing.expect((try program.next(clients, &client)).kind == .room);
+    try testing.expect((try program.next(clients, &client)).kind == .copy_writable);
     try testing.expectEqual(trompa.Cause.deadline, (try program.next(clients, &client)).kind.failed.cause);
     try testing.expect(client_program.now_ns() - start_ns < constants.request_ns);
     try program.deinit(clients);

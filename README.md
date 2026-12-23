@@ -220,16 +220,18 @@ const Item = struct { id: i64, name: []const u8, stock: i32 };
 const LoadItems = trompa.Load("items", Item);
 ```
 
-Then submit the load, and put a row each time that the connection has room for one:
+Then submit the load. trompa does not take all rows at once, because each connection sends from a buffer of a fixed
+size, 32 KiB by default. A `copy_writable` event says that this buffer has free space now. It gives you a writer that
+puts rows there, and the event comes again once the socket has taken them:
 
 ```zig
 var next: usize = 0;
 _ = try client.submit_load(LoadItems, .{ .timeout = .fromSeconds(60) });
 while (try client.wait()) |event| switch (event.kind) {
-    // The connection has room for more rows. One room can hold many of them.
-    .room => |room| {
-        while (next < items.len and try room.put(LoadItems, items[next])) next += 1;
-        if (next == items.len) room.finish();
+    // The send buffer has free space. `put` is false when the next row does not fit.
+    .copy_writable => |writer| {
+        while (next < items.len and try writer.put(LoadItems, items[next])) next += 1;
+        if (next == items.len) writer.finish();
     },
     .done => |done| return done.rows_affected,
     .failed => |failure| return report(&failure),

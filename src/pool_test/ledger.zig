@@ -137,10 +137,10 @@ pub const Ledger = struct {
                 try testing.expect(request.stops_at_ns > now_ns);
                 request.rows += try count_rows(rows);
             },
-            .data => |data| {
+            .copy_data => |reader| {
                 try testing.expect(request.stops_at_ns > now_ns);
                 for (0..limits.event_rows_max) |_| {
-                    try testing.expectEqualStrings("1\n", data.next() orelse break);
+                    try testing.expectEqualStrings("1\n", reader.next() orelse break);
                     request.rows += 1;
                 } else return error.TooManyRows;
             },
@@ -154,7 +154,7 @@ pub const Ledger = struct {
                 try know(request, database, now_ns);
             },
             // The program gives its data after this.
-            .room => try testing.expect(request.stops_at_ns > now_ns and request.copy != null and !request.is_finished),
+            .copy_writable => try testing.expect(request.stops_at_ns > now_ns and request.copy != null and !request.is_finished),
             .done => |*done| {
                 request.final = .{ .cause = null, .outcome = done.outcome, .at_ns = now_ns };
                 if (request.copy == null) return;

@@ -21,14 +21,14 @@ pub const Rows = struct {
     }
 };
 
-/// Data that the server sends for a COPY. It lies in the input of a connection.
-pub const Data = struct {
+/// Reads the data that the server sends for a COPY. It lies in the input of a connection.
+pub const CopyReader = struct {
     /// For trompa alone. Whole messages, each a "CopyData".
     internal: struct { messages: []const u8 },
 
     /// The next row in the format of the COPY, or null after the last one of this event. A header of the format, or its
     /// trailer, can come with a row or alone.
-    pub fn next(self: *Data) ?[]const u8 {
+    pub fn next(self: *CopyReader) ?[]const u8 {
         const messages = self.internal.messages;
         if (messages.len == 0) return null;
         const found = wire.frame.next(messages, messages.len) catch unreachable;

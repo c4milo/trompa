@@ -38,10 +38,10 @@ fn load() !u64 {
     var next: usize = 0;
     _ = try client.submit_load(LoadItems, .{ .timeout = .fromSeconds(60) });
     while (try client.wait()) |event| switch (event.kind) {
-        // The connection has room for more rows. One room can hold many of them.
-        .room => |room| {
-            while (next < items.len and try room.put(LoadItems, items[next])) next += 1;
-            if (next == items.len) room.finish();
+        // The send buffer has free space. `put` is false when the next row does not fit.
+        .copy_writable => |writer| {
+            while (next < items.len and try writer.put(LoadItems, items[next])) next += 1;
+            if (next == items.len) writer.finish();
         },
         .done => |done| return done.rows_affected,
         .failed => |failure| return report(&failure),
@@ -54,7 +54,7 @@ fn print_csv() !void {
     _ = try client.submit_copy("COPY items TO STDOUT (FORMAT csv, HEADER)", .{});
     while (try client.wait()) |event| switch (event.kind) {
         // Each line ends with its own line feed.
-        .data => |data| while (data.next()) |line| std.debug.print("{s}", .{line}),
+        .copy_data => |reader| while (reader.next()) |line| std.debug.print("{s}", .{line}),
         .done => return,
         .failed => |failure| return report(&failure),
         else => unreachable,

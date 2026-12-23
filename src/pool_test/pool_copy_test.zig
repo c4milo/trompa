@@ -1,4 +1,4 @@
-//! What a program gets from a pool that runs a COPY: its rooms, its data and its end (docs/design.md §4, "COPY").
+//! What a program gets from a pool that runs a COPY: the writer, the data and the end (docs/design.md §4, "COPY").
 const std = @import("std");
 const testing = std.testing;
 const pool_module = @import("pool");
@@ -9,7 +9,7 @@ const Bench = pool_bench.Bench(fixtures.small);
 const CopyOptions = pool_module.CopyOptions;
 const Handle = pool_module.Handle;
 const Record = pool_bench.Record;
-const Room = pool_module.Room;
+const CopyWriter = pool_module.CopyWriter;
 const second_ns = pool_bench.second_ns;
 
 const plain: usize = 0;
@@ -30,23 +30,23 @@ fn submit(bench: *Bench, copy: usize, transaction: pool_module.Transaction) !Han
 const two_rows = [_]Load.Row{ .{ .id = 0 }, .{ .id = 1 } };
 const two_lines = "1\n2\n";
 
-fn give_two(_: *Record, room: *Room) !void {
-    for (two_rows) |row| try testing.expect(try room.put(Load, row));
-    room.finish();
+fn give_two(_: *Record, writer: *CopyWriter) !void {
+    for (two_rows) |row| try testing.expect(try writer.put(Load, row));
+    writer.finish();
 }
 
-/// One row in each room, and the end with the row after `two_rows`.
-fn give_one(record: *Record, room: *Room) !void {
-    try testing.expect(try room.put(Load, .{ .id = 1 }));
-    if (record.rooms > two_rows.len) room.finish();
+/// One row at each event, and the end with the row after `two_rows`.
+fn give_one(record: *Record, writer: *CopyWriter) !void {
+    try testing.expect(try writer.put(Load, .{ .id = 1 }));
+    if (record.writable_count > two_rows.len) writer.finish();
 }
 
-fn give_text(_: *Record, room: *Room) !void {
-    try testing.expectEqual(two_lines.len, try room.write(two_lines));
-    room.finish();
+fn give_text(_: *Record, writer: *CopyWriter) !void {
+    try testing.expectEqual(two_lines.len, try writer.write(two_lines));
+    writer.finish();
 }
 
-fn give_nothing(_: *Record, _: *Room) !void {}
+fn give_nothing(_: *Record, _: *CopyWriter) !void {}
 
 test "a load, a COPY of text and a COPY to the program" {
     var bench: Bench = undefined;
@@ -68,7 +68,7 @@ test "a load, a COPY of text and a COPY to the program" {
     try bench.finish(0);
 }
 
-test "rooms come one after the other with no word of the program" {
+test "`copy_writable` comes again and again with no word of the program" {
     var bench: Bench = undefined;
     try bench.start(&fixtures.config);
     bench.record.give = give_one;
@@ -79,16 +79,16 @@ test "rooms come one after the other with no word of the program" {
     try bench.finish(0);
 }
 
-test "a program that has nothing for a room gets another one after `more`" {
+test "a program that writes nothing gets the writer again after `more`" {
     var bench: Bench = undefined;
     try bench.start(&fixtures.config);
     bench.record.give = give_nothing;
     const load = try submit(&bench, plain, .none);
     try bench.run_for(0);
-    try testing.expectEqual(1, bench.record.rooms);
+    try testing.expectEqual(1, bench.record.writable_count);
     try testing.expect(bench.pool.more(load));
     try bench.run_for(0);
-    try testing.expectEqual(2, bench.record.rooms);
+    try testing.expectEqual(2, bench.record.writable_count);
     bench.record.give = give_two;
     try testing.expect(bench.pool.more(load));
     try bench.run_for(0);
@@ -97,21 +97,21 @@ test "a program that has nothing for a room gets another one after `more`" {
     try bench.finish(0);
 }
 
-test "`more` counts when it comes before the program lets go of an empty room" {
+test "`more` counts when it comes before the program lets go of the writer" {
     var bench: Bench = undefined;
     try bench.start(&fixtures.config);
     const load = try submit(&bench, plain, .none);
     try bench.run_untaken(0);
-    try testing.expect(bench.pool.take().?.kind == .room);
+    try testing.expect(bench.pool.take().?.kind == .copy_writable);
     try testing.expect(bench.pool.more(load));
-    try testing.expect(bench.pool.take().?.kind == .room);
+    try testing.expect(bench.pool.take().?.kind == .copy_writable);
     bench.pool.internal.state.see(bench.network.now_ns);
     try testing.expect(bench.pool.take() == null);
     try testing.expect(bench.pool.cancel(load, bench.network.now_ns));
     try bench.finish(0);
 }
 
-test "with a manual flow, each room and each part of the data wait for `more`" {
+test "with a manual flow, each event of a COPY waits for `more`" {
     var bench: Bench = undefined;
     try bench.start(&fixtures.config);
     bench.record.give = give_one;
@@ -120,7 +120,7 @@ test "with a manual flow, each room and each part of the data wait for `more`" {
     const load = try copy_fixtures.submit(&bench.pool, plain, &options, bench.network.now_ns);
     for (1..4) |count| {
         try bench.run_for(0);
-        try testing.expectEqual(count, bench.record.rooms);
+        try testing.expectEqual(count, bench.record.writable_count);
         _ = bench.pool.more(load);
     }
     try bench.run_for(0);
@@ -140,11 +140,11 @@ test "a program that stops a COPY keeps nothing of it, and its connection goes o
     const load = try submit(&bench, plain, .none);
     const next = try submit(&bench, text, .none);
     try bench.run_untaken(0);
-    const room = bench.pool.take().?.kind.room;
-    try testing.expect(try room.put(Load, .{ .id = 1 }));
-    room.finish();
+    const writer = bench.pool.take().?.kind.copy_writable;
+    try testing.expect(try writer.put(Load, .{ .id = 1 }));
+    writer.finish();
     try testing.expect(bench.pool.cancel(load, bench.network.now_ns));
-    try testing.expectError(error.DataEnded, room.put(Load, .{ .id = 2 }));
+    try testing.expectError(error.DataEnded, writer.put(Load, .{ .id = 2 }));
     bench.record.give = give_text;
     try bench.run_for(0);
     try bench.expect_finals(&.{ .{ .handle = load, .cause = .canceled, .outcome = .not_committed }, .{ .handle = next, .outcome = .committed } });
@@ -153,7 +153,7 @@ test "a program that stops a COPY keeps nothing of it, and its connection goes o
     try bench.finish(0);
 }
 
-test "a room that the program did not take is gone when the request is stopped or the pool closes" {
+test "a `copy_writable` that the program did not take is gone when the request is stopped or the pool closes" {
     for ([_]bool{ false, true }) |is_close| {
         var bench: Bench = undefined;
         try bench.start(&fixtures.config);
@@ -161,7 +161,7 @@ test "a room that the program did not take is gone when the request is stopped o
         try bench.run_untaken(0);
         if (is_close) bench.pool.close(bench.network.now_ns) else _ = bench.pool.cancel(load, bench.network.now_ns);
         try bench.run_for(second_ns);
-        try testing.expectEqual(0, bench.record.rooms);
+        try testing.expectEqual(0, bench.record.writable_count);
         try bench.expect_finals(&.{.{ .handle = load, .cause = if (is_close) .closed else .canceled, .outcome = .not_committed }});
         try bench.finish(0);
     }
@@ -201,9 +201,9 @@ test "a COPY of a transaction goes out alone, and the others wait for its end" {
     try bench.finish(0);
 }
 
-fn give_any(record: *Record, room: *Room) !void {
-    _ = if (record.rooms == 1) try room.put(Load, .{ .id = 1 }) else try room.put(copy_fixtures.LoadInto(plain + 1), .{ .id = 1 });
-    room.finish();
+fn give_any(record: *Record, writer: *CopyWriter) !void {
+    _ = if (record.writable_count == 1) try writer.put(Load, .{ .id = 1 }) else try writer.put(copy_fixtures.LoadInto(plain + 1), .{ .id = 1 });
+    writer.finish();
 }
 
 test "a COPY that fails ends the statements of its transaction" {
@@ -224,8 +224,8 @@ test "a COPY that fails ends the statements of its transaction" {
     try bench.finish(0);
 }
 
-fn give_row_of_failure(_: *Record, room: *Room) !void {
-    try testing.expect(try room.put(copy_fixtures.LoadInto(at_once), .{ .id = 1 }));
+fn give_row_of_failure(_: *Record, writer: *CopyWriter) !void {
+    try testing.expect(try writer.put(copy_fixtures.LoadInto(at_once), .{ .id = 1 }));
 }
 
 test "text that is no COPY is refused at once" {

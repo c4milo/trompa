@@ -146,7 +146,7 @@ const Client = struct {
                     std.debug.print("failed: {t}, {t}\n", .{ failure.cause, failure.outcome });
                     return error.RequestFailed;
                 },
-                .room, .data, .listening, .notification => unreachable,
+                .copy_writable, .copy_data, .listening, .notification => unreachable,
             }
         }
         return null;

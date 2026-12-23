@@ -59,11 +59,11 @@ pub fn submit(client: anytype, index: usize, options: *const pool.CopyOptions, n
 }
 
 /// Puts one row of the COPY at `index`.
-pub fn put(room: *pool.Room, index: usize) pool.RoomError!bool {
+pub fn put(writer: *pool.CopyWriter, index: usize) pool.CopyWriterError!bool {
     switch (index) {
         inline 0...copies_count - 1 => |known| {
-            if (comptime Copy.of(known) == .text) return try room.write("1\n") > 0;
-            return room.put(LoadInto(known), .{ .id = known });
+            if (comptime Copy.of(known) == .text) return try writer.write("1\n") > 0;
+            return writer.put(LoadInto(known), .{ .id = known });
         },
         else => unreachable,
     }

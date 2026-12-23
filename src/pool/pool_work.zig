@@ -160,8 +160,8 @@ fn on_event(state: *State, index: u8, event: *const connection_module.Event) voi
     switch (event.*) {
         .started => connect.on_started(state, index),
         .rows => |*rows| on_rows(state, index, rows),
-        .room => |room| stash_event(state, index, slot_of_copy(state, index), .{ .room = room }),
-        .data => |*data| on_data(state, index, data),
+        .copy_writable => |writer| stash_event(state, index, slot_of_copy(state, index), .{ .copy_writable = writer }),
+        .copy_data => |*reader| on_copy_data(state, index, reader),
         .notification => |*notification| listen.on_notification(state, &state.memory.connections[index], notification),
         .part_ended => |*ended| on_part_ended(state, index, ended),
         .ended => |*ended| on_ended(state, index, ended),
@@ -207,15 +207,15 @@ fn slot_of_copy(state: *State, index: u8) Index {
     return slot.running[0];
 }
 
-fn on_data(state: *State, index: u8, data: *const connection_module.Data) void {
+fn on_copy_data(state: *State, index: u8, reader: *const connection_module.CopyReader) void {
     const slot = &state.memory.connections[index];
     const request = slot_of_copy(state, index);
     if (state.memory.requests[request].stop != null) {
         state.memory.requests[request].has_lost_rows = true;
         return;
     }
-    slot.data = data.*;
-    stash_event(state, index, request, .{ .data = &slot.data });
+    slot.copy_reader = reader.*;
+    stash_event(state, index, request, .{ .copy_data = &slot.copy_reader });
 }
 
 fn on_part_ended(state: *State, index: u8, ended: *const connection_module.PartEnded) void {

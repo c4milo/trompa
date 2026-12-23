@@ -14,7 +14,7 @@ const Scenario = fixtures.Scenario;
 
 /// The startup message is the longest that a scenario sends.
 const output_bytes_least: usize = 100;
-/// The same for a COPY. A room there holds a few rows.
+/// The same for a COPY. Each message of the data holds a few rows.
 const copy_output_bytes_least: usize = 118;
 
 fn expect_scenario(scenario: *const Scenario, options: *const link_module.Options) !void {

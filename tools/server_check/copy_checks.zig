@@ -17,7 +17,7 @@ const start_ns: u64 = 200 * std.time.ns_per_ms;
 /// More events than a COPY of `rows_count` rows has.
 const events_max: usize = 100_000;
 const rows_count: usize = 200_000;
-/// So few bytes in one room that a line of the data lies in several.
+/// So few bytes at one event that a line of the data lies in several.
 const piece_bytes: usize = 7;
 
 pub const checks = [_]Check{
@@ -43,25 +43,25 @@ const Loaded = trompa.Load("loaded", struct { id: i64, name: ?[]const u8 = "a na
 fn load(client: *Client, handle: trompa.Handle, comptime S: type, count: usize, row_of: *const fn (index: usize) S.Row) !End {
     var next: usize = 0;
     for (0..events_max) |_| {
-        const room = switch (try next_of(client, handle)) {
-            .room => |room| room,
+        const writer = switch (try next_of(client, handle)) {
+            .copy_writable => |writer| writer,
             .end => |end| return end,
-            .data => return error.UnexpectedData,
+            .copy_data => return error.UnexpectedData,
         };
-        while (next < count and try room.put(S, row_of(next))) next += 1;
-        if (next == count) room.finish();
+        while (next < count and try writer.put(S, row_of(next))) next += 1;
+        if (next == count) writer.finish();
     }
     return error.Stuck;
 }
 
-const Next = union(enum) { room: *trompa.Room, data: *trompa.Data, end: End };
+const Next = union(enum) { copy_writable: *trompa.CopyWriter, copy_data: *trompa.CopyReader, end: End };
 
 fn next_of(client: *Client, handle: trompa.Handle) !Next {
     const event = try client.next();
     if (event.handle != handle) return error.OtherRequest;
     return switch (event.kind) {
-        .room => |room| .{ .room = room },
-        .data => |data| .{ .data = data },
+        .copy_writable => |writer| .{ .copy_writable = writer },
+        .copy_data => |reader| .{ .copy_data = reader },
         .done => |done| .{ .end = .{ .done = done } },
         .failed => |failure| .{ .end = .{ .failed = failure } },
         .rows, .listening, .notification => error.UnexpectedEvent,
@@ -211,9 +211,9 @@ fn trigger_error(client: *Client) !void {
 fn start_load(client: *Client, timeout: std.Io.Duration) !trompa.Handle {
     const handle = try client.inner.submit_load(Loaded, .{ .timeout = timeout });
     const first = try next_of(client, handle);
-    if (first != .room) return error.NoRoom;
-    try testing.expect(try first.room.put(Loaded, numbered(0)));
-    if (try next_of(client, handle) != .room) return error.NoRoom;
+    if (first != .copy_writable) return error.NoWriter;
+    try testing.expect(try first.copy_writable.put(Loaded, numbered(0)));
+    if (try next_of(client, handle) != .copy_writable) return error.NoWriter;
     return handle;
 }
 
@@ -246,7 +246,7 @@ fn terminated_load(client: *Client) !void {
         const event = try client.next();
         switch (event.kind) {
             .rows => continue,
-            .room, .data, .listening, .notification => return error.UnexpectedEvent,
+            .copy_writable, .copy_data, .listening, .notification => return error.UnexpectedEvent,
             .done => if (event.handle != end) return error.LoadedAnyway,
             .failed => |failure| {
                 if (event.handle != handle) return error.OtherRequest;
@@ -265,13 +265,13 @@ const csv_text = "id,name,at\n1,\"a, \"\"b\"\"\",\n2,\"two\nlines\",1970-01-01 0
 fn give_text(client: *Client, handle: trompa.Handle, text: []const u8) !End {
     var given: usize = 0;
     for (0..events_max) |_| {
-        const room = switch (try next_of(client, handle)) {
-            .room => |room| room,
+        const writer = switch (try next_of(client, handle)) {
+            .copy_writable => |writer| writer,
             .end => |end| return end,
-            .data => return error.UnexpectedData,
+            .copy_data => return error.UnexpectedData,
         };
-        given += try room.write(text[given..@min(text.len, given + piece_bytes)]);
-        if (given == text.len) room.finish();
+        given += try writer.write(text[given..@min(text.len, given + piece_bytes)]);
+        if (given == text.len) writer.finish();
     }
     return error.Stuck;
 }
@@ -285,9 +285,9 @@ fn csv(client: *Client) !void {
     var buffer: [2 * csv_text.len]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&buffer);
     const done = while (true) switch (try next_of(client, to)) {
-        .data => |data| while (data.next()) |line| try writer.writeAll(line),
+        .copy_data => |reader| while (reader.next()) |line| try writer.writeAll(line),
         .end => |end| break try client_module.check_done(end, .committed),
-        .room => return error.UnexpectedRoom,
+        .copy_writable => return error.UnexpectedWriter,
     };
     try testing.expectEqual(3, done.rows_affected);
     try testing.expectEqualStrings(csv_text, writer.buffered());
@@ -310,8 +310,8 @@ fn manual_flow(client: *Client) !void {
     var seen: usize = 0;
     var parts: usize = 0;
     const done = while (true) switch (try next_of(client, handle)) {
-        .data => |data| {
-            while (data.next()) |line| {
+        .copy_data => |reader| {
+            while (reader.next()) |line| {
                 seen += 1;
                 try testing.expectEqual(seen, try std.fmt.parseInt(usize, std.mem.trimEnd(u8, line, "\n"), 10));
             }
@@ -319,7 +319,7 @@ fn manual_flow(client: *Client) !void {
             try testing.expect(client.inner.more(handle));
         },
         .end => |end| break try client_module.check_done(end, .committed),
-        .room => return error.UnexpectedRoom,
+        .copy_writable => return error.UnexpectedWriter,
     };
     try testing.expectEqual(rows_count, seen);
     try testing.expectEqual(rows_count, done.rows_affected);

@@ -33,10 +33,10 @@ const LoadGuarded = value.Load("guarded", Row);
 const LoadOthers = value.Load("others", Row);
 
 /// Puts a row of the load that the request is.
-pub fn put(room: *connection.Room, request: *const Request, row: *const Row) connection.RoomError!bool {
+pub fn put(writer: *connection.CopyWriter, request: *const Request, row: *const Row) connection.CopyWriterError!bool {
     const check = request.copy().?.check.?;
     inline for (.{ LoadItems, LoadParts, LoadGuarded, LoadOthers }) |Load| {
-        if (check == &Load.check) return room.put(Load, .{ .id = row.id, .name = row.name });
+        if (check == &Load.check) return writer.put(Load, .{ .id = row.id, .name = row.name });
     }
     unreachable;
 }
@@ -97,7 +97,7 @@ const inserted = fixtures.inserted;
 const first: Row = .{ .id = 1, .name = "one" };
 const second: Row = .{ .id = first.id + 1, .name = null };
 const three_rows = [_]Row{ first, second, .{ .id = second.id + 1, .name = "three" } };
-/// More than one room has a place for.
+/// More than one message of the data can hold.
 const many_rows_count: usize = 16;
 const rows_per_null: usize = 4;
 const many_rows = rows: {

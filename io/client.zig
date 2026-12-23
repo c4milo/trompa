@@ -49,7 +49,7 @@ pub const CopyOptions = struct {
     token: u64 = 0,
     /// The same as that of a request. It also covers the time in which the program makes its data.
     timeout: std.Io.Duration = constants.request_timeout_default,
-    /// With `manual`, the next room or the next data comes after the program calls `more`.
+    /// With `manual`, the next `copy_writable` or `copy_data` event comes after the program calls `more`.
     flow: trompa.Flow = .automatic,
     /// The transaction that the COPY belongs to. With `none`, it is a transaction of its own.
     transaction: trompa.Transaction = .none,
@@ -145,15 +145,15 @@ pub fn ClientWithTag(comptime options: trompa.PoolOptions, comptime tag: u16) ty
             return self.internal.pool.submit_script(sql, &request.at(now_ns), now_ns);
         }
 
-        /// Fills a table with rows that the program gives. `S` is a `trompa.Load`. A `room` event says when the
-        /// connection has room for rows.
+        /// Fills a table with rows that the program gives. `S` is a `trompa.Load`. A `copy_writable` event says
+        /// when the send buffer of the connection has free space for rows.
         pub fn submit_load(self: *Self, comptime S: type, copy: CopyOptions) trompa.SubmitError!trompa.Handle {
             const now_ns = read_clock(&self.internal);
             return self.internal.pool.submit_load(S, &copy.at(now_ns), now_ns);
         }
 
         /// Runs a COPY of the program's own text, `FROM STDIN` or `TO STDOUT`, in each format that the server has. A
-        /// `room` event says when the connection has room for bytes, and a `data` event has those of the server.
+        /// `copy_writable` event says when the send buffer has free space, and a `copy_data` event has data of the server.
         pub fn submit_copy(self: *Self, sql: []const u8, copy: CopyOptions) trompa.SubmitError!trompa.Handle {
             const now_ns = read_clock(&self.internal);
             return self.internal.pool.submit_copy(sql, &copy.at(now_ns), now_ns);
@@ -198,7 +198,7 @@ pub fn ClientWithTag(comptime options: trompa.PoolOptions, comptime tag: u16) ty
             return self.internal.pool.cancel(handle, read_clock(&self.internal));
         }
 
-        /// Lets the pool read the next rows of a request with a manual flow, or give the next room of a COPY. False when
+        /// Lets the pool read the next rows of a request with a manual flow, or give the next event of a COPY. False when
         /// the request has ended.
         pub fn more(self: *Self, handle: trompa.Handle) bool {
             return self.internal.pool.more(handle);

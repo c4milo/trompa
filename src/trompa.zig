@@ -63,9 +63,9 @@ pub const Done = pool.Done;
 pub const Failure = pool.Failure;
 pub const Rows = pool.Rows;
 pub const RowsError = pool.RowsError;
-pub const Room = pool.Room;
-pub const RoomError = pool.RoomError;
-pub const Data = pool.Data;
+pub const CopyWriter = pool.CopyWriter;
+pub const CopyWriterError = pool.CopyWriterError;
+pub const CopyReader = pool.CopyReader;
 pub const Notification = pool.Notification;
 pub const Status = pool.Status;
 pub const ConnectCause = pool.ConnectCause;
@@ -85,7 +85,7 @@ comptime {
 
 test "the root exports each name of docs/design.md §4 that a step has built, and nothing else" {
     const expected = [_][]const u8{
-        "Cause", "Outcome", "ServerError", "SqlState", "Statement", "Load", "Notify", "Value", "Array", "Bytes", "CalendarDay", "Date", "Inet", "Interval", "Json", "Jsonb", "LocalTimestamp", "Numeric", "Time", "Timestamp", "Uuid", "Pool", "PoolOptions", "Config", "ConnectionUrl", "Endpoint", "Address", "Auth", "Tls", "InitError", "tls", "RequestOptions", "BeginOptions", "CopyOptions", "ListenOptions", "Flow", "SubmitError", "ListenError", "Handle", "Transaction", "Event", "Done", "Failure", "Rows", "RowsError", "Room", "RoomError", "Data", "Notification", "Status", "ConnectCause", "ConnectFailure", "Now", "Operation", "OperationId", "Result",
+        "Cause", "Outcome", "ServerError", "SqlState", "Statement", "Load", "Notify", "Value", "Array", "Bytes", "CalendarDay", "Date", "Inet", "Interval", "Json", "Jsonb", "LocalTimestamp", "Numeric", "Time", "Timestamp", "Uuid", "Pool", "PoolOptions", "Config", "ConnectionUrl", "Endpoint", "Address", "Auth", "Tls", "InitError", "tls", "RequestOptions", "BeginOptions", "CopyOptions", "ListenOptions", "Flow", "SubmitError", "ListenError", "Handle", "Transaction", "Event", "Done", "Failure", "Rows", "RowsError", "CopyWriter", "CopyWriterError", "CopyReader", "Notification", "Status", "ConnectCause", "ConnectFailure", "Now", "Operation", "OperationId", "Result",
     };
     const declarations = @typeInfo(@This()).@"struct".decls;
     try std.testing.expectEqual(expected.len, declarations.len);

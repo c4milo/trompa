@@ -10,22 +10,22 @@ const Pending = connection_module.Pending;
 
 /// The server waits for the data.
 pub fn start(self: *Connection, pending: *Pending) void {
-    self.room.expect(pending.request.copy().?.check);
+    self.copy_writer.internal.expect(pending.request.copy().?.check);
     pending.cursor.answer_copy(.copying);
 }
 
-/// Gives the program room for its data, once the socket has taken all that came before.
-pub fn next_room(self: *Connection) ?*const Event {
-    if (self.room.internal.phase != .due or !self.output.is_empty()) return null;
-    self.room.open(&self.output.writer().?);
-    return self.give(.{ .room = &self.room });
+/// Gives the program the writer for its data, once the socket has taken all that came before.
+pub fn give_writer(self: *Connection) ?*const Event {
+    if (self.copy_writer.internal.phase != .due or !self.output.is_empty()) return null;
+    self.copy_writer.internal.open(&self.output.writer().?);
+    return self.give(.{ .copy_writable = &self.copy_writer });
 }
 
-/// Sends what the program put in its room. When `waits` is true, the next room comes after `go_on`.
-pub fn end_room(self: *Connection, waits: bool) void {
-    if (!self.room.is_given()) return;
-    const is_finished = self.room.internal.phase == .finished;
-    self.output.keep(self.room.close(waits));
+/// Sends what the program wrote. When `waits` is true, the program gets the writer again only after `go_on`.
+pub fn take_writer_back(self: *Connection, waits: bool) void {
+    if (!self.copy_writer.internal.is_given()) return;
+    const is_finished = self.copy_writer.internal.phase == .finished;
+    self.output.keep(self.copy_writer.internal.close(waits));
     if (!is_finished) return;
     const pending = &self.queue[0];
     assert(self.written_count == 0);
@@ -43,7 +43,7 @@ pub fn refuse(self: *Connection) void {
     if (self.phase != .ready or self.queue_count == 0) return;
     const pending = &self.queue[0];
     if (pending.request.copy() == null) return;
-    self.room.end();
+    self.copy_writer.internal.end();
     if (!progress_copy.refuse(&pending.progress)) return;
     pending.cursor.answer_copy(.copy_fail);
     send.fill(self);

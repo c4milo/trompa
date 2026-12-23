@@ -132,7 +132,7 @@ fn on_error(self: *Connection, report: *const wire.report.Report) ?*const Event 
     const kind: @FieldType(Received, "failure") = if (report.state == .in_failed_sql_transaction) .aborted_transaction else .other;
     _ = progress.receive(.{ .failure = kind }) catch return violate(self);
     // The server takes no more data, and it waits for the Sync of a COPY.
-    self.room.end();
+    self.copy_writer.internal.end();
     if (progress.copy != .none) send.fill(self);
     return null;
 }
@@ -321,7 +321,7 @@ fn collect_data(self: *Connection) *const Event {
     }
     assert(len > 0 and len <= messages.len);
     self.rows_bytes = len;
-    return self.give(.{ .data = .{ .internal = .{ .messages = messages[0..len] } } });
+    return self.give(.{ .copy_data = .{ .internal = .{ .messages = messages[0..len] } } });
 }
 
 test "a load goes on only in the binary format, with each of its columns" {

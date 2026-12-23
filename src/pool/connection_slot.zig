@@ -135,7 +135,7 @@ pub const ConnectionSlot = struct {
     } = .none,
     stash: ?Stash = null,
     rows: Rows = undefined,
-    data: connection.Data = undefined,
+    copy_reader: connection.CopyReader = undefined,
     notification: connection.Notification = undefined,
     /// The request whose rows wait for `more`.
     paused_by: ?Index = null,
@@ -195,10 +195,10 @@ pub const ConnectionSlot = struct {
     }
 
     /// The program gave its data for now. When it gave none, it says with `more` that it has some.
-    pub fn release_room(self: *ConnectionSlot, waits: bool) void {
-        const room = &self.connection.room;
-        if (!room.is_given()) return;
-        self.connection.end_room(waits or (room.is_empty() and !self.wants_more));
+    pub fn release_copy_writer(self: *ConnectionSlot, waits: bool) void {
+        const writer = &self.connection.copy_writer.internal;
+        if (!writer.is_given()) return;
+        self.connection.take_writer_back(waits or (writer.is_empty() and !self.wants_more));
     }
 
     fn has_operation(self: *const ConnectionSlot) bool {

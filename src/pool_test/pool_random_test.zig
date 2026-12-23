@@ -201,15 +201,15 @@ const Program = struct {
     }
 
     /// Gives some rows to a COPY, or none, or the last ones.
-    fn give_data(self: *Program, handle: pool_module.Handle, room: *pool_module.Room) !void {
+    fn give_data(self: *Program, handle: pool_module.Handle, writer: *pool_module.CopyWriter) !void {
         const request = try self.ledger.find(handle);
         for (0..self.draw.below(constants.few)) |_| {
-            if (!try copy_fixtures.put(room, request.copy.?)) break;
+            if (!try copy_fixtures.put(writer, request.copy.?)) break;
             request.given += 1;
         }
         if (request.given == 0 or !self.draw.once_in(constants.few)) return;
         request.is_finished = true;
-        room.finish();
+        writer.finish();
     }
 
     fn begin(self: *Program) !void {
@@ -309,7 +309,7 @@ const Program = struct {
             self.network.is_quiet = false;
             if (self.draw.once_in(constants.few)) _ = try self.network.step(at_ns);
             try self.ledger.take(&event, &self.network.database, at_ns);
-            if (event.kind == .room) try self.give_data(event.handle, event.kind.room);
+            if (event.kind == .copy_writable) try self.give_data(event.handle, event.kind.copy_writable);
         }
         return error.TooManyEvents;
     }

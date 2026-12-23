@@ -29,9 +29,9 @@ pub const Record = struct {
     constraint: [limits.name_bytes_max]u8 = undefined,
     constraint_len: usize = 0,
     warnings: usize = 0,
-    /// The rooms that a COPY gave, and what the program puts there.
-    rooms: usize = 0,
-    give: ?*const fn (*Record, *pool_module.Room) anyerror!void = null,
+    /// The count of the `copy_writable` events, and what the program writes at each.
+    writable_count: usize = 0,
+    give: ?*const fn (*Record, *pool_module.CopyWriter) anyerror!void = null,
 
     /// What each `listen` said since the last check.
     news: [limits.news_max]News = undefined,
@@ -52,16 +52,16 @@ pub const Record = struct {
         const final = &self.finals[self.finals_count];
         switch (event.kind) {
             .rows => |rows| return self.count_rows(rows),
-            .data => |data| {
+            .copy_data => |reader| {
                 for (0..limits.event_rows_max) |_| {
-                    _ = data.next() orelse return;
+                    _ = reader.next() orelse return;
                     self.rows_count += 1;
                 }
                 return error.TooManyRows;
             },
-            .room => |room| {
-                self.rooms += 1;
-                return if (self.give) |give| give(self, room);
+            .copy_writable => |writer| {
+                self.writable_count += 1;
+                return if (self.give) |give| give(self, writer);
             },
             .listening => return self.keep_news(event, null),
             .notification => |notification| {

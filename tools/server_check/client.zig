@@ -116,7 +116,7 @@ pub const Client = struct {
             if (event.handle != handle) return error.OtherRequest;
             switch (event.kind) {
                 .rows => {},
-                .room, .data, .listening, .notification => return error.UnexpectedEvent,
+                .copy_writable, .copy_data, .listening, .notification => return error.UnexpectedEvent,
                 .done => |done| return .{ .done = done },
                 .failed => |failure| return .{ .failed = failure },
             }
@@ -148,7 +148,7 @@ pub const Client = struct {
                 _ = try self.expect_done(handle, .committed);
                 return row.value;
             },
-            .done, .room, .data, .listening, .notification => return error.NoRow,
+            .done, .copy_writable, .copy_data, .listening, .notification => return error.NoRow,
             .failed => |failure| print_failure(&failure),
         }
         return error.UnexpectedEnd;

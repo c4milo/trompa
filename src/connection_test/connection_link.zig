@@ -40,7 +40,7 @@ pub const Options = struct {
     login: ?Login = null,
     /// Whether the requests of a transaction go out together.
     is_pipelined: bool = false,
-    /// Whether the program has the data of a COPY only after it saw a room with no use for it.
+    /// Whether the program has the data of a COPY only after it had the writer once and had no use for it.
     is_data_late: bool = false,
     /// The program says before this request that a statement of its transaction did not run.
     spoils_before: ?usize = null,
@@ -97,9 +97,9 @@ pub const Link = struct {
     rows_seen: u64 = 0,
     /// What the program gave to the COPY that runs: rows or bytes.
     given: usize = 0,
-    has_seen_room: bool = false,
-    /// The program gave nothing for the last room, so no other one comes until `go_on`.
-    has_no_room: bool = false,
+    has_seen_writer: bool = false,
+    /// The program wrote nothing the last time, so it does not get the writer again until `go_on`.
+    has_no_writer: bool = false,
     parts: [connection.limits.batch_statements_max]?core.Cause = @splat(null),
     part_count: usize = 0,
     parts_warned: usize = 0,
@@ -227,8 +227,8 @@ pub const Link = struct {
             switch (event.*) {
                 .started => self.has_started = true,
                 .rows => |rows| try self.take_rows(rows),
-                .room => |copy_room| try self.give_data(copy_room),
-                .data => |data| try self.take_data(data),
+                .copy_writable => |writer| try self.give_data(writer),
+                .copy_data => |reader| try self.take_data(reader),
                 .notification => |*notification| {
                     try testing.expectEqualDeep(fixtures.notification, notification.*);
                     try testing.expect(self.has_started);
@@ -261,11 +261,11 @@ pub const Link = struct {
         }
     }
 
-    fn take_data(self: *Link, data: connection.Data) !void {
+    fn take_data(self: *Link, reader: connection.CopyReader) !void {
         try testing.expect(self.ended < self.submitted);
         try testing.expectEqual(0, self.connection.receive_buffer().len);
-        var left = data;
-        for (0..data.internal.messages.len) |_| {
+        var left = reader;
+        for (0..reader.internal.messages.len) |_| {
             _ = left.next() orelse break;
             self.rows_seen += 1;
         }
@@ -279,27 +279,27 @@ pub const Link = struct {
         return null;
     }
 
-    fn give_data(self: *Link, room: *connection.Room) !void {
+    fn give_data(self: *Link, writer: *connection.CopyWriter) !void {
         // Nothing that the program gave before still waits.
         try testing.expect(self.connection.output.is_empty());
-        try testing.expect(!self.has_no_room);
-        self.has_seen_room = !self.has_seen_room;
-        self.has_no_room = self.options.is_data_late and self.has_seen_room;
-        if (self.has_no_room) return;
-        const given = self.given_to(self.ended) orelse return error.UnexpectedRoom;
+        try testing.expect(!self.has_no_writer);
+        self.has_seen_writer = !self.has_seen_writer;
+        self.has_no_writer = self.options.is_data_late and self.has_seen_writer;
+        if (self.has_no_writer) return;
+        const given = self.given_to(self.ended) orelse return error.UnexpectedWriter;
         if (given.rows.len > 0) {
             for (given.rows[self.given..]) |*row| {
-                if (!try copy_fixtures.put(room, &self.scenario.requests[self.ended], row)) break;
+                if (!try copy_fixtures.put(writer, &self.scenario.requests[self.ended], row)) break;
                 self.given += 1;
             }
             if (self.given < given.rows.len) return;
         } else {
-            self.given += try room.write(given.bytes[self.given..]);
+            self.given += try writer.write(given.bytes[self.given..]);
             if (self.given < given.bytes.len) return;
         }
-        if (given.end == .finish) return room.finish();
+        if (given.end == .finish) return writer.finish();
         self.connection.refuse_data();
-        try testing.expectError(error.DataEnded, room.write("more"));
+        try testing.expectError(error.DataEnded, writer.write("more"));
     }
 
     fn take_part_end(self: *Link, ended: *const connection.PartEnded) !void {
@@ -328,8 +328,8 @@ pub const Link = struct {
         self.ended += 1;
         self.rows_seen = 0;
         self.given = 0;
-        self.has_seen_room = false;
-        self.has_no_room = false;
+        self.has_seen_writer = false;
+        self.has_no_writer = false;
         self.parts = @splat(null);
         self.part_count = 0;
         self.parts_warned = 0;
@@ -351,9 +351,9 @@ pub const Link = struct {
 
     /// Nothing moves, so the server waits for the time or for a cancel. Returns whether that was so.
     fn pass_time(self: *Link) bool {
-        if (self.connection.room.internal.phase == .paused) {
-            self.has_no_room = false;
-            self.connection.room.go_on();
+        if (self.connection.copy_writer.internal.phase == .paused) {
+            self.has_no_writer = false;
+            self.connection.copy_writer.internal.go_on();
             return true;
         }
         const until_ns = self.server.deadline() orelse return false;

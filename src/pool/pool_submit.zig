@@ -193,7 +193,7 @@ pub fn cancel(state: *State, handle: Handle, now_ns: u64) bool {
     return true;
 }
 
-/// Lets the pool read the next rows of a request with a manual flow, or give the next room of a COPY. False when the
+/// Lets the pool read the next rows of a request with a manual flow, or give the next event of a COPY. False when the
 /// request has ended.
 pub fn more(state: *State, handle: Handle) bool {
     const slot = state.find(@intFromEnum(handle)) orelse return false;
@@ -202,7 +202,7 @@ pub fn more(state: *State, handle: Handle) bool {
     const connection = &state.memory.connections[slot.connection.?];
     state.awake.set(slot.connection.?);
     if (connection.paused_by == index) connection.paused_by = null;
-    if (slot.request.copy() != null) connection.connection.room.go_on();
+    if (slot.request.copy() != null) connection.connection.copy_writer.internal.go_on();
     const stash = connection.stash orelse return true;
     if (stash.request == index) connection.wants_more = true;
     return true;

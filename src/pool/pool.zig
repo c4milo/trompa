@@ -33,7 +33,7 @@ pub const OperationId = connection_slot.OperationId;
 pub const Result = connection_slot.Result;
 pub const BeginOptions = event_module.BeginOptions;
 pub const CopyOptions = event_module.CopyOptions;
-pub const Data = connection.Data;
+pub const CopyReader = connection.CopyReader;
 pub const Done = event_module.Done;
 pub const Event = event_module.Event;
 pub const Failure = event_module.Failure;
@@ -48,8 +48,8 @@ pub const SubmitError = event_module.SubmitError;
 pub const Transaction = event_module.Transaction;
 pub const ConnectFailure = pool_state.ConnectFailure;
 pub const Status = pool_state.Status;
-pub const Room = connection.Room;
-pub const RoomError = connection.RoomError;
+pub const CopyWriter = connection.CopyWriter;
+pub const CopyWriterError = connection.CopyWriterError;
 pub const Rows = @import("rows.zig").Rows;
 pub const RowsError = @import("rows.zig").Error;
 
@@ -202,7 +202,8 @@ pub fn Pool(comptime options: Options) type {
             return submit_module.add(&self.internal.state, slot, request);
         }
 
-        /// Fills a table with rows that the program gives. `S` is a `Load`. The program gives them in the `room` events.
+        /// Fills a table with rows that the program gives. `S` is a `Load`. The program gives them in the
+        /// `copy_writable` events.
         pub fn submit_load(self: *Self, comptime S: type, copy: *const CopyOptions, now_ns: u64) SubmitError!Handle {
             comptime check_load(options.output_bytes, S);
             const slot = try submit_module.claim(&self.internal.state, now_ns);
@@ -210,8 +211,8 @@ pub fn Pool(comptime options: Options) type {
             return submit_module.add_copy(&self.internal.state, slot, copy);
         }
 
-        /// Runs a COPY of the program's own text, `FROM STDIN` or `TO STDOUT`. Its data comes in `room` events or in
-        /// `data` events.
+        /// Runs a COPY of the program's own text, `FROM STDIN` or `TO STDOUT`. The program gives its data in
+        /// `copy_writable` events, or gets that of the server in `copy_data` events.
         pub fn submit_copy(self: *Self, sql: []const u8, copy: *const CopyOptions, now_ns: u64) SubmitError!Handle {
             const slot = try submit_module.claim(&self.internal.state, now_ns);
             try submit_module.set_copy(slot, sql);
@@ -258,7 +259,7 @@ pub fn Pool(comptime options: Options) type {
             return submit_module.cancel(&self.internal.state, handle, now_ns);
         }
 
-        /// Lets the pool read the next rows of a request with a manual flow, or give the next room of a COPY. False when
+        /// Lets the pool read the next rows of a request with a manual flow, or give the next event of a COPY. False when
         /// the request has ended.
         pub fn more(self: *Self, handle: Handle) bool {
             return submit_module.more(&self.internal.state, handle);

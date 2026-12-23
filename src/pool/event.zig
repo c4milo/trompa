@@ -30,7 +30,7 @@ pub const CopyOptions = struct {
     token: u64 = 0,
     /// On the clock of `Now.monotonic_ns`. It also covers the time in which the program makes its data.
     deadline_ns: u64,
-    /// With `manual`, the next room or the next data comes after the program calls `more`.
+    /// With `manual`, the next `copy_writable` or `copy_data` event comes after the program calls `more`.
     flow: Flow = .automatic,
     /// The transaction that the COPY belongs to. With `none`, it is a transaction of its own.
     transaction: Transaction = .none,
@@ -78,10 +78,10 @@ pub const Event = struct {
 
     pub const Kind = union(enum) {
         rows: *Rows,
-        /// A COPY has room for data of the program.
-        room: *connection.Room,
+        /// A COPY takes data of the program now: the send buffer of its connection has free space.
+        copy_writable: *connection.CopyWriter,
         /// A COPY gives data of the server.
-        data: *connection.Data,
+        copy_data: *connection.CopyReader,
         /// The program hears its channel from now on. It comes again after each reconnect, and what happened before
         /// that has no event.
         listening,

@@ -28,7 +28,7 @@ pub const WriteCursor = struct {
         copy,
         /// Nothing, until the server says what it does with a COPY.
         wait_copy,
-        /// Nothing, because the program writes the data (`room.zig`).
+        /// Nothing, because the program writes the data (`copy_writer.zig`).
         copying,
         copy_fail,
         sync,

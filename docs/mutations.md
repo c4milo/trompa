@@ -411,16 +411,16 @@ caught. Where several tests fail, the table names the first.
 | N69 | `connection.zig` | a connection with no bytes says nothing of its requests | "each scenario comes to what it expects" |
 | N70 | `connection.zig` | a busy connection with no bytes does not end a statement that must not run | "each scenario comes to what it expects" |
 | N71 | `connection.zig` | a connection that closed with no bytes gives no end | "no program hears something false, and each request ends" |
-| N72 | `room.zig` | each room of a load starts with the header of the binary format | "the header comes before the first row, and the trailer behind the last one" |
-| N73 | `room.zig` | the binary format has no end | "the header comes before the first row, and the trailer behind the last one" |
-| N74 | `room.zig` | a room takes the rows of another load | "the header comes before the first row, and the trailer behind the last one" |
-| N75 | `room.zig` | a row that is too long waits for the next room | "a row that is too long for one room is too long for each" |
-| N76 | `room.zig` | a room with nothing in it sends an empty message | "a load with no row is whole, and a room with nothing sends nothing" |
-| N77 | `room.zig` | no Sync goes out behind the end of the data | "the header comes before the first row, and the trailer behind the last one" |
-| N78 | `room.zig` | a room leaves no place for the end of the data | "a row that is too long for one room is too long for each" |
-| N79 | `room.zig` | a room that the program left empty comes again at once | "a program that has nothing for a room gets another one after `more`" |
-| N80 | `connection_copy.zig` | a room comes before the socket has taken what came before | "no program hears something false, and each request ends" |
-| N81 | `connection_copy.zig` | a stopped COPY keeps its room | "no program hears something false, and each request ends" |
+| N72 | `copy_writer.zig` | each message of a load starts with the header of the binary format | "the header comes before the first row, and the trailer behind the last one" |
+| N73 | `copy_writer.zig` | the binary format has no end | "the header comes before the first row, and the trailer behind the last one" |
+| N74 | `copy_writer.zig` | the writer takes the rows of another load | "the header comes before the first row, and the trailer behind the last one" |
+| N75 | `copy_writer.zig` | a row that is too long waits for the next event | "a row that is too long for one buffer is too long for each" |
+| N76 | `copy_writer.zig` | a writer with nothing sends an empty message | "a load with no row is whole, and a writer with nothing sends nothing" |
+| N77 | `copy_writer.zig` | no Sync goes out behind the end of the data | "the header comes before the first row, and the trailer behind the last one" |
+| N78 | `copy_writer.zig` | the rows leave no place for the end of the data | "a row that is too long for one buffer is too long for each" |
+| N79 | `copy_writer.zig` | a writer that the program left empty comes again at once | "a program that writes nothing gets the writer again after `more`" |
+| N80 | `connection_copy.zig` | the writer comes before the socket has taken what came before | "no program hears something false, and each request ends" |
+| N81 | `connection_copy.zig` | a stopped COPY keeps its writer | "no program hears something false, and each request ends" |
 | N82 | `connection_copy.zig` | a stopped COPY sends no CopyFail | "a program that stops a COPY keeps nothing of it, and its connection goes on" |
 | N83 | `progress_copy.zig` | a Sync goes out behind the Execute of a COPY | "each scenario comes to what it expects" |
 | N84 | `progress_copy.zig` | no Sync goes out behind an error of a COPY | "each scenario comes to what it expects" |
@@ -437,13 +437,13 @@ caught. Where several tests fail, the table names the first.
 | N95 | `progress_copy.zig` | a load ends with no data | "a message that the state does not allow breaks the protocol" |
 | N96 | `progress_copy.zig` | a load can give data of the server | "a message that the state does not allow breaks the protocol" |
 | N97 | `progress_copy.zig` | a request has two COPYs | "a message that the state does not allow breaks the protocol" |
-| N98 | `connection.zig` | a room that the program left empty comes again in the next event | "a program that has its data late changes nothing" |
-| N99 | `connection.zig` | a connection with no bytes gives no room | "rooms come one after the other with no word of the program" |
-| N100 | `connection.zig` | a connection that closed keeps its room | "a room that the program did not take is gone when the request is stopped or the pool closes" |
+| N98 | `connection.zig` | a writer that the program left empty comes again in the next event | "a program that has its data late changes nothing" |
+| N99 | `connection.zig` | a connection with no bytes gives no writer | "`copy_writable` comes again and again with no word of the program" |
+| N100 | `connection.zig` | a connection that closed keeps its writer | "a `copy_writable` that the program did not take is gone when the request is stopped or the pool closes" |
 | N101 | `connection_receive.zig` | the Sync of a COPY waits for the next write | "a load, a COPY of text and a COPY to the program" |
 | N102 | `connection_copy.zig` | the last byte of a COPY is not noted | "no program hears something false, and each request ends" |
-| N103 | `room.zig` | a room with nothing counts as the start of the binary format | "a load with no row is whole, and a room with nothing sends nothing" |
-| N104 | `room.zig` | a load with no row sends no data | "a load with no row is whole, and a room with nothing sends nothing" |
+| N103 | `copy_writer.zig` | a writer with nothing counts as the start of the binary format | "a load with no row is whole, and a writer with nothing sends nothing" |
+| N104 | `copy_writer.zig` | a load with no row sends no data | "a load with no row is whole, and a writer with nothing sends nothing" |
 | N105 | `connection_receive.zig` | a notification can come before the login | "a notification before the login breaks the protocol" |
 | N106 | `connection_receive.zig` | each connection hears notifications | "messages that the program did not ask for change nothing" |
 | N107 | `connection_receive.zig` | the socket writes over a notification that the program reads | "a session hears each NOTIFY that commits while it listens" |
@@ -452,7 +452,7 @@ caught. Where several tests fail, the table names the first.
 Rows N34 and later were run on 2026-12-23, for what the pool needs of a connection. N1 to N33 were run again
 that day. N45, N66 and N71 need `zig build test-pool_test`, because only a pool makes such a request.
 
-N72 and later are of COPY. Those with a test of a room or of a program that stops need `zig build
+N72 and later are of COPY. Those with a test of `copy_writable` or of a program that stops need `zig build
 test-pool_test`, and so do N80, N81, N87 and N102.
 
 ## pool
@@ -602,16 +602,16 @@ several tests fail, the table names the first.
 | Q138 | `connection_url.zig` | `min_protocol_version=3.2` takes 3.0 | "a URL with each part gives a configuration" |
 | Q139 | `connection_url.zig` | `channel_binding=require` does not refuse a server without it | "a URL with each part gives a configuration" |
 | Q140 | `pool_submit.zig` | text that is no COPY is taken as one | "text that is no COPY is refused at once" |
-| Q141 | `event.zig` | a COPY has no manual flow | "with a manual flow, each room and each part of the data wait for `more`" |
+| Q141 | `event.zig` | a COPY has no manual flow | "with a manual flow, each event of a COPY waits for `more`" |
 | Q142 | `pool_work.zig` | a COPY goes out together with the statements of its transaction | "no program hears something false, and each request ends" |
 | Q143 | `pool_work.zig` | a COPY of a transaction counts as a part of a bundle | "no program hears something false, and each request ends" |
 | Q144 | `pool_work.zig` | a COPY that fails does not end the statements behind it | "a COPY that fails ends the statements of its transaction" |
 | Q145 | `pool_stop.zig` | a stopped COPY waits for the data of the program | "no program hears something false, and each request ends" |
-| Q146 | `pool_state.zig` | a room stays for the program after its connection closed | "a room that the program did not take is gone when the request is stopped or the pool closes" |
-| Q147 | `pool_state.zig` | a room with a manual flow does not wait for `more` | "with a manual flow, each room and each part of the data wait for `more`" |
-| Q148 | `connection_slot.zig` | a room that the program left empty comes again at once | "a program that has nothing for a room gets another one after `more`" |
-| Q149 | `connection_slot.zig` | a `more` that comes before the room is back is forgotten | "`more` counts when it comes before the program lets go of an empty room" |
-| Q150 | `pool_submit.zig` | `more` gives no room | "a program that has nothing for a room gets another one after `more`" |
+| Q146 | `pool_state.zig` | the writer stays for the program after its connection closed | "a `copy_writable` that the program did not take is gone when the request is stopped or the pool closes" |
+| Q147 | `pool_state.zig` | the writer with a manual flow does not wait for `more` | "with a manual flow, each event of a COPY waits for `more`" |
+| Q148 | `connection_slot.zig` | a writer that the program left empty comes again at once | "a program that writes nothing gets the writer again after `more`" |
+| Q149 | `connection_slot.zig` | a `more` that comes before the writer is back is forgotten | "`more` counts when it comes before the program lets go of the writer" |
+| Q150 | `pool_submit.zig` | `more` gives no writer | "a program that writes nothing gets the writer again after `more`" |
 | Q151 | `pool_work.zig` | a stopped COPY still gives data to the program | "no program hears something false, and each request ends" |
 | Q152 | `pool_work.zig` | a stopped COPY that lost data says that it is done | "no program hears something false, and each request ends" |
 | Q153 | `pool_submit.zig` | a COPY runs outside its transaction | "no program hears something false, and each request ends" |

@@ -339,8 +339,8 @@ pub const Event = struct {
     token: u64,
     kind: union(enum) {
         rows: *Rows,
-        room: *Room,                 // "COPY"
-        data: *Data,                 // "COPY"
+        copy_writable: *CopyWriter,  // "COPY"
+        copy_data: *CopyReader,      // "COPY"
         listening,                   // "LISTEN and NOTIFY"
         notification: *Notification, // "LISTEN and NOTIFY"
         done: Done,
@@ -423,42 +423,44 @@ the program, and `TO STDOUT` gives those of the server. The text comes from the 
 Two kinds of event carry the data. A handle gets those of one kind alone, and then its final event:
 
 ```zig
-room: *Room, // the connection has room for data of the program
-data: *Data, // data of the server
+copy_writable: *CopyWriter, // the send buffer has free space for data of the program
+copy_data: *CopyReader,     // data of the server
 
-pub const Room = struct {
-    pub fn put(room, S: type, row: S.Row) Room.Error!bool;      // a row of a load; false: there is no room for it
-    pub fn write(room, bytes: []const u8) Room.Error!usize;     // the count of the bytes that it took
-    pub fn finish(room) void;                                   // the data ends here
+pub const CopyWriter = struct {
+    pub fn put(writer, S: type, row: S.Row) CopyWriterError!bool;  // a row of a load; false: it does not fit now
+    pub fn write(writer, bytes: []const u8) CopyWriterError!usize; // the count of the bytes that it took
+    pub fn finish(writer) void;                                    // the data ends here
 };
-pub const Data = struct {
-    pub fn next(data) ?[]const u8; // one row, in the format of the COPY
+pub const CopyReader = struct {
+    pub fn next(reader) ?[]const u8; // one row, in the format of the COPY
 };
 ```
 
 A load of a slice is then:
 
 ```zig
-.room => |room| {
-    while (next < items.len and try room.put(LoadItems, items[next])) next += 1;
-    if (next == items.len) room.finish();
+.copy_writable => |writer| {
+    while (next < items.len and try writer.put(LoadItems, items[next])) next += 1;
+    if (next == items.len) writer.finish();
 },
 ```
 
-1. A `room` event comes once the server asks for the data, and again each time that the socket has taken all that
-   the program gave. So the program makes no row before there is a place for it.
-2. `put` writes the row whole or not at all. A row that cannot fit in an empty connection is `error.RowTooLarge`. A
+1. The writer puts the data in the free space of the connection's send buffer, whose size is `output_bytes`. The
+   program has it until the next `take`, and then trompa sends what is there.
+2. A `copy_writable` event comes once the server asks for the data, and again each time that the socket has taken all
+   that the program wrote. So the program makes no row before there is a place for it.
+3. `put` writes the row whole or not at all. A row that does not fit in an empty buffer is `error.RowTooLarge`. A
    value that PostgreSQL's type cannot hold is an error too, and the program can go on without that row.
-3. `write` takes a part of the bytes when it has no room for all. The parts need no relation to the rows.
-4. When the program puts nothing in a room and does not finish, no other `room` event comes until `more`. So a
-   program whose data arrives later calls `more` when it has some. With `.manual` flow, each room waits for `more`.
-5. `cancel` ends a COPY from the program. The server then drops all rows of it. A program that has no more data to
+4. `write` takes a part of the bytes when the free space is too small for all. The parts need no relation to the rows.
+5. When the program writes nothing and does not finish, no other `copy_writable` event comes until `more`. So a
+   program whose data arrives later calls `more` when it has some. With `.manual` flow, each event waits for `more`.
+6. `cancel` ends a COPY from the program. The server then drops all rows of it. A program that has no more data to
    give and does not want the rows calls it, and never `finish`.
-6. The rows count for nothing until the final event. A row that breaks a constraint fails the whole COPY, and the
+7. The rows count for nothing until the final event. A row that breaks a constraint fails the whole COPY, and the
    error can come before the program has given its last row.
-7. `rows_affected` of the final event is the count of the rows that went into the table or came out of it.
-8. A row from the server that is longer than `message_bytes` is dropped, and the COPY fails with `row_too_large`.
-9. In a transaction, a COPY goes out alone. The statements behind it wait for its end, and so does the commit.
+8. `rows_affected` of the final event is the count of the rows that went into the table or came out of it.
+9. A row from the server that is longer than `message_bytes` is dropped, and the COPY fails with `row_too_large`.
+10. In a transaction, a COPY goes out alone. The statements behind it wait for its end, and so does the commit.
 
 A COPY in a `Statement`, in `submit_dynamic`, in a batch or in a script still fails its request. Its data has no
 place to go there.
@@ -1260,9 +1262,9 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
     that adds trompa alone cannot join them wrongly.
 
 21. **The pool asks for the data of a COPY.** A call `put(handle, row)` at any time is the other way. But then each
-    call must look up the handle, and most calls would come when the connection has no room. An event says when there
-    is room, as it says when there are rows, and the program writes into the memory that the socket sends. So a row
-    is copied once.
+    call must look up the handle, and most calls would come when the send buffer is full. An event says when the buffer
+    has free space, as it says when there are rows, and the program writes into the memory that the socket sends. So
+    a row is copied once.
 22. **A load checks the types of its table each time.** One check for each connection would save the work of a
     second parse. But a table can change after it, and the binary format would then load wrong values without an
     error. The check adds no round trip.
