@@ -1,11 +1,13 @@
 #define _GNU_SOURCE
 #include <fcntl.h>
-/* serve.c: answers the load generator with no library. RAW=t has a thread for each connection, e one thread with epoll, and u
+/* serve.c: answers the load generator with no library. n = with Nagle's algorithm. RAW=t has a thread for each connection, e one thread with epoll, and u
    one thread with io_uring. <binary> serve one 16 <descriptor> */
 #define main raw_main
 #include "raw.c"
 #undef main
 #include <pthread.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 struct work { unsigned sequence, key; };
 static int requests, fd_of[N];
 static void ask_server(int fd, unsigned number) {
@@ -57,6 +59,7 @@ int main(int argc, char **argv) {
         PGconn *c = PQconnectdb(""); if (PQstatus(c) != CONNECTION_OK) { fprintf(stderr, "%s", PQerrorMessage(c)); return 1; }
         PGresult *r = PQprepare(c, "work", "SELECT id, email, name, is_active, created_at FROM bench_users WHERE id = $1", 0, NULL); PQclear(r);
         fd_of[i] = PQsocket(c); int flags = fcntl(fd_of[i], F_GETFL); fcntl(fd_of[i], F_SETFL, flags & ~O_NONBLOCK); idle[idle_count++] = i;
+        int off = 0; if (strchr(raw, 'n')) setsockopt(fd_of[i], IPPROTO_TCP, TCP_NODELAY, &off, sizeof off);
     }
     for (int turn = 0; turn < 20 * N; turn++) { ask_server(fd_of[turn % N], turn + 1); while (!is_end(input, recv(fd_of[turn % N], input, sizeof input, 0))) {} }
     if (*raw == 't') for (long i = 0; i < N; i++) { pthread_t t; pthread_create(&t, 0, thread, (void *)i); }
