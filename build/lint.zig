@@ -90,8 +90,10 @@ const canary_markdown =
 ;
 
 pub const Options = struct {
-    /// Each directory that the complexity score reads, beside build.zig.
+    /// Each directory that the complexity score reads.
     source_directories: []const []const u8,
+    /// The files outside those directories that it reads.
+    source_files: []const []const u8,
     /// Each directory that the rules read.
     rule_directories: []const []const u8,
     /// The files outside those directories that the rules read.
@@ -109,7 +111,7 @@ pub const Options = struct {
 pub fn add(b: *std.Build, options: Options) *std.Build.Step {
     const complexity_run = b.addRunArtifact(options.complexity);
     complexity_run.addArgs(&.{ "--max", cognitive_complexity_max });
-    complexity_run.addFileArg(b.path("build.zig"));
+    for (options.source_files) |file| complexity_run.addFileArg(b.path(file));
     for (options.source_directories) |directory| {
         complexity_run.addDirectoryArg(b.path(directory));
     }
@@ -137,7 +139,9 @@ pub fn add(b: *std.Build, options: Options) *std.Build.Step {
     coverage_run.addArgs(options.rule_files);
     coverage_run.addArg("--score");
     coverage_run.addArgs(options.source_directories);
-    coverage_run.addArgs(&.{ "--score-files", "build.zig", "--exempt" });
+    coverage_run.addArg("--score-files");
+    coverage_run.addArgs(options.source_files);
+    coverage_run.addArg("--exempt");
     coverage_run.addArgs(options.exempt);
     coverage_run.step.dependOn(&canary_run.step);
 

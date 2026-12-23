@@ -29,8 +29,12 @@ const io = @import("build/io.zig");
 const refused_statements = @import("build/refused_statements.zig");
 const verify = @import("build/verify.zig");
 
-/// Each directory that the complexity score reads and `zig build fmt` checks, beside build.zig.
-const source_directories = [_][]const u8{ "bench", "build", "examples", "io", "src", "tools", "spec" };
+/// Each directory that the complexity score reads and `zig build fmt` checks, beside `source_files`.
+const source_directories = [_][]const u8{ "bench", "build", "io", "src", "tools", "spec" };
+
+/// The files outside those directories that they read. The examples are named one by one, because a build of
+/// examples/consumer leaves the packages that it fetched beside it, and those are not trompa's to check.
+const source_files = [_][]const u8{"build.zig"} ++ io.example_files;
 
 /// Each directory that the rules of tools/lint read.
 const lint_rule_directories = source_directories ++ [_][]const u8{"docs"};
@@ -43,8 +47,7 @@ const lint_rule_files = [_][]const u8{
     "SECURITY.md",
     "CODE_OF_CONDUCT.md",
     ".github/pull_request_template.md",
-    "build.zig",
-};
+} ++ source_files;
 
 /// Each tool whose own tests `zig build test` runs, so a rule cannot lose its test in silence.
 const tool_test_roots = [_][]const u8{
@@ -85,7 +88,7 @@ pub fn build(b: *std.Build) void {
     commits.add_lint(b, tool_module(b, pepegrillo, "tools/commit_lint.zig"));
     commits.add_hooks(b);
 
-    const fmt = &b.addFmt(.{ .paths = &(.{"build.zig"} ++ source_directories), .check = true }).step;
+    const fmt = &b.addFmt(.{ .paths = &(source_files ++ source_directories), .check = true }).step;
     b.step("fmt", "Check the format of every Zig file").dependOn(fmt);
     test_step.dependOn(fmt);
 
@@ -96,6 +99,7 @@ pub fn build(b: *std.Build) void {
 fn add_lint_step(b: *std.Build, pepegrillo: *std.Build.Module) *std.Build.Step {
     return lint.add(b, .{
         .source_directories = &source_directories,
+        .source_files = &source_files,
         .rule_directories = &lint_rule_directories,
         .rule_files = &lint_rule_files,
         .exempt = &.{},

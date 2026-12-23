@@ -473,6 +473,9 @@ several tests fail, the table names the first.
 | D31 | `names.zig` | a name keeps the addresses of the one before | "a name keeps no address of the one before" |
 | D32 | `names.zig` | one family gives all its addresses first | "a name gives its addresses of both families in turn, and IPv6 comes first" |
 | D33 | `trompa_rotor.zig` | an IPv6 address is taken for an IPv4 one in a connect | "an address keeps its family, its bytes and its port" |
+| D34 | `README.md` | a line of code that no example has | "each Zig block of the README is an excerpt of an example" |
+| D35 | `readme_examples.zig` | the order of the lines does not count | "an excerpt keeps the order of its lines, and adds none" |
+| D36 | `examples/consumer/build.zig` | the name of a module that trompa does not export | the nested build of examples/consumer |
 
 ## Real servers
 

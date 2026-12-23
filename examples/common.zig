@@ -4,6 +4,8 @@
 //! - `PGHOST` is the name of the server, and its certificate must carry it. `PGHOSTADDR` is its address.
 //! - `PGPORT`, `PGDATABASE`, `PGUSER` and `PGPASSWORD` are what they say.
 //! - `PGSSLROOTCERT` is a file with the certificate of the authority that signed the server's.
+//! - `PGSSLMODE` is `verify-full`, which is the default here, or `disable`. Use `disable` for a server on your own
+//!   machine alone: everyone on the way can then read and change all.
 //!
 //! `ROTOR_BACKEND` is `io_uring`, `epoll` or `kqueue`, for a test. Without it, rotor chooses.
 const std = @import("std");
@@ -74,8 +76,7 @@ pub const Settings = struct {
     anchors: [certificates_max]trompa.tls.Anchor,
     config: trompa.Config,
 
-    /// Reads the environment and the file. TLS and the check of the certificate are the default, and no option of
-    /// trompa turns to cleartext when TLS fails.
+    /// Reads the environment and the file.
     pub fn read(settings: *Settings, init: std.process.Init) !void {
         const environment = init.environ_map;
         const name = environment.get("PGHOST") orelse return error.NoHost;
@@ -85,16 +86,24 @@ pub const Settings = struct {
             // An address has no name to check, so an endpoint that is an address also states the name.
             .server_name = name,
         }};
-        const path = environment.get("PGSSLROOTCERT") orelse return error.NoRootCertificate;
-        const pem = try std.Io.Dir.cwd().readFile(init.io, path, &settings.file);
-        const anchors = try trompa.tls.read_anchors(pem, .private, &settings.certificates, &settings.anchors);
         settings.config = .{
             .endpoints = &settings.endpoints,
             .user = environment.get("PGUSER") orelse return error.NoUser,
             .database = environment.get("PGDATABASE"),
             .auth = .{ .scram = .{ .password = environment.get("PGPASSWORD") orelse return error.NoPassword } },
-            .tls = .{ .verify = .{ .anchors = anchors } },
+            .tls = try settings.read_tls(init),
         };
+    }
+
+    /// TLS and the check of the certificate are the default, and trompa never turns to cleartext when TLS fails.
+    fn read_tls(settings: *Settings, init: std.process.Init) !trompa.Tls {
+        const mode = init.environ_map.get("PGSSLMODE") orelse "verify-full";
+        if (std.mem.eql(u8, mode, "disable")) return .cleartext;
+        if (!std.mem.eql(u8, mode, "verify-full")) return error.UnknownSslMode;
+        const path = init.environ_map.get("PGSSLROOTCERT") orelse return error.NoRootCertificate;
+        const pem = try std.Io.Dir.cwd().readFile(init.io, path, &settings.file);
+        const anchors = try trompa.tls.read_anchors(pem, .private, &settings.certificates, &settings.anchors);
+        return .{ .verify = .{ .anchors = anchors } };
     }
 };
 

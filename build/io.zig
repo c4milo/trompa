@@ -7,6 +7,15 @@ const Import = std.Build.Module.Import;
 /// The example programs. `zig build examples` installs them, and a check runs each one.
 const examples = [_][]const u8{ "one_query", "answer_later", "compare_and_swap" };
 
+/// Each Zig file of `examples/`. The README shows pieces of them alone (tools/readme_examples.zig).
+pub const example_files = [_][]const u8{
+    "examples/answer_later.zig",
+    "examples/common.zig",
+    "examples/compare_and_swap.zig",
+    "examples/one_query.zig",
+    "examples/consumer/build.zig",
+};
+
 /// Each backend of rotor that a machine can have. A process runs one, so each has its own test program.
 const linux_backends = [_][]const u8{ "io_uring", "epoll" };
 const darwin_backends = [_][]const u8{"kqueue"};
@@ -63,6 +72,8 @@ pub fn add(b: *std.Build, options: Options) void {
     const check = b.addExecutable(.{ .name = "check_examples", .root_module = check_module });
     const programs = add_examples(b, options, imports);
     add_server_check(b, options, imports);
+    add_consumer(b, options);
+    add_excerpts(b, options);
     for (backends) |backend| {
         const run = b.addRunArtifact(check);
         run.addArg(backend);
@@ -98,6 +109,28 @@ fn add_server_check(b: *std.Build, options: Options, imports: []const Import) vo
     // A change that the checks do not compile with is found without a server.
     options.test_step.dependOn(&program.step);
     b.step("server-check", "Build the program that tools/check_servers.py runs, into zig-out/bin").dependOn(&b.addInstallArtifact(program, .{}).step);
+}
+
+/// Follows the README's steps to install trompa: examples/consumer depends on this tree and builds an example. The
+/// nested build reads the tree through its dependency, which this build does not see, so it runs each time.
+fn add_consumer(b: *std.Build, options: Options) void {
+    const run = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "--build-file" });
+    run.addFileArg(b.path("examples/consumer/build.zig"));
+    run.addArg("--cache-dir");
+    _ = run.addOutputDirectoryArg("consumer_cache");
+    run.addArg("--prefix");
+    _ = run.addOutputDirectoryArg("consumer");
+    run.addPrefixedFileArg("-Dprogram=", b.path("examples/one_query.zig"));
+    run.has_side_effects = true;
+    options.test_step.dependOn(&run.step);
+    options.narrow_step.dependOn(&run.step);
+}
+
+/// The test that holds the README's code to the programs of `examples/`.
+fn add_excerpts(b: *std.Build, options: Options) void {
+    const module = b.createModule(.{ .root_source_file = b.path("tools/readme_examples.zig"), .target = b.graph.host, .optimize = .Debug });
+    for (example_files ++ [_][]const u8{"README.md"}) |file| module.addAnonymousImport(file, .{ .root_source_file = b.path(file) });
+    add_test(b, options, "readme_examples", module);
 }
 
 fn add_imports(module: *std.Build.Module, imports: []const Import) void {

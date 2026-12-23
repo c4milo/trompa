@@ -87,7 +87,10 @@ consumer alone.
   enforces the direction of each import. A file imports another module by its name and never by a path.
 - `io/trompa_rotor.zig` is the driver. `io/loopback/` is the simulated server on real sockets, and
   `io/driver_test/` is the driver's tests. Only the tests import those two.
-- `examples/` holds whole programs. Each one uses the library as any program does.
+- `examples/` holds whole programs. Each one uses the library as any program does. `examples/consumer/` is a project
+  of its own that follows the README's steps to install trompa.
+- Each `zig` block of `README.md` is an excerpt of a file of `examples/`, and `tools/readme_examples.zig` checks it.
+  To change the block, change the program first.
 - `bench/` holds the cases of the benchmark, and the counts of their instructions in `bench/*.zon`.
 - `tools/` holds the linters, the recorders, and the checks of the examples and of real servers. The library
   never links them. `spec/` holds the proofs.
