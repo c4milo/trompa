@@ -23,6 +23,8 @@ jobs:
         machine: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: ./.github/actions/zig
       - name: Install PostgreSQL 18 and libpq
         run: |
@@ -32,17 +34,12 @@ jobs:
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get install -y -q postgresql-18 libpq-dev
       - name: Build
+        env:
+          TREES: 0-now=HEAD mixed=48b6749+direct sockets=f677083+direct cold=HEAD+cold nodit=HEAD+nodit z-now=HEAD
         run: |
           lscpu | grep "Model name\|L1\|L2"; uname -r
           mkdir -p out
-          zig build-exe -OReleaseSafe bench/lab/clock.zig -femit-bin=out/clock && out/clock
-          zig build-exe -OReleaseSafe -lc bench/lab/clock.zig -femit-bin=out/clockc && out/clockc
-          zig build competitors -Drelease --prefix out/0-now
-          cp -r io kept_io
-          python3 bench/lab/nodit.py; zig build competitors -Drelease --prefix out/nodit
-          python3 bench/lab/big.py .; zig build competitors -Drelease --prefix out/nodit-big
-          rm -rf io; mv kept_io io
-          cp -r out/0-now out/z-now
+          bash bench/lab/trees.sh $TREES
           cc -O2 -o out/raw bench/lab/raw.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
           cc -O2 -o out/libpq_client bench/competitors/libpq/client.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
       - name: Measure clients
