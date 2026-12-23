@@ -159,6 +159,12 @@ pub fn ClientWithTag(comptime options: trompa.PoolOptions, comptime tag: u16) ty
             return self.internal.pool.submit_copy(sql, &copy.at(now_ns), now_ns);
         }
 
+        /// Listens to a channel until `cancel` or `close`. A `listening` event says when the client hears it, and again
+        /// after each reconnect. A `notification` event is a NOTIFY. The client needs the option `listener`.
+        pub fn listen(self: *Self, channel: []const u8, listen_options: trompa.ListenOptions) trompa.ListenError!trompa.Handle {
+            return self.internal.pool.listen(channel, &listen_options, read_clock(&self.internal));
+        }
+
         /// Starts a transaction. The program must end it once, with `commit`, `rollback` or `abandon`.
         pub fn begin(self: *Self, begin_options: BeginOptions) trompa.SubmitError!trompa.Transaction {
             const now_ns = read_clock(&self.internal);
@@ -203,8 +209,9 @@ pub fn ClientWithTag(comptime options: trompa.PoolOptions, comptime tag: u16) ty
             return self.internal.pool.take();
         }
 
-        /// Runs the loop until the next event. Null when no request goes on. The slices of the last event are not valid
-        /// after this. It is for a loop that has nothing else.
+        /// Runs the loop until the next event. Null when no request goes on. A channel that the program listens to is a
+        /// request that goes on. The slices of the last event are not valid after this call. It is for a program that has
+        /// nothing else in its loop.
         pub fn wait(self: *Self) WaitError!?trompa.Event {
             var event = self.take();
             while (event == null and self.internal.pool.has_requests()) : (event = self.take()) try tick(&self.internal);

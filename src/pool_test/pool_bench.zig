@@ -33,6 +33,21 @@ pub const Record = struct {
     rooms: usize = 0,
     give: ?*const fn (*Record, *pool_module.Room) anyerror!void = null,
 
+    /// What each `listen` said since the last check.
+    news: [limits.news_max]News = undefined,
+    news_count: usize = 0,
+
+    fn keep_news(self: *Record, event: *const Event, notice: ?usize) void {
+        self.news[self.news_count] = .{ .handle = event.handle, .notice = notice };
+        self.news_count += 1;
+    }
+
+    /// These came in this order since the last call.
+    pub fn expect_news(self: *Record, expected: []const News) !void {
+        try testing.expectEqualSlices(News, expected, self.news[0..self.news_count]);
+        self.news_count = 0;
+    }
+
     fn keep(self: *Record, event: *const Event, now_ns: u64) !void {
         const final = &self.finals[self.finals_count];
         switch (event.kind) {
@@ -47,6 +62,11 @@ pub const Record = struct {
             .room => |room| {
                 self.rooms += 1;
                 return if (self.give) |give| give(self, room);
+            },
+            .listening => return self.keep_news(event, null),
+            .notification => |notification| {
+                try testing.expectEqual(fixtures.other_session, notification.process_id);
+                return self.keep_news(event, try fixtures.place_of(notification.payload));
             },
             .done => |*done| {
                 final.* = .{ .handle = event.handle, .outcome = done.outcome };
@@ -93,6 +113,9 @@ pub const Record = struct {
         self.finals_count = 0;
     }
 };
+
+/// An event of a `listen`: its notice, or none for `listening`.
+pub const News = struct { handle: Handle, notice: ?usize = null };
 
 /// A pool with its network. The functions below do the work, whatever the options are.
 pub fn Bench(comptime options: pool_module.Options) type {

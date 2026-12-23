@@ -141,6 +141,27 @@ test "a load and a COPY take the options of the program" {
     try program.deinit(clients);
 }
 
+test "a client hears a channel, and again after it lost the server" {
+    try program.init();
+    try client.init(program.client_options());
+    const clients = .{&client};
+    const handle = try client.listen(fixtures.channel, .{ .token = 3 });
+    for (0..2) |_| {
+        const first = try program.next(clients, &client);
+        try testing.expect(first.handle == handle and first.token == 3 and first.kind == .listening);
+        try testing.expect(client.status().is_listener_ready);
+        program.server.database.notify(fixtures.channel, "new", constants.other_process);
+        const second = try program.next(clients, &client);
+        try testing.expectEqualDeep(trompa.Notification{ .process_id = constants.other_process, .channel = fixtures.channel, .payload = "new" }, second.kind.notification.*);
+        program.end_sessions();
+    }
+    try testing.expect((try program.next(clients, &client)).kind == .listening);
+    try testing.expectError(error.AlreadyListening, client.listen(fixtures.channel, .{}));
+    try testing.expect(client.cancel(handle));
+    try testing.expectEqual(trompa.Cause.canceled, (try program.next(clients, &client)).kind.failed.cause);
+    try program.deinit(clients);
+}
+
 const loop_options: rotor.Loop.Options = .{ .operations = Client.loop_operations + 1 };
 threadlocal var loop_memory: [rotor.Loop.memory_bytes(&loop_options)]u8 align(rotor.memory_alignment) = undefined;
 threadlocal var loop: rotor.Loop = undefined;

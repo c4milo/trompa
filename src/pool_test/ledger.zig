@@ -29,6 +29,12 @@ pub const Request = struct {
     copy: ?usize = null,
     given: usize = 0,
     is_finished: bool = false,
+    /// A channel that the program listens to, and how many notices of the database its program knows of. It reads its
+    /// tables after each event, so it knows of those that came before.
+    channel: ?usize = null,
+    known: usize = 0,
+    /// The place after its last notice.
+    next_notice: usize = 0,
     is_manual: bool = false,
     submitted_at_ns: u64,
     /// The first of its deadline and of the time when the program canceled it.
@@ -101,16 +107,28 @@ pub const Ledger = struct {
         return error.UnknownHandle;
     }
 
-    /// Whether each request has its final event.
-    pub fn is_settled(self: *Ledger) bool {
+    /// The request that listens to the channel.
+    pub fn listener_of(self: *Ledger, channel: usize) ?*Request {
         for (self.all_requests()) |*request| {
-            if (request.final == null) return false;
+            if (request.channel == channel and request.final == null) return request;
+        }
+        return null;
+    }
+
+    /// Whether each request has its final event, and each one that listens has missed nothing.
+    pub fn is_settled(self: *Ledger, database: *const sim.Database) bool {
+        for (self.all_requests()) |*request| {
+            if (request.final != null) continue;
+            const channel = request.channel orelse return false;
+            for (database.notices[request.known..database.notice_count]) |*notice| {
+                if (std.mem.eql(u8, notice.channel, fixtures.channels[channel])) return false;
+            }
         }
         return true;
     }
 
     /// Takes an event of the pool. Its slices are still valid.
-    pub fn take(self: *Ledger, event: *const pool_module.Event, now_ns: u64) !void {
+    pub fn take(self: *Ledger, event: *const pool_module.Event, database: *const sim.Database, now_ns: u64) !void {
         const request = try self.find(event.handle);
         try testing.expectEqual(token_of(request), event.token);
         self.trace = std.hash.int(self.trace ^ @intFromEnum(event.handle) ^ now_ns);
@@ -126,6 +144,15 @@ pub const Ledger = struct {
                     request.rows += 1;
                 } else return error.TooManyRows;
             },
+            .listening => try know(request, database, now_ns),
+            .notification => |notification| {
+                const place = try fixtures.place_of(notification.payload);
+                try testing.expectEqualDeep(database.notices[0..database.notice_count][place], sim.script.Notice{ .channel = notification.channel, .payload = notification.payload, .process_id = notification.process_id });
+                try testing.expectEqualStrings(fixtures.channels[request.channel.?], notification.channel);
+                try testing.expect(place >= request.next_notice);
+                request.next_notice = place + 1;
+                try know(request, database, now_ns);
+            },
             // The program gives its data after this.
             .room => try testing.expect(request.stops_at_ns > now_ns and request.copy != null and !request.is_finished),
             .done => |*done| {
@@ -139,6 +166,11 @@ pub const Ledger = struct {
                 if (failed.server) |*server| try testing.expect(server.message.len > 0);
             },
         }
+    }
+
+    fn know(request: *Request, database: *const sim.Database, now_ns: u64) !void {
+        try testing.expect(request.channel != null and request.stops_at_ns > now_ns);
+        request.known = database.notice_count;
     }
 
     pub fn token_of(request: *const Request) u64 {
@@ -184,7 +216,9 @@ pub const Ledger = struct {
             errdefer std.debug.print("{any}\n", .{request.*});
             const final = request.final orelse return error.NoFinalEvent;
             const stops_at_ns = @max(request.submitted_at_ns, request.stops_at_ns);
-            try testing.expect(final.at_ns <= stops_at_ns +| cancel_wait_ns);
+            // An UNLISTEN can also wait for the command before it.
+            const other_ns = if (request.channel == null) 0 else cancel_wait_ns;
+            try testing.expect(final.at_ns <= stops_at_ns +| cancel_wait_ns +| other_ns);
             try check_rows(request, &final);
             if (request.transaction == null) try check_claim(request, final.outcome, database);
         }

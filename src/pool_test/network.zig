@@ -104,7 +104,7 @@ pub const Network = struct {
     sockets: [limits.sockets_max]Socket = @splat(.{}),
     sessions: [limits.sessions_max]Session,
     last_process_id: u32 = 0,
-    /// The operations that started, and those that ended.
+    /// The operations that started and those that ended, and the times when a server went on.
     steps: usize = 0,
     /// Whether the pool has nothing to do until something ends, the time comes, or the program asks for more.
     is_quiet: bool = false,
@@ -242,7 +242,10 @@ pub const Network = struct {
 
     fn run_servers(self: *Network) !void {
         for (&self.sessions) |*session| {
-            if (session.is_used and session.deadline() <= self.now_ns) session.turn(self.now_ns);
+            if (session.is_used and session.deadline() <= self.now_ns) {
+                session.turn(self.now_ns);
+                self.steps += 1;
+            }
             if (session.is_used and session.cancel_at_ns <= self.now_ns) try self.apply_cancel(session);
         }
     }

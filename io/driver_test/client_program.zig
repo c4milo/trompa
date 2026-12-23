@@ -15,7 +15,7 @@ const password = @import("program.zig").password;
 const require_backend = @import("program.zig").require_backend;
 const testing = std.testing;
 
-const pool_options: trompa.PoolOptions = .{ .statements = &.{ fixtures.Select, fixtures.SelectSlow, fixtures.Insert }, .connections = constants.client_connections, .requests = constants.client_requests };
+const pool_options: trompa.PoolOptions = .{ .statements = &.{ fixtures.Select, fixtures.SelectSlow, fixtures.Insert }, .connections = constants.client_connections, .requests = constants.client_requests, .listener = true };
 pub const Client = trompa_rotor.Client(pool_options);
 pub const OtherClient = trompa_rotor.ClientWithTag(pool_options, constants.other_tag);
 
@@ -108,6 +108,11 @@ pub const ClientProgram = struct {
             try self.tick(clients);
         }
         return error.Stuck;
+    }
+
+    /// Each session ends, as when the server stops.
+    pub fn end_sessions(self: *ClientProgram) void {
+        for (&self.server.peers) |*peer| if (peer.descriptor != null) peer.session.crash();
     }
 
     pub fn expect_done(self: *ClientProgram, clients: anytype, client: anytype, outcome: trompa.Outcome) !void {

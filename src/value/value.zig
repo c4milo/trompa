@@ -25,6 +25,7 @@ pub const Timestamp = @import("timestamp.zig").Timestamp;
 pub const Uuid = @import("uuid.zig").Uuid;
 
 pub const Load = @import("load.zig").Load;
+pub const Notify = @import("notify.zig").Notify;
 pub const Statement = statement.Statement;
 pub const Description = statement.Description;
 pub const Field = field.Field;
@@ -53,6 +54,7 @@ test {
     _ = @import("field.zig");
     _ = @import("inet.zig");
     _ = @import("load.zig");
+    _ = @import("notify.zig");
     _ = numeric;
     _ = @import("time.zig");
     _ = @import("timestamp.zig");

@@ -22,7 +22,8 @@ pub fn claim(state: *State, now_ns: u64) SubmitError!*RequestSlot {
     return &state.memory.requests[index];
 }
 
-fn use(state: *State, slot: *RequestSlot, options: *const RequestOptions) Index {
+/// Takes the slot out of those that no request uses.
+pub fn use(state: *State, slot: *RequestSlot, options: *const RequestOptions) Index {
     const index = RequestSlot.index_of(slot.id);
     state.unused.remove(state.memory.requests, index);
     slot.token = options.token;
@@ -196,7 +197,7 @@ pub fn cancel(state: *State, handle: Handle, now_ns: u64) bool {
 /// request has ended.
 pub fn more(state: *State, handle: Handle) bool {
     const slot = state.find(@intFromEnum(handle)) orelse return false;
-    if (slot.phase != .sent) return slot.phase == .queued;
+    if (slot.phase != .sent) return slot.phase == .queued or slot.phase == .listening;
     const index = RequestSlot.index_of(slot.id);
     const connection = &state.memory.connections[slot.connection.?];
     state.awake.set(slot.connection.?);

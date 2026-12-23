@@ -8,6 +8,7 @@ const tls = @import("tls");
 const config_module = @import("config.zig");
 const connection_slot = @import("connection_slot.zig");
 const constants = @import("constants.zig");
+const listen = @import("pool_listen.zig");
 const request_slot = @import("request_slot.zig");
 const stop = @import("pool_stop.zig");
 const ConnectCause = connection_slot.ConnectCause;
@@ -49,10 +50,21 @@ pub fn free_room(state: *State, slot: *ConnectionSlot) void {
     state.memory.is_room_used[room] = false;
 }
 
+/// Whether the slot is the one connection that hears notifications.
+fn is_listener(state: *const State, slot: *const ConnectionSlot) bool {
+    const index = state.memory.listener orelse return false;
+    return slot == &state.memory.connections[index];
+}
+
 fn start(state: *State, slot: *ConnectionSlot, endpoint: u8) void {
     assert(slot.phase == .closed);
     slot.endpoint = endpoint;
-    slot.connection = .init(&.{ .input = slot.input, .output = slot.output, .statements = state.memory.statements });
+    slot.connection = .init(&.{
+        .input = slot.input,
+        .output = slot.output,
+        .statements = state.memory.statements,
+        .hears_notifications = is_listener(state, slot),
+    });
     switch (state.config.endpoints[endpoint].host) {
         .name => slot.phase = .resolving,
         .address => |address| {
@@ -189,7 +201,8 @@ pub fn on_started(state: *State, index: u8) void {
     slot.idle_since_ns = state.now.monotonic_ns;
     const age_ns = state.config.connection_age_ns;
     const jitter_ns = state.crypto.random.int(u64) % (age_ns / constants.age_jitter_divisor + 1);
-    slot.retire_at_ns = state.now.monotonic_ns +| (age_ns - jitter_ns);
+    // A new session loses the notifications that come before it listens.
+    if (!is_listener(state, slot)) slot.retire_at_ns = state.now.monotonic_ns +| (age_ns - jitter_ns);
     state.last_failure = null;
     state.reconnect.succeed();
 }
@@ -212,6 +225,7 @@ pub fn on_closed(state: *State, index: u8, closed: *const connection.Closed) voi
         transaction.connection = null;
         stop.lose_transaction(state, transaction, .connection);
     }
+    if (is_listener(state, slot)) listen.lose(state);
     if (slot.is_ready) {
         slot.is_ready = false;
         if (closed.cause != .closed) state.reconnect.lose(state.crypto.random.int(u64), state.now.monotonic_ns);

@@ -40,6 +40,11 @@ pub const CopyOptions = struct {
     }
 };
 
+pub const ListenOptions = struct {
+    /// The caller's own value, which each event of the channel carries.
+    token: u64 = 0,
+};
+
 pub const BeginOptions = struct {
     /// When it passes, the pool rolls the transaction back.
     deadline_ns: u64,
@@ -77,6 +82,11 @@ pub const Event = struct {
         room: *connection.Room,
         /// A COPY gives data of the server.
         data: *connection.Data,
+        /// The program hears its channel from now on. It comes again after each reconnect, and what happened before
+        /// that has no event.
+        listening,
+        /// A NOTIFY on the channel.
+        notification: *connection.Notification,
         done: Done,
         failed: Failure,
     };
@@ -117,6 +127,17 @@ pub const SubmitError = error{
     NotCopy,
     /// The program has ended the transaction before.
     TransactionEnded,
+    /// The pool is closed.
+    Closed,
+};
+
+pub const ListenError = error{
+    /// Each slot for a request is in use. A channel has one for as long as the program listens to it.
+    QueueFull,
+    /// The name is empty, longer than 63 bytes, not UTF-8, or it holds a zero byte.
+    InvalidChannel,
+    /// Another request listens to the channel, or has not had its final event.
+    AlreadyListening,
     /// The pool is closed.
     Closed,
 };

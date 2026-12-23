@@ -74,8 +74,8 @@ fn on_event(event: trompa.Event) !void {
         },
         .done => respond(call, call.status, ""),
         .failed => respond(call, 503, ""),
-        // Only a COPY has these.
-        .room, .data => unreachable,
+        // The other events are those of a COPY and of a channel.
+        else => unreachable,
     }
 }
 

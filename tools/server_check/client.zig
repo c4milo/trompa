@@ -9,7 +9,7 @@ const statements = @import("statements.zig");
 const connections_count = 2;
 
 /// The second connection sees what the first one does. A request takes the first one that is free.
-const RotorClient = trompa_rotor.Client(.{ .statements = &statements.all, .connections = connections_count, .requests = 8 });
+const RotorClient = trompa_rotor.Client(.{ .statements = &statements.all, .connections = connections_count, .listener = true, .requests = 8 });
 
 /// The longest time that a check waits for a request. The request of a server that starts again takes a while.
 pub const request_timeout: std.Io.Duration = .fromSeconds(20);
@@ -116,7 +116,7 @@ pub const Client = struct {
             if (event.handle != handle) return error.OtherRequest;
             switch (event.kind) {
                 .rows => {},
-                .room, .data => return error.UnexpectedCopy,
+                .room, .data, .listening, .notification => return error.UnexpectedEvent,
                 .done => |done| return .{ .done = done },
                 .failed => |failure| return .{ .failed = failure },
             }
@@ -148,7 +148,7 @@ pub const Client = struct {
                 _ = try self.expect_done(handle, .committed);
                 return row.value;
             },
-            .done, .room, .data => return error.NoRow,
+            .done, .room, .data, .listening, .notification => return error.NoRow,
             .failed => |failure| print_failure(&failure),
         }
         return error.UnexpectedEnd;

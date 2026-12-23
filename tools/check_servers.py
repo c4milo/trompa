@@ -173,7 +173,7 @@ def check_version(programs):
         try:
             primary.create()
             results = check_starts(primary, version)
-            results += [check(primary, part) for part in ("tables", "types", "requests", "copies", "idle")]
+            results += [check(primary, part) for part in ("tables", "types", "requests", "copies", "channels", "idle")]
             results.append(check(primary, "losses", orders={"restart": primary.restart_after_kill}))
             standby.copy_from(primary)
 

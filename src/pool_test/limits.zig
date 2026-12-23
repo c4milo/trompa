@@ -48,3 +48,9 @@ pub const close_ns_max: u64 = 2_000_000_000;
 
 /// The writes of one request.
 pub const request_writes_max: usize = 2;
+
+/// The most notices of one test: one for each thing that a random program does, and one for each channel at its end.
+pub const test_notices_max: usize = 160;
+
+/// The most events of `listen` that a record keeps between two checks.
+pub const news_max: usize = 16;

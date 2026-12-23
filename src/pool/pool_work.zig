@@ -7,6 +7,7 @@ const connect = @import("pool_connect.zig");
 const connection_slot = @import("connection_slot.zig");
 const event_module = @import("event.zig");
 const limits = @import("limits.zig");
+const listen = @import("pool_listen.zig");
 const request_slot = @import("request_slot.zig");
 const stop = @import("pool_stop.zig");
 const ConnectionSlot = connection_slot.ConnectionSlot;
@@ -41,7 +42,7 @@ pub fn dispatch(state: *State) void {
         } else if (slot.transaction) |owner| {
             serve_transaction(state, @intCast(index), owner);
         } else if (is_available(slot)) {
-            give_work(state, @intCast(index));
+            if (state.is_listener(index)) listen.serve(state, slot) else give_work(state, @intCast(index));
         }
     }
 }
@@ -51,10 +52,7 @@ fn give_work(state: *State, index: u8) void {
     assert(!slot.owes_rollback and slot.connection.is_idle());
     const now_ns = state.now.monotonic_ns;
     if (slot.is_retired or now_ns >= slot.retire_at_ns) return slot.close(.closed, now_ns);
-    const request = state.queue.pop(state.memory.requests) orelse {
-        if (now_ns >= slot.idle_since_ns +| state.config.idle_probe_ns) submit_own(state, slot, .probe, &probe, state.config.probe_wait_ns);
-        return;
-    };
+    const request = state.queue.pop(state.memory.requests) orelse return probe_idle(state, slot);
     const next = &state.memory.requests[request];
     next.connection = index;
     if (next.is_transaction()) {
@@ -67,6 +65,12 @@ fn give_work(state: *State, index: u8) void {
     slot.connection.submit(&next.request);
 }
 
+/// Asks the server for an answer when the connection had nothing to do for some time.
+pub fn probe_idle(state: *State, slot: *ConnectionSlot) void {
+    if (state.now.monotonic_ns < slot.idle_since_ns +| state.config.idle_probe_ns) return;
+    submit_own(state, slot, .probe, &probe, state.config.probe_wait_ns);
+}
+
 fn start_running(slot: *ConnectionSlot, requests: []const Index, is_bundle: bool) void {
     assert(slot.running_count == 0);
     @memcpy(slot.running[0..requests.len], requests);
@@ -76,7 +80,7 @@ fn start_running(slot: *ConnectionSlot, requests: []const Index, is_bundle: bool
 }
 
 /// Submits a request of the pool, which must end in `wait_ns`.
-fn submit_own(state: *State, slot: *ConnectionSlot, own: @FieldType(ConnectionSlot, "own"), request: *const connection_module.Request, wait_ns: u64) void {
+pub fn submit_own(state: *State, slot: *ConnectionSlot, own: @FieldType(ConnectionSlot, "own"), request: *const connection_module.Request, wait_ns: u64) void {
     slot.own = own;
     slot.limit_ns = state.now.monotonic_ns +| wait_ns;
     slot.connection.submit(request);
@@ -158,6 +162,7 @@ fn on_event(state: *State, index: u8, event: *const connection_module.Event) voi
         .rows => |*rows| on_rows(state, index, rows),
         .room => |room| stash_event(state, index, slot_of_copy(state, index), .{ .room = room }),
         .data => |*data| on_data(state, index, data),
+        .notification => |*notification| listen.on_notification(state, &state.memory.connections[index], notification),
         .part_ended => |*ended| on_part_ended(state, index, ended),
         .ended => |*ended| on_ended(state, index, ended),
         .closed => |*closed| connect.on_closed(state, index, closed),
@@ -188,10 +193,10 @@ fn on_rows(state: *State, index: u8, rows: *const connection_module.Rows) void {
 }
 
 /// Keeps an event of a request that goes on until the program takes it.
-fn stash_event(state: *State, index: u8, request: Index, kind: Event.Kind) void {
+pub fn stash_event(state: *State, index: u8, request: Index, kind: Event.Kind) void {
     const slot = &state.memory.connections[index];
     const running = &state.memory.requests[request];
-    assert(slot.stash == null and running.phase == .sent);
+    assert(slot.stash == null and (running.phase == .sent or running.phase == .listening));
     slot.stash = .{ .request = request, .is_final = false, .order = state.next_order(), .event = .{ .handle = @enumFromInt(running.id), .token = running.token, .kind = kind } };
 }
 
@@ -225,7 +230,7 @@ fn on_part_ended(state: *State, index: u8, ended: *const connection_module.PartE
 }
 
 /// Keeps the final event of a request until the program takes it.
-fn give_end(state: *State, index: u8, request: Index, kind: Event.Kind) void {
+pub fn give_end(state: *State, index: u8, request: Index, kind: Event.Kind) void {
     const ended = &state.memory.requests[request];
     const slot = &state.memory.connections[index];
     assert(ended.phase == .sent and slot.stash == null);
@@ -236,8 +241,14 @@ fn give_end(state: *State, index: u8, request: Index, kind: Event.Kind) void {
 fn on_ended(state: *State, index: u8, ended: *const connection_module.Ended) void {
     const slot = &state.memory.connections[index];
     if (slot.own != .none) {
-        if (slot.own == .rollback) slot.owes_rollback = false;
+        const own = slot.own;
         slot.own = .none;
+        switch (own) {
+            .none => unreachable,
+            .probe => {},
+            .rollback => slot.owes_rollback = false,
+            .command => listen.on_ended(state, slot, ended),
+        }
         slot.limit_ns = never;
     } else if (slot.running_count > 0) {
         end_running(state, index, ended);
@@ -312,7 +323,7 @@ fn cause_of(request: *const RequestSlot, cause: core.Cause, ended: *const connec
 }
 
 /// A primary that became a standby refuses each write. The pool then looks for the new primary.
-fn retire_standby(state: *State, slot: *ConnectionSlot, ended: *const connection_module.Ended) void {
+pub fn retire_standby(state: *State, slot: *ConnectionSlot, ended: *const connection_module.Ended) void {
     const server = if (ended.server) |*server| server else return;
     if (server.sqlstate != .read_only_sql_transaction or state.config.require != .primary) return;
     if (slot.transaction) |owner| if (state.memory.requests[owner].transaction.is_read_only) return;

@@ -2,6 +2,7 @@
 const assert = @import("std").debug.assert;
 const core = @import("core");
 const connect = @import("pool_connect.zig");
+const listen = @import("pool_listen.zig");
 const request_slot = @import("request_slot.zig");
 const Index = request_slot.Index;
 const RequestSlot = request_slot.RequestSlot;
@@ -38,7 +39,7 @@ fn expire_requests(state: *State) void {
 fn is_timed(slot: *const RequestSlot) bool {
     return switch (slot.phase) {
         .free, .ended => false,
-        .queued, .sent, .ending => true,
+        .queued, .sent, .ending, .listening => true,
         .open => slot.transaction.loss == null,
     };
 }
@@ -49,6 +50,8 @@ pub fn stop_request(state: *State, index: Index, cause: core.Cause) void {
     switch (slot.phase) {
         .free, .ended => unreachable,
         .queued => {
+            // It waits for its UNLISTEN.
+            if (slot.stop != null) return;
             const owner = slot.waits_in;
             leave_queue(state, slot);
             state.end_request(index, cause, .not_committed);
@@ -61,6 +64,10 @@ pub fn stop_request(state: *State, index: Index, cause: core.Cause) void {
             if (state.memory.connections[connection].transaction != null) stop_running(state, connection, cause);
             stop_connection(state, connection);
         },
+        .listening => {
+            listen.stop(state, index, cause);
+            drop_rows(state, state.memory.listener.?);
+        },
         .open, .ending => {
             if (slot.connection) |connection| stop_running(state, connection, cause);
             lose_transaction(state, slot, cause);
@@ -70,7 +77,8 @@ pub fn stop_request(state: *State, index: Index, cause: core.Cause) void {
 
 /// Takes the slot out of the list that it waits in.
 pub fn leave_queue(state: *State, slot: *RequestSlot) void {
-    const list = if (slot.waits_in) |owner| &state.memory.requests[owner].transaction.waiting else &state.queue;
+    const others = if (slot.channel == null) &state.queue else &state.commands;
+    const list = if (slot.waits_in) |owner| &state.memory.requests[owner].transaction.waiting else others;
     list.remove(state.memory.requests, RequestSlot.index_of(slot.id));
     slot.waits_in = null;
     slot.transaction.is_queued = false;
@@ -149,7 +157,7 @@ fn drop_rows(state: *State, index: u8) void {
 /// Ends each request that no connection has. The connections end the others when they close.
 pub fn end_all(state: *State) void {
     for (state.memory.requests, 0..) |*slot, index| switch (slot.phase) {
-        .free, .ended, .sent => {},
+        .free, .ended, .sent, .listening => {},
         .open, .ending => lose_transaction(state, slot, .closed),
         .queued => if (slot.waits_in == null) {
             leave_queue(state, slot);

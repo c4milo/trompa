@@ -29,6 +29,8 @@ pub const RequestSlot = struct {
         open,
         /// The program asked for the end of the transaction, and no connection has the request for it.
         ending,
+        /// The program hears its channel.
+        listening,
         /// Its final event is on its way to the program.
         ended,
     } = .free,
@@ -51,6 +53,11 @@ pub const RequestSlot = struct {
     has_lost_rows: bool = false,
     end: End = undefined,
     transaction: Transaction = .{},
+    /// What a slot holds that listens to a channel.
+    channel: ?Channel = null,
+
+    /// The two commands hold the name in quotes.
+    pub const Channel = struct { name: []const u8, listen: []const u8, unlisten: []const u8 };
 
     /// What a slot holds that is a transaction.
     pub const Transaction = struct {

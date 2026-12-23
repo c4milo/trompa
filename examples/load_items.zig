@@ -45,7 +45,7 @@ fn load() !u64 {
         },
         .done => |done| return done.rows_affected,
         .failed => |failure| return report(&failure),
-        .rows, .data => unreachable,
+        else => unreachable,
     };
     return error.NoAnswer;
 }
@@ -57,7 +57,7 @@ fn print_csv() !void {
         .data => |data| while (data.next()) |line| std.debug.print("{s}", .{line}),
         .done => return,
         .failed => |failure| return report(&failure),
-        .rows, .room => unreachable,
+        else => unreachable,
     };
 }
 

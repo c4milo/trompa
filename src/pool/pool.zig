@@ -10,6 +10,7 @@ const value = @import("value");
 const config_module = @import("config.zig");
 const connection_slot = @import("connection_slot.zig");
 const event_module = @import("event.zig");
+const listen_module = @import("pool_listen.zig");
 const pool_state = @import("pool_state.zig");
 const request_slot = @import("request_slot.zig");
 const scram = @import("scram");
@@ -38,6 +39,9 @@ pub const Event = event_module.Event;
 pub const Failure = event_module.Failure;
 pub const Flow = event_module.Flow;
 pub const Handle = event_module.Handle;
+pub const ListenError = event_module.ListenError;
+pub const ListenOptions = event_module.ListenOptions;
+pub const Notification = connection.Notification;
 pub const Now = event_module.Now;
 pub const RequestOptions = event_module.RequestOptions;
 pub const SubmitError = event_module.SubmitError;
@@ -67,6 +71,8 @@ pub const Options = struct {
     handshakes: usize = 2,
     /// The connections that carry a cancel at one time. Another cancel waits.
     cancels: usize = 1,
+    /// Whether the pool has one more connection, for `listen`. No other request runs there.
+    listener: bool = false,
 
     fn check(comptime self: Options) void {
         if (self.connections == 0 or self.connections > limits.connections_max) @compileError("trompa: a pool has from 1 to `connections_max` connections");
@@ -76,11 +82,23 @@ pub const Options = struct {
         if (self.statements.len > connection.limits.statements_max) @compileError("trompa: a pool has `statements_max` statements at most");
         if (self.request_bytes < limits.begin_bytes_max) @compileError("trompa: `request_bytes` must hold a BEGIN");
         if (self.message_bytes < connection.limits.error_field_bytes_max) @compileError("trompa: `message_bytes` must hold an error of the server");
+        if (self.listener) self.check_listener();
         var sql_bytes_max: usize = 0;
         for (self.statements) |S| sql_bytes_max = @max(sql_bytes_max, S.description.sql.len);
         const longest = sql_bytes_max + self.request_bytes + connection.limits.statement_overhead_bytes_max;
         const least = output_bytes_least(@max(longest, scram.limits.message_bytes_max));
         if (self.output_bytes < least) @compileError(std.fmt.comptimePrint("trompa: `output_bytes` must be {d} for these statements", .{least}));
+    }
+
+    fn check_listener(comptime self: Options) void {
+        if (!self.listener) @compileError("trompa: `listen` needs a pool with `.listener = true`");
+        if (self.request_bytes < limits.channel_request_bytes_max) @compileError("trompa: `request_bytes` must hold the longest LISTEN");
+        if (self.message_bytes < limits.notification_bytes_max) @compileError("trompa: `message_bytes` must hold the longest notification");
+    }
+
+    /// The place of the connection that listens, behind those of the queue.
+    fn listener_index(comptime self: Options) ?u8 {
+        return if (self.listener) self.connections else null;
     }
 };
 
@@ -93,7 +111,8 @@ fn output_bytes_least(bytes: usize) usize {
 /// promises.
 pub fn Pool(comptime options: Options) type {
     options.check();
-    const connections = options.connections + options.cancels;
+    const sessions = options.connections + @intFromBool(options.listener);
+    const connections = sessions + options.cancels;
     const rooms_count = @min(options.handshakes, options.connections) + options.cancels;
     const input_bytes = options.message_bytes + tls.limits.record_bytes_max;
     const cancel_input_bytes = tls.limits.record_bytes_max + limits.cancel_message_bytes_max;
@@ -105,8 +124,8 @@ pub fn Pool(comptime options: Options) type {
         internal: struct {
             state: pool_state.State,
             connections: [connections]ConnectionSlot,
-            inputs: [options.connections][input_bytes]u8,
-            outputs: [options.connections][options.output_bytes]u8,
+            inputs: [sessions][input_bytes]u8,
+            outputs: [sessions][options.output_bytes]u8,
             cancel_inputs: [options.cancels][cancel_input_bytes]u8,
             cancel_outputs: [options.cancels][cancel_output_bytes]u8,
             rooms: [rooms_count]tls.Room,
@@ -132,13 +151,14 @@ pub fn Pool(comptime options: Options) type {
         pub const endpoints_max: usize = limits.endpoints_max;
 
         pub fn init(self: *Self, config: *const Config, crypto: stdx.crypto.Context) InitError!void {
-            for (self.internal.connections[0..options.connections], &self.internal.inputs, &self.internal.outputs) |*slot, *input, *output| slot.* = .init(input, output);
-            for (self.internal.connections[options.connections..], &self.internal.cancel_inputs, &self.internal.cancel_outputs) |*slot, *input, *output| slot.* = .init(input, output);
+            for (self.internal.connections[0..sessions], &self.internal.inputs, &self.internal.outputs) |*slot, *input, *output| slot.* = .init(input, output);
+            for (self.internal.connections[sessions..], &self.internal.cancel_inputs, &self.internal.cancel_outputs) |*slot, *input, *output| slot.* = .init(input, output);
             for (&self.internal.requests, &self.internal.request_memory, 0..) |*slot, *memory, index| slot.* = .init(index, memory);
             return self.internal.state.init(&.{
                 .statements = &statements,
                 .connections = &self.internal.connections,
                 .cancels = options.cancels,
+                .listener = comptime options.listener_index(),
                 .rooms = &self.internal.rooms,
                 .is_room_used = &self.internal.is_room_used,
                 .requests = &self.internal.requests,
@@ -196,6 +216,12 @@ pub fn Pool(comptime options: Options) type {
             const slot = try submit_module.claim(&self.internal.state, now_ns);
             try submit_module.set_copy(slot, sql);
             return submit_module.add_copy(&self.internal.state, slot, copy);
+        }
+
+        /// Listens to a channel until `cancel` or `close`. The pool needs `Options.listener`.
+        pub fn listen(self: *Self, channel: []const u8, listen_options: *const ListenOptions, now_ns: u64) ListenError!Handle {
+            comptime options.check_listener();
+            return listen_module.listen(&self.internal.state, channel, listen_options, now_ns);
         }
 
         /// Starts a transaction. The program must end it once, with `commit`, `rollback` or `abandon`.
@@ -315,13 +341,20 @@ fn index_of(comptime statements: []const type, comptime S: type) u8 {
 }
 
 /// The parameters of one statement of a batch. A tuple keeps the type of a literal, which is not the one of the
-/// statement. So this copies each field.
+/// statement. So this copies each field, and a field that is not there has its default.
 fn parameters_of(comptime S: type, given: anytype) S.Parameters {
     if (@TypeOf(given) == S.Parameters) return given;
-    const names = comptime std.meta.fieldNames(S.Parameters);
-    if (comptime std.meta.fieldNames(@TypeOf(given)).len != names.len) @compileError("trompa: the parameters of a batch are not those of the statement: " ++ S.description.sql);
+    inline for (comptime std.meta.fieldNames(@TypeOf(given))) |name| {
+        if (!@hasField(S.Parameters, name)) @compileError("trompa: a statement of a batch has no parameter `" ++ name ++ "`: " ++ S.description.sql);
+    }
     var parameters: S.Parameters = undefined;
-    inline for (names) |name| @field(parameters, name) = @field(given, name);
+    inline for (@typeInfo(S.Parameters).@"struct".fields) |field| {
+        if (@hasField(@TypeOf(given), field.name)) {
+            @field(parameters, field.name) = @field(given, field.name);
+        } else {
+            @field(parameters, field.name) = field.defaultValue() orelse @compileError("trompa: a statement of a batch lacks the parameter `" ++ field.name ++ "`: " ++ S.description.sql);
+        }
+    }
     return parameters;
 }
 
@@ -330,10 +363,17 @@ comptime {
     _ = value;
 }
 
+test "a statement of a batch has the defaults of its parameters" {
+    const S = value.Statement("SELECT $1, $2", struct { id: i64, name: []const u8 = "none" }, struct {});
+    try std.testing.expectEqualDeep(S.Parameters{ .id = 1 }, parameters_of(S, .{ .id = 1 }));
+    try std.testing.expectEqualDeep(S.Parameters{ .id = 1, .name = "x" }, parameters_of(S, .{ .id = 1, .name = "x" }));
+}
+
 test {
     _ = config_module;
     _ = @import("connection_url.zig");
     _ = event_module;
+    _ = listen_module;
     _ = request_slot;
     _ = @import("reconnect.zig");
     _ = @import("rows.zig");

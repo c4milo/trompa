@@ -13,6 +13,7 @@ pub const SelectSlow = trompa.Statement("SELECT slow", struct {}, struct { id: i
 pub const Insert = trompa.Statement("INSERT item", struct { text: []const u8 }, struct {});
 pub const LoadItems = trompa.Load("items", struct { id: i64 });
 pub const copy_items = "COPY items TO STDOUT";
+pub const channel = "jobs";
 pub const InsertStandby = trompa.Statement("INSERT standby", struct {}, struct {});
 
 const id_columns: []const sim.script.Column = &.{.{ .name = "id", .type_id = int8_id }};

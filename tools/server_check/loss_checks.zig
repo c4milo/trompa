@@ -90,7 +90,7 @@ fn session_of(client: *Client, handle: trompa.Handle) !?i32 {
             },
             .done => return session,
             .failed => return null,
-            .room, .data => return error.UnexpectedCopy,
+            .room, .data, .listening, .notification => return error.UnexpectedEvent,
         }
     }
     return error.Stuck;

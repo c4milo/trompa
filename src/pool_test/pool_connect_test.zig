@@ -244,7 +244,7 @@ test "each session says goodbye before its socket closes" {
         bench.network.draw = .init(seed);
         bench.network.faults.is_random = true;
         try bench.finish(0);
-        try testing.expectEqual(fixtures.random.connections, bench.network.goodbyes);
+        try testing.expectEqual(fixtures.random.connections + 1, bench.network.goodbyes);
     }
 }
 
@@ -305,7 +305,7 @@ test "each session and each cancel uses TLS, and each has a handshake of its own
         bench.network.draw = .init(seed);
         bench.network.faults.is_random = true;
         try bench.run_for(2 * second_ns);
-        try testing.expect(bench.pool.status().idle == 3 and bench.sessions_started() == 3);
+        try testing.expect(bench.pool.status().idle == 3 and bench.sessions_started() == 4);
         // A cancel and two new sessions shake hands at one time.
         const slow = try bench.submit(InsertSlow, .{ .id = 1 }, second_ns);
         try bench.run_for(second_ns - fixtures.config.backoff_ns_min);
@@ -314,7 +314,7 @@ test "each session and each cancel uses TLS, and each has a handshake of its own
         try bench.run_for(2 * second_ns);
         try bench.expect_finals(&.{.{ .handle = slow, .cause = .deadline, .outcome = .not_committed }});
         try testing.expectEqual(1, bench.network.cancels);
-        try testing.expect(bench.pool.status().idle == 3 and bench.sessions_started() == 6);
+        try testing.expect(bench.pool.status().idle == 3 and bench.sessions_started() == 7);
         try bench.finish(0);
     }
 }

@@ -44,6 +44,8 @@ pub const Status = struct {
     idle: usize,
     busy: usize,
     starting: usize,
+    /// Whether the connection that hears notifications has a session. While it has none, the program hears nothing.
+    is_listener_ready: bool = false,
     /// The requests and the transactions that wait for a connection.
     queued: usize,
     /// The transactions that the program has not ended.
@@ -57,6 +59,8 @@ pub const Memory = struct {
     /// The connections that run requests, and then those that carry a cancel.
     connections: []ConnectionSlot,
     cancels: usize,
+    /// The connection that hears notifications, which is the last of those before the cancels.
+    listener: ?u8 = null,
     /// One for each connection that can start at one time, and then one for each that carries a cancel.
     rooms: []tls.Room,
     is_room_used: []bool,
@@ -77,11 +81,13 @@ pub const State = struct {
     /// The slots that no request uses, those that wait for a connection, and those that ended without one.
     unused: List = .{},
     queue: List = .{},
+    /// The requests that wait for their LISTEN or their UNLISTEN.
+    commands: List = .{},
     ended: List = .{},
     /// No deadline of a request comes before this time.
     deadline_ns: u64 = never,
     /// The connections that `take` reads. Another one has nothing for the program until its socket or a call adds it.
-    awake: std.StaticBitSet(limits.connections_max + limits.cancels_max) = .initFull(),
+    awake: std.StaticBitSet(limits.sockets_max) = .initFull(),
     /// What the last event holds until the next `take`.
     taken: union(enum) { nothing, connection: u8, request: Index } = .nothing,
     /// How many events the pool has made. The program gets them in that order.
@@ -287,7 +293,7 @@ pub const State = struct {
     pub fn has_requests(self: *const State) bool {
         for (self.memory.requests) |*slot| {
             switch (slot.phase) {
-                .queued, .sent, .ending => return true,
+                .queued, .sent, .ending, .listening => return true,
                 .free, .open, .ended => {},
             }
         }
@@ -338,6 +344,11 @@ pub const State = struct {
         return true;
     }
 
+    /// Whether this is the place of the connection that hears notifications.
+    pub fn is_listener(self: *const State, index: usize) bool {
+        return index == (self.memory.listener orelse return false);
+    }
+
     pub fn has_names(self: *const State) bool {
         for (self.config.endpoints) |*endpoint| if (endpoint.host == .name) return true;
         return false;
@@ -345,7 +356,11 @@ pub const State = struct {
 
     pub fn status(self: *const State) Status {
         var found: Status = .{ .idle = 0, .busy = 0, .starting = 0, .queued = 0, .transactions = 0, .last_failure = self.failure() };
-        for (self.sessions()) |*slot| {
+        for (self.sessions(), 0..) |*slot, index| {
+            if (self.is_listener(index)) {
+                found.is_listener_ready = slot.is_ready and slot.phase == .open;
+                continue;
+            }
             const is_idle = work.is_available(slot);
             found.idle += @intFromBool(is_idle);
             found.busy += @intFromBool(slot.is_ready and slot.phase == .open and !is_idle);

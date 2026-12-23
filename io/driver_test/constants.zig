@@ -24,3 +24,6 @@ pub const client_requests: usize = 4;
 
 /// The rounds of the loop in which nothing must come.
 pub const quiet_ticks: usize = 20;
+
+/// The session that notifies, as the server names it.
+pub const other_process: u32 = 99;

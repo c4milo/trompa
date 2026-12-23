@@ -5,7 +5,7 @@ const pool = @import("pool");
 pub const random = @import("pool_random_test.zig");
 
 test "each call of a pool compiles" {
-    std.testing.refAllDecls(pool.Pool(.{}));
+    std.testing.refAllDecls(pool.Pool(.{ .listener = true }));
 }
 
 test {
@@ -13,6 +13,7 @@ test {
     _ = @import("pool_rules_test.zig");
     _ = @import("pool_connect_test.zig");
     _ = @import("pool_copy_test.zig");
+    _ = @import("pool_listen_test.zig");
     _ = @import("pool_stop_test.zig");
     _ = @import("pool_close_test.zig");
 }

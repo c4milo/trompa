@@ -80,8 +80,8 @@ const Attempt = struct {
                 attempt.answer = answer_of(&failure);
                 try attempt.finish();
             },
-            // Only a COPY has these.
-            .room, .data => unreachable,
+            // The other events are those of a COPY and of a channel.
+            else => unreachable,
         }
         return null;
     }
@@ -95,13 +95,13 @@ const Attempt = struct {
 
     fn on_end(attempt: *const Attempt, event: trompa.Event) ?Answer {
         switch (event.kind) {
-            .rows, .room, .data => return null,
             .done => return attempt.answer,
             .failed => |failure| {
                 // A rollback that fails changes nothing: a lost connection rolls back too.
                 if (!attempt.moved) return attempt.answer;
                 return if (failure.outcome == .unknown) .unknown else answer_of(&failure);
             },
+            else => return null,
         }
     }
 

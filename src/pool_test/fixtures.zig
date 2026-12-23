@@ -1,5 +1,6 @@
 //! What the tests of a pool run: the statements of a program, and what the simulated servers answer.
 const std = @import("std");
+const limits = @import("limits.zig");
 const pool = @import("pool");
 const sim = @import("sim");
 const value = @import("value");
@@ -141,13 +142,46 @@ pub const wide: pool.Options = .{
     .handshakes = 1,
 };
 
+/// A pool that listens.
+pub const listening: pool.Options = .{
+    .statements = statements,
+    .connections = 1,
+    .listener = true,
+    .requests = 6,
+    .request_bytes = 256,
+    .message_bytes = pool.limits.notification_bytes_max,
+    .output_bytes = 8192,
+    .handshakes = 1,
+};
+
+/// The channels of the tests. The second one needs its quotes.
+pub const channels = [_][]const u8{ "changes", "Jobs \"new\"", "third" };
+
+/// The payload of each notice of a test is its place among them.
+pub const payloads: [limits.test_notices_max][]const u8 = list: {
+    var found: [limits.test_notices_max][]const u8 = undefined;
+    for (&found, 0..) |*payload, place| payload.* = &.{ '0' + place / 100, '0' + place / 10 % 10, '0' + place % 10 };
+    break :list found;
+};
+
+pub fn place_of(payload: []const u8) !usize {
+    return std.fmt.parseInt(usize, payload, 10);
+}
+
+/// Another session notifies the channel of this place.
+pub fn notify(database: *sim.Database, channel: usize) void {
+    database.notify(channels[channel], payloads[database.notice_count], other_session);
+}
+pub const other_session: u32 = 99;
+
 /// What the random programs use. It is small, so its queue is often full.
 pub const random: pool.Options = .{
     .statements = statements,
+    .listener = true,
     .connections = 3,
     .requests = 12,
     .request_bytes = 256,
-    .message_bytes = 1024,
+    .message_bytes = pool.limits.notification_bytes_max,
     .output_bytes = 8192,
     .handshakes = 2,
 };

@@ -18,9 +18,9 @@ pub const Trusted = @import("trusted.zig").Trusted;
 const Pool = pool_module.Pool(fixtures.random);
 const never: u64 = std.math.maxInt(u64);
 
-const Action = enum { single, dynamic, batch, script, copy, begin, statement, copy_in, commit, rollback, abandon, cancel, more, change_host, crash, wait };
+const Action = enum { single, dynamic, batch, script, copy, begin, statement, copy_in, commit, rollback, abandon, cancel, more, listen, notify, change_host, crash, wait };
 /// How often a program does each thing.
-const actions = [_]Action{ .single, .single, .dynamic, .batch, .script, .copy, .copy, .begin, .begin, .statement, .statement, .statement, .statement, .copy_in, .commit, .commit, .rollback, .abandon, .cancel, .more, .more, .change_host, .crash, .wait, .wait };
+const actions = [_]Action{ .single, .single, .dynamic, .batch, .script, .copy, .copy, .begin, .begin, .statement, .statement, .statement, .statement, .copy_in, .commit, .commit, .rollback, .abandon, .cancel, .more, .more, .listen, .notify, .notify, .change_host, .crash, .wait, .wait };
 
 const Program = struct {
     pool: Pool,
@@ -85,6 +85,8 @@ const Program = struct {
             .abandon => if (self.draw_open()) |transaction| self.abandon(transaction),
             .cancel => self.cancel(),
             .more => self.ask_for_more(),
+            .listen => try self.listen(),
+            .notify => fixtures.notify(&self.network.database, self.draw.below(fixtures.channels.len)),
             .change_host => self.change_host(),
             .crash => if (self.draw.once_in(constants.few)) self.network.crash(),
             .wait => {},
@@ -274,6 +276,18 @@ const Program = struct {
         if (is_canceled) request.stops_at_ns = @min(request.stops_at_ns, self.now());
     }
 
+    fn listen(self: *Program) !void {
+        if (!self.ledger.has_room()) return;
+        const channel = self.draw.below(fixtures.channels.len);
+        var request = self.new_request(&.{ .deadline_ns = never });
+        request.channel = channel;
+        request.handle = self.pool.listen(fixtures.channels[channel], &.{ .token = self.now() }, self.now()) catch |err| {
+            if (err != error.AlreadyListening) return self.expect_refusal(err);
+            return testing.expect(self.ledger.listener_of(channel) != null);
+        };
+        self.ledger.add(&request);
+    }
+
     fn ask_for_more(self: *Program) void {
         for (self.ledger.all_requests()) |*request| {
             if ((request.is_manual or request.copy != null) and request.final == null) _ = self.pool.more(request.handle);
@@ -294,7 +308,7 @@ const Program = struct {
             const at_ns = self.now();
             self.network.is_quiet = false;
             if (self.draw.once_in(constants.few)) _ = try self.network.step(at_ns);
-            try self.ledger.take(&event, at_ns);
+            try self.ledger.take(&event, &self.network.database, at_ns);
             if (event.kind == .room) try self.give_data(event.handle, event.kind.room);
         }
         return error.TooManyEvents;
@@ -302,7 +316,7 @@ const Program = struct {
 
     /// No two handshakes share their memory.
     fn check_rooms(self: *const Program) !void {
-        var used: [fixtures.random.connections]bool = @splat(false);
+        var used: [fixtures.random.connections + 1]bool = @splat(false);
         for (&self.pool.internal.connections) |*slot| {
             const room = slot.room orelse continue;
             try testing.expect(!used[room] and (slot.is_canceler or self.pool.internal.is_room_used[room]));
@@ -322,11 +336,12 @@ const Program = struct {
     /// Runs until each request has ended and each connection is idle.
     fn settle(self: *Program) !void {
         const until_ns = self.now() + limits.settle_ns_max;
+        for (0..fixtures.channels.len) |channel| fixtures.notify(&self.network.database, channel);
         for (0..limits.rounds_max) |_| {
             try self.take_events();
             self.ask_for_more();
             self.network.is_quiet = false;
-            if (self.ledger.is_settled() and self.pool.status().idle == fixtures.random.connections) return;
+            if (self.ledger.is_settled(&self.network.database) and self.pool.status().idle == fixtures.random.connections) return;
             if (self.now() == until_ns) return error.NeverSettled;
             _ = try self.network.step(until_ns);
         }

@@ -2,7 +2,7 @@
 const trompa = @import("trompa");
 const type_checks = @import("type_checks.zig");
 
-pub const all = type_checks.statements ++ [_]type{ InsertItem, InsertLater, Sleep, Numbers, LongRow, Backend, Session, HasItem, Copy, SleepAtCommit, IsWaiting, Sessions, CountLoaded, SumLoaded, IsEachType };
+pub const all = type_checks.statements ++ [_]type{ InsertItem, InsertLater, Sleep, Numbers, LongRow, Backend, Session, HasItem, Copy, SleepAtCommit, IsWaiting, Sessions, CountLoaded, SumLoaded, IsEachType, EndListener, trompa.Notify };
 
 /// `item` has a primary key that is checked at once.
 pub const InsertItem = trompa.Statement("INSERT INTO item (id) VALUES ($1)", struct { id: i64 }, struct {});
@@ -22,6 +22,8 @@ pub const Session = trompa.Statement("SELECT inet_server_port() * CASE WHEN pg_i
 pub const HasItem = trompa.Statement("SELECT EXISTS (SELECT FROM item WHERE id = $1 UNION ALL SELECT FROM slow WHERE id = $1) AS value", struct { id: i64 }, struct { value: bool });
 /// Whether another session waits for what `event` names.
 pub const IsWaiting = trompa.Statement("SELECT EXISTS (SELECT FROM pg_stat_activity WHERE wait_event = $1 AND pid <> pg_backend_pid()) AS value", struct { event: []const u8 }, struct { value: bool });
+/// Ends the session whose last command was a LISTEN.
+pub const EndListener = trompa.Statement("SELECT count(pg_terminate_backend(pid)) AS value FROM pg_stat_activity WHERE query LIKE 'LISTEN %'", struct {}, struct { value: i64 });
 pub const Copy = trompa.Statement("COPY item TO STDOUT", struct {}, struct {});
 pub const CountLoaded = trompa.Statement("SELECT count(*) AS value FROM loaded", struct {}, struct { value: i64 });
 pub const SumLoaded = trompa.Statement("SELECT coalesce(sum(id), 0)::int8 AS value FROM loaded", struct {}, struct { value: i64 });

@@ -126,10 +126,17 @@ pub const ConnectionSlot = struct {
     is_end_sent: bool = false,
     owes_rollback: bool = false,
     /// A request that is no program's.
-    own: enum { none, probe, rollback } = .none,
+    own: enum {
+        none,
+        probe,
+        rollback,
+        /// A LISTEN or an UNLISTEN. The first of `running` is the request that it is for.
+        command,
+    } = .none,
     stash: ?Stash = null,
     rows: Rows = undefined,
     data: connection.Data = undefined,
+    notification: connection.Notification = undefined,
     /// The request whose rows wait for `more`.
     paused_by: ?Index = null,
     /// Whether the program called `more` before it let go of the rows.

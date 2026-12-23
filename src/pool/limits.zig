@@ -34,3 +34,16 @@ pub const backoff_doublings_max: u32 = 32;
 
 /// What a connection that carries a cancel receives and sends: its handshake, one short message, and an error.
 pub const cancel_message_bytes_max: usize = 1024;
+
+/// The sockets of the largest pool: its connections, the one that hears notifications, and those that carry a cancel.
+pub const sockets_max: usize = connections_max + 1 + cancels_max;
+
+/// The longest name of a channel: `NAMEDATALEN` of PostgreSQL's pg_config_manual.h, less its zero byte.
+pub const channel_bytes_max: usize = 63;
+
+/// A name, and then `UNLISTEN` with the name in quotes, when each byte of it is a quote.
+pub const channel_request_bytes_max: usize = channel_bytes_max + "UNLISTEN \"\"".len + 2 * channel_bytes_max;
+
+/// The body of the longest NotificationResponse: the process, the channel and the payload, each text with its zero
+/// byte. `NOTIFY_PAYLOAD_MAX_LENGTH` of PostgreSQL's async.c is 8,000, and a payload is shorter than that.
+pub const notification_bytes_max: usize = 4 + (channel_bytes_max + 1) + 8000;

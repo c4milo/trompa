@@ -241,6 +241,20 @@ Run on 2026-12-22, with `zig build test-sim`. Each one was caught.
 | S40 | `server_copy.zig` | bytes can follow the end of the binary format | "the rows of binary data are counted, and data that is cut is refused" |
 | S41 | `server_copy.zig` | a Sync in a COPY has an answer | "the simulated server answers as PostgreSQL does" |
 | S42 | `server_copy.zig` | a cancel ends a COPY that has no row | "the simulated server answers as PostgreSQL does" |
+| S43 | `server_listen.zig` | one transaction sends the same text twice | "the simulated server answers as PostgreSQL does" |
+| S44 | `server_run.zig` | a commit changes no channel and sends no NOTIFY | "the simulated server answers as PostgreSQL does" |
+| S45 | `server_listen.zig` | a session does not hear the NOTIFY of the transaction with its LISTEN | "the simulated server answers as PostgreSQL does" |
+| S46 | `server_listen.zig` | a second LISTEN skips what came before it | "a session hears what came after its first LISTEN" |
+| S47 | `server_listen.zig` | the first LISTEN brings what came before it | "a session hears what came after its first LISTEN" |
+| S48 | `server_listen.zig` | a session hears each channel | "the simulated server answers as PostgreSQL does" |
+| S49 | `server_listen.zig` | a session hears others in the middle of a transaction | "the simulated server answers as PostgreSQL does" |
+| S50 | `server.zig` | a session hears others at the end of a part of a transaction | "the simulated server answers as PostgreSQL does" |
+| S51 | `server.zig` | a session hears nothing at the end of a request | "the simulated server answers as PostgreSQL does" |
+| S52 | `server.zig` | a session that runs nothing hears nothing | "the simulated server answers as PostgreSQL does" |
+| S53 | `server.zig` | a notification does not wake the server | "a connection that runs nothing hears another session at once" |
+| S54 | `server_run.zig` | a standby takes a LISTEN | "a standby refuses a LISTEN, and the program hears why" |
+| S55 | `server_listen.zig` | a quote in the name of a channel ends it as two quotes | "the name of a channel is read as SQL" |
+| S56 | `server_listen.zig` | an UNLISTEN takes away the last channel | "a session keeps the channels that it still listens to" |
 
 ## scram
 
@@ -430,6 +444,10 @@ caught. Where several tests fail, the table names the first.
 | N102 | `connection_copy.zig` | the last byte of a COPY is not noted | "no program hears something false, and each request ends" |
 | N103 | `room.zig` | a room with nothing counts as the start of the binary format | "a load with no row is whole, and a room with nothing sends nothing" |
 | N104 | `room.zig` | a load with no row sends no data | "a load with no row is whole, and a room with nothing sends nothing" |
+| N105 | `connection_receive.zig` | a notification can come before the login | "a notification before the login breaks the protocol" |
+| N106 | `connection_receive.zig` | each connection hears notifications | "messages that the program did not ask for change nothing" |
+| N107 | `connection_receive.zig` | the socket writes over a notification that the program reads | "a session hears each NOTIFY that commits while it listens" |
+| N108 | `connection_receive.zig` | a notification can come before the start of the session | "a session hears nothing before it starts" |
 
 Rows N34 and later were run on 2026-12-23, for what the pool needs of a connection. N1 to N33 were run again
 that day. N45, N66 and N71 need `zig build test-pool_test`, because only a pool makes such a request.
@@ -597,6 +615,39 @@ several tests fail, the table names the first.
 | Q151 | `pool_work.zig` | a stopped COPY still gives data to the program | "no program hears something false, and each request ends" |
 | Q152 | `pool_work.zig` | a stopped COPY that lost data says that it is done | "no program hears something false, and each request ends" |
 | Q153 | `pool_submit.zig` | a COPY runs outside its transaction | "no program hears something false, and each request ends" |
+| Q154 | `pool_listen.zig` | the name of a channel can be empty | "a channel that no session can have is refused" |
+| Q155 | `pool_listen.zig` | the name of a channel can be too long | "a channel that no session can have is refused" |
+| Q156 | `pool_listen.zig` | the name of a channel can hold a zero byte | "a channel that no session can have is refused" |
+| Q157 | `pool_listen.zig` | the name of a channel can be no UTF-8 | "a channel that no session can have is refused" |
+| Q158 | `pool_listen.zig` | two requests listen to one channel | "no program hears something false, and each request ends" |
+| Q159 | `pool_listen.zig` | a quote in the name of a channel is not doubled | "each command has the name of its channel in quotes" |
+| Q160 | `pool_listen.zig` | a channel stays in use after its final event | "a program stops one channel, and can listen to it again" |
+| Q161 | `pool_listen.zig` | a session of a standby runs the next LISTEN | "a primary that became a standby is lost, and the next session listens" |
+| Q162 | `pool_listen.zig` | the connection that listens has no probe | "no program hears something false, and each request ends" |
+| Q163 | `pool_listen.zig` | a request that was stopped listens again | "no program hears something false, and each request ends" |
+| Q164 | `pool_listen.zig` | the end of a session ends the LISTEN that ran there | "a session that says nothing more is lost, and the next one listens" |
+| Q165 | `pool_listen.zig` | a standby keeps the session that listens | "a primary that became a standby is lost, and the next session listens" |
+| Q166 | `pool_listen.zig` | a standby ends the request with an error | "a primary that became a standby is lost, and the next session listens" |
+| Q167 | `pool_listen.zig` | a LISTEN that was stopped on its way goes on | "no program hears something false, and each request ends" |
+| Q168 | `pool_listen.zig` | the program does not hear `listening` | "no program hears something false, and each request ends" |
+| Q169 | `pool_listen.zig` | a new session does not listen to the channels of the last one | "no program hears something false, and each request ends" |
+| Q170 | `pool_listen.zig` | a LISTEN that the lost session had is forgotten | "no program hears something false, and each request ends" |
+| Q171 | `pool_listen.zig` | an UNLISTEN that waits goes to the next session | "a channel that waits for its UNLISTEN ends when the session is lost" |
+| Q172 | `pool_listen.zig` | a channel listens again while the pool closes | "no program hears something false, and each request ends" |
+| Q173 | `pool_listen.zig` | a channel that was stopped listens again after a loss | "a channel that the program stopped ends when the session is lost" |
+| Q174 | `pool_listen.zig` | a notification comes before `listening`, or after the stop | "no program hears something false, and each request ends" |
+| Q175 | `pool_connect.zig` | the loss of a session changes no channel | "no program hears something false, and each request ends" |
+| Q176 | `pool_connect.zig` | the connection that listens has an age | "no program hears something false, and each request ends" |
+| Q177 | `pool_connect.zig` | each connection hears the channels of the program | "each other request goes on while the pool listens" |
+| Q178 | `pool_work.zig` | the connection that listens takes requests of the queue | "no program hears something false, and each request ends" |
+| Q179 | `pool_state.zig` | the counts of `status` include the connection that listens | "no program hears something false, and each request ends" |
+| Q180 | `pool_state.zig` | `status` says that the pool hears before the login has ended | "the pool says that it hears once its session has started" |
+| Q181 | `pool_stop.zig` | a second `cancel` ends the request before its UNLISTEN | "a channel that waits for its UNLISTEN ends when the session is lost" |
+| Q182 | `pool_stop.zig` | an event of a channel comes after its stop | "a program stops a channel before it hears it" |
+| Q183 | `pool_stop.zig` | a LISTEN that waits is looked for in the queue of the requests | "no program hears something false, and each request ends" |
+| Q184 | `pool_submit.zig` | `more` says that a channel has ended | "a program hears its channels, and no other one" |
+| Q185 | `pool.zig` | a parameter that a batch leaves out is zero | "a statement of a batch has the defaults of its parameters" |
+| Q186 | `pool_listen.zig` | a LISTEN with no answer waits for ever | "no program hears something false, and each request ends" |
 
 ## io
 
@@ -678,6 +729,7 @@ With the change, the comparison of `bench/competitors/` failed on such a machine
 | D70 | `client.zig` | a COPY has the timeout of the library | "a load and a COPY take the options of the program" |
 | D71 | `client.zig` | a COPY has no manual flow | "a load and a COPY take the options of the program" |
 | D72 | `client.zig` | a COPY is not in its transaction | "a load and a COPY take the options of the program" |
+| D73 | `client.zig` | a channel has no token | "a client hears a channel, and again after it lost the server" |
 
 ## Real servers
 
@@ -758,3 +810,14 @@ The second model is of the data of a COPY.
 | T16 | `refusal_is_an_end.cfg` | a stop sends CopyDone in place of CopyFail | `NoPartOfTheData` |
 | T17 | `sync_behind_execute.cfg` | a Sync goes out behind the Execute | `EachAnswerHasItsRequest` |
 | T18 | `sync_twice.cfg` | an error after the end of the data brings a second Sync | `EachAnswerHasItsRequest` |
+
+The third model is of the channels that a program listens to.
+
+| Id | File in `spec/tla/listen/mutants/` | Change | What is violated |
+| --- | --- | --- | --- |
+| T19 | `channel_forgotten.cfg` | a new session does not listen to the channels of the last one | `EachChangeIsKnown` |
+| T20 | `no_probe.cfg` | the client does not see that its session ended | `EachChangeIsKnown` |
+| T21 | `no_word_of_listening.cfg` | the program does not hear `listening` | `NoChangeIsMissed` |
+| T22 | `notification_dropped.cfg` | the client drops the notifications | `NoChangeIsMissed` |
+| T23 | `reads_at_notifications_alone.cfg` | the program reads its table at each notification, and not at `listening` | `NoChangeIsMissed` |
+| T24 | `tells_at_send.cfg` | `listening` comes before the answer to the LISTEN | `NoChangeIsMissed` |

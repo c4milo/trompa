@@ -6,6 +6,7 @@
 //!     server_check types
 //!     server_check requests
 //!     server_check copies
+//!     server_check channels
 //!     server_check idle
 //!     server_check losses
 //!     server_check failover <port of the standby>
@@ -17,6 +18,7 @@ const common = @import("common");
 const rotor = @import("rotor");
 const trompa = @import("trompa");
 const copy_checks = @import("copy_checks.zig");
+const listen_checks = @import("listen_checks.zig");
 const loss_checks = @import("loss_checks.zig");
 const request_checks = @import("request_checks.zig");
 const statements = @import("statements.zig");
@@ -24,7 +26,7 @@ const type_checks = @import("type_checks.zig");
 const client_module = @import("client.zig");
 const Client = client_module.Client;
 
-const Part = enum { start, tables, types, requests, copies, idle, losses, failover };
+const Part = enum { start, tables, types, requests, copies, channels, idle, losses, failover };
 const TlsMode = enum { request, direct, cleartext };
 
 /// Shorter than the default, so that a pool finds a server that starts again.
@@ -61,6 +63,7 @@ pub fn main(init: std.process.Init) !void {
         },
         .requests => try check_requests(io, config, &request_checks.checks),
         .copies => try check_requests(io, config, &copy_checks.checks),
+        .channels => try check_requests(io, config, &listen_checks.checks),
         .idle => {
             config.idle_probe_ns = request_checks.idle_probe_ns;
             config.probe_wait_ns = request_checks.probe_wait_ns;
