@@ -422,11 +422,13 @@ design](docs/design.md#4-the-public-api) has the rules.
 trompa is about as fast as libpq, PostgreSQL's own library in C. `bench/competitors/` runs trompa and seven other
 libraries against one PostgreSQL 18 server on the same machine, with one core for each library:
 
-- **Latency.** At 40,000 statements a second, 99% of trompa's answers take 50 µs or less. libpq has 48 µs,
-  tokio-postgres 60 µs, pgx 123 µs, and the two libraries for Node more than 1 ms.
-- **CPU time.** trompa needs the least for a batch. Over TLS, and for 100 rows, it is level with libpq. It loses in two
-  places. For a single statement, libpq needs 17% less, pg.zig 10% and tokio-postgres 6%. For 100 rows, pg.zig needs
-  33% less.
+- **Latency.** At 5,000 statements a second, 99% of trompa's answers take 97 µs or less. libpq has 91 µs,
+  tokio-postgres 121 µs, pg.zig 131 µs and pgx 134 µs.
+- **CPU time.** trompa is level with libpq for 100 rows, and it needs the least over TLS. It loses in these places:
+  - For a single statement, pg.zig needs 19% less, libpq 17% and tokio-postgres 7%.
+  - For 100 rows, pg.zig needs 34% less.
+  - For a batch, libpq needs 7% less.
+  - For a load of 1,000 rows with COPY, libpq needs 17% less. The other libraries need at least 58% more than trompa.
 - **Throughput.** For most work, the server reaches its limit before the fast libraries reach theirs. So these come
   close to each other, and the chart marks them with ≥.
 

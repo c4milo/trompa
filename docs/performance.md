@@ -52,6 +52,8 @@ of its language. A load goes the other way: from values of the language to the t
 
 ## What the numbers do not say
 
+- **GitHub chooses the machine.** Its arm64 processors are not all the same, and one can be half as fast as another. So
+  compare the libraries of one run, and never the times of two runs.
 - **The server is on the same machine.** With a network between them, the time of each answer is longer, and the CPU
   time of the library is the smaller part of it.
 - **`fsync` is off** at the server, and only `copy` writes. Its table is `UNLOGGED`, so the server writes no log for it.
