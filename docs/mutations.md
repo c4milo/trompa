@@ -7,7 +7,7 @@ To run a row again, make its change, and run `zig build test-<module>`.
 
 ## core
 
-Run on 2026-12-22, with `zig build test-core`, and C11 to C15 on 2026-12-23. Each one was caught.
+Run on 2026-12-22, with `zig build test-core`, and C11 to C20 on 2026-12-23. Each one was caught.
 
 | Id | File | Change | What fails |
 | --- | --- | --- | --- |
@@ -26,6 +26,11 @@ Run on 2026-12-22, with `zig build test-core`, and C11 to C15 on 2026-12-23. Eac
 | C13 | `reader.zig` | a `value` that fails keeps its length | "a value that is cut or has a negative length fails and takes nothing" |
 | C14 | `writer.zig` | a `value` with no room leaves its length | "a value has its length before it, and one with no room writes nothing" |
 | C15 | `reader.zig` | `value` takes a value that goes past the end | "a value that is cut or has a negative length fails and takes nothing" |
+| C16 | `writer.zig` | a `value` can go one byte past the buffer | "a value has its length before it, and one with no room writes nothing" |
+| C17 | `writer.zig` | an empty `value` needs no space for its length | "a value has its length before it, and one with no room writes nothing" |
+| C18 | `writer.zig` | a `value` can be longer than its length can count | "a value whose length no Int32 counts does not fit" |
+| C19 | `writer.zig` | an integer needs no space for its length | "an integer as a value is the same as its bytes as one" |
+| C20 | `writer.zig` | each integer has the length 4 | "an integer as a value is the same as its bytes as one" |
 
 ## wire
 

@@ -1253,12 +1253,13 @@ connections open, in cleartext. A row has four columns.
 | Each scalar of §11 in a row, beside that | 22 to 113 | 1 to 10 ns |
 | A `numeric` of 10 digits, beside that | 334 | 18 ns |
 | An array of 8 `int8`, beside that | 566 | 23 ns |
-| A statement with no row | 6,513 | 0.38 µs |
-| A statement with one row | 7,548 | 0.45 µs |
-| A statement with 100 rows | 41,258 | 2.6 µs |
-| SQL that is known only at run time, with one row | 11,036 | 0.66 µs |
-| A batch of three statements | 11,198 | 0.65 µs |
-| A transaction of two statements, in three round trips | 22,834 | 1.4 µs |
+| A statement with no row | 6,480 | 0.38 µs |
+| A statement with one row | 7,579 | 0.45 µs |
+| A statement with 100 rows | 41,289 | 2.6 µs |
+| SQL that is known only at run time, with one row | 11,069 | 0.66 µs |
+| A batch of three statements | 11,129 | 0.65 µs |
+| A transaction of two statements, in three round trips | 22,797 | 1.4 µs |
+| A load of 500 rows of five columns | 159,771 | 6.5 µs |
 | A new pool of one connection, in cleartext | 62,571 | 35 µs |
 | The same with TLS and SCRAM, at 4,096 iterations | 56,217,997 | 4.1 ms |
 

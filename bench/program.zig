@@ -6,6 +6,7 @@ const connect_cases = @import("connect_cases.zig");
 pub const Program = struct {
     row: [limits.row_bytes_max]u8,
     row_len: usize,
+    /// The pool of the queries and of the load.
     queries: query_cases.Link,
     connects: connect_cases.Connects,
 };

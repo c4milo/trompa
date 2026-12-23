@@ -6,6 +6,9 @@ const constants = @import("constants.zig");
 const limits = @import("limits.zig");
 const string_len = @import("reader.zig").string_len;
 
+/// The length that comes before each value.
+const length_bytes: usize = @sizeOf(i32);
+
 pub const Writer = struct {
     buffer: []u8,
     index: usize = 0,
@@ -56,11 +59,22 @@ pub const Writer = struct {
 
     /// Writes a value: its length, then its bytes.
     pub fn value(self: *Writer, bytes: []const u8) Error!void {
-        if (bytes.len > limits.value_bytes_max) return error.NoSpaceLeft;
-        const start = self.index;
-        errdefer self.index = start;
-        try self.int(i32, @intCast(bytes.len));
-        try self.put(bytes);
+        const free = self.buffer[self.index..];
+        // Loads are values, so this looks at the end of the buffer once for both parts.
+        if (free.len < length_bytes or bytes.len > @min(free.len - length_bytes, limits.value_bytes_max)) return error.NoSpaceLeft;
+        std.mem.writeInt(i32, free[0..length_bytes], @intCast(bytes.len), .big);
+        @memcpy(free[length_bytes..][0..bytes.len], bytes);
+        self.index += length_bytes + bytes.len;
+    }
+
+    /// Writes an integer as a value: its length, then its bytes, the most significant one first.
+    pub fn int_value(self: *Writer, comptime Int: type, number: Int) Error!void {
+        const width = @divExact(@bitSizeOf(Int), @bitSizeOf(u8));
+        const free = self.buffer[self.index..];
+        if (free.len < length_bytes + width) return error.NoSpaceLeft;
+        std.mem.writeInt(i32, free[0..length_bytes], width, .big);
+        std.mem.writeInt(Int, free[length_bytes..][0..width], number, .big);
+        self.index += length_bytes + width;
     }
 
     /// Writes NULL in place of a value.
@@ -122,5 +136,33 @@ test "a value has its length before it, and one with no room writes nothing" {
         var short = Writer.init(buffer[0..room]);
         try testing.expectError(error.NoSpaceLeft, short.value("ab"));
         try testing.expectEqual(@as(usize, 0), short.written().len);
+    }
+    for (0..length_bytes) |free_bytes| {
+        var short = Writer.init(buffer[0..free_bytes]);
+        try testing.expectError(error.NoSpaceLeft, short.value(""));
+    }
+}
+
+test "a value whose length no Int32 counts does not fit" {
+    var byte: [1]u8 = undefined;
+    const many: [*]u8 = &byte;
+    const len = limits.value_bytes_max + 1;
+    // The lengths alone decide, so no byte behind the first one is read or written.
+    var writer = Writer.init(many[0 .. 2 * len]);
+    try testing.expectError(error.NoSpaceLeft, writer.value(many[0..len]));
+    try testing.expectEqual(0, writer.index);
+}
+
+test "an integer as a value is the same as its bytes as one" {
+    const expected = "\x00\x00\x00\x04\xff\xff\xff\xfe\x00\x00\x00\x01\x07";
+    var buffer: [expected.len]u8 = undefined;
+    var writer = Writer.init(&buffer);
+    try writer.int_value(i32, -2);
+    try writer.int_value(u8, 7);
+    try testing.expectEqualSlices(u8, expected, writer.written());
+    for (0..length_bytes + @sizeOf(i32)) |free_bytes| {
+        var short = Writer.init(buffer[0..free_bytes]);
+        try testing.expectError(error.NoSpaceLeft, short.int_value(i32, -2));
+        try testing.expectEqual(0, short.index);
     }
 }

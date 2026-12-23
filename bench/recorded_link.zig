@@ -11,6 +11,26 @@ const now: pool_module.Now = .{ .monotonic_ns = recorded_servers.now_ns, .unix_s
 /// What each request of a benchmark asks for.
 pub const request: pool_module.RequestOptions = .{ .deadline_ns = constants.deadline_ns };
 
+/// The servers of the cases that hold no login: no TLS, and no password.
+pub const trusted: pool_module.Config = .{ .endpoints = &endpoints, .user = "app", .auth = .trust, .tls = .cleartext };
+const endpoints = [_]pool_module.Endpoint{.{ .host = .{ .address = .{ .family = .ipv4, .bytes = @splat(0) } } }};
+
+/// What a case does with the events of its requests.
+pub const Handlers = struct {
+    /// Reads the rows of an event, and returns their count.
+    read: *const fn (*pool_module.Rows) usize = read_none,
+    /// Gives the next rows of a load, of which it has given a number, and returns how many it gave.
+    give: *const fn (*pool_module.CopyWriter, given: usize) usize = give_none,
+
+    fn read_none(_: *pool_module.Rows) usize {
+        unreachable;
+    }
+
+    fn give_none(_: *pool_module.CopyWriter, _: usize) usize {
+        unreachable;
+    }
+};
+
 pub fn RecordedLink(comptime options: pool_module.Options) type {
     return struct {
         const Self = @This();
@@ -23,7 +43,7 @@ pub fn RecordedLink(comptime options: pool_module.Options) type {
         /// Where each connection wants the next bytes.
         receives: [Pool.sockets_max]?[]u8,
         servers: recorded_servers.Servers,
-        /// The rows that the program read in this round.
+        /// The rows that the program read or gave in this round.
         rows: usize,
 
         /// Makes the pool, which has no connection yet.
@@ -48,12 +68,12 @@ pub fn RecordedLink(comptime options: pool_module.Options) type {
             unreachable;
         }
 
-        /// Runs until `finals` requests have ended well. `read` reads the rows of an event, and counts them.
-        pub fn finish(self: *Self, finals: usize, read: *const fn (*pool_module.Rows) usize) void {
+        /// Runs until `finals` requests have ended well.
+        pub fn finish(self: *Self, finals: usize, handlers: *const Handlers) void {
             var left = finals;
             for (0..limits.turns_max) |_| {
                 turn(self);
-                left -= take_events(self, read);
+                left -= take_events(self, handlers);
                 // The last turn asks for the next bytes, so the next round finds the same state.
                 if (left == 0 and self.receives[0] != null) return;
             }
@@ -89,14 +109,15 @@ fn start(link: anytype, operation: *const pool_module.Operation) void {
 }
 
 /// Returns how many requests ended.
-fn take_events(link: anytype, read: *const fn (*pool_module.Rows) usize) usize {
+fn take_events(link: anytype, handlers: *const Handlers) usize {
     var ended: usize = 0;
     for (0..limits.events_max) |_| {
         const event = link.pool.take() orelse return ended;
         switch (event.kind) {
-            .rows => |rows| link.rows += read(rows),
+            .rows => |rows| link.rows += handlers.read(rows),
+            .copy_writable => |writer| link.rows += handlers.give(writer, link.rows),
             .done => ended += 1,
-            .failed, .copy_writable, .copy_data, .listening, .notification, .credential_wanted => unreachable,
+            .failed, .copy_data, .listening, .notification, .credential_wanted => unreachable,
         }
     }
     unreachable;

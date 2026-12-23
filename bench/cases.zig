@@ -7,7 +7,7 @@ const decode_cases = @import("decode_cases.zig");
 
 pub const decodes_fixed = decode_cases.fixed;
 pub const decodes_in_place = decode_cases.in_place;
-pub const requests = @import("query_cases.zig").all ++ @import("connect_cases.zig").all;
+pub const requests = @import("query_cases.zig").all ++ @import("load_cases.zig").all ++ @import("connect_cases.zig").all;
 pub const all = decode_cases.all ++ requests;
 
 // Tests.

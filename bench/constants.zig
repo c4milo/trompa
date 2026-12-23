@@ -17,6 +17,9 @@ pub const deadline_ns: u64 = 1_000_000_000;
 /// The rows of `query-100-rows`, and their columns.
 pub const rows_count: usize = 100;
 
+/// The rows of `load-500-rows`.
+pub const load_rows_count: usize = 500;
+
 /// The elements of each array.
 pub const elements_count: usize = 8;
 

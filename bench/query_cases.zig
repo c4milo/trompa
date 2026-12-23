@@ -43,15 +43,13 @@ const answers: []const sim.Answer = &.{
     .{ .sql = Update.description.sql, .parameter_type_ids = &.{ int8_id, text_id }, .tag = "UPDATE 1" },
     .{ .sql = dynamic_sql, .parameter_type_ids = &.{int8_id}, .columns = columns, .rows = rows[0..1], .tag = "SELECT 1" },
 };
-const endpoints = [_]pool.Endpoint{.{ .host = .{ .address = .{ .family = .ipv4, .bytes = @splat(0) } } }};
-const config: pool.Config = .{ .endpoints = &endpoints, .user = "app", .auth = .trust, .tls = .cleartext };
 
 /// The first round prepares the statement, and the second one is recorded. Each later round reads the recording.
 fn Setup(comptime run: *const fn (*Program) void) type {
     return struct {
         fn setup(program: *Program) void {
             const link = &program.queries;
-            link.init(&config);
+            link.init(&recorded_link.trusted);
             link.servers.start(answers, .{}, null);
             link.connect();
             run(program);
@@ -104,15 +102,15 @@ fn transaction(program: *Program) void {
     link.start_round();
     const begun = link.pool.begin(&.{ .deadline_ns = constants.deadline_ns }, 0) catch unreachable;
     _ = link.pool.submit_in(begun, One, .{ .id = 7 }, &request, 0) catch unreachable;
-    link.finish(1, read);
+    link.finish(1, &.{ .read = read });
     _ = link.pool.submit_in(begun, Update, .{ .id = 7, .name = "a name" }, &request, 0) catch unreachable;
-    link.finish(1, read);
+    link.finish(1, &.{ .read = read });
     _ = link.pool.commit(begun, &request, 0) catch unreachable;
     finish(link, 1, 1);
 }
 
 fn finish(link: *Link, finals: usize, rows_count: usize) void {
-    link.finish(finals, read);
+    link.finish(finals, &.{ .read = read });
     std.debug.assert(link.rows == rows_count);
 }
 

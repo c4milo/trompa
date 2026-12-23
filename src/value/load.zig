@@ -29,12 +29,13 @@ pub fn Load(comptime table: []const u8, comptime RowStruct: type) type {
         /// Writes a row in the binary format of COPY: the count of its fields, then each as its length and its
         /// bytes. A write that fails writes nothing.
         pub fn write_row(writer: *core.Writer, row: *const Row) scalar.WriteError!void {
-            const start = writer.index;
-            errdefer writer.index = start;
-            try writer.int(i16, column_fields.len);
+            // The compiler keeps the writer of a call in registers, because no other pointer leads to it.
+            var whole = writer.*;
+            try whole.int(i16, column_fields.len);
             inline for (@typeInfo(Row).@"struct".fields) |column| {
-                try field.write_parameter(column.type, writer, @field(row, column.name));
+                try field.write_parameter(column.type, &whole, @field(row, column.name));
             }
+            writer.index = whole.index;
         }
     };
 }

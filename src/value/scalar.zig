@@ -157,27 +157,21 @@ fn read_jsonb(bytes: []const u8) ReadError!Jsonb {
 /// Writes the length of the value, then its bytes. A write that fails writes nothing.
 pub fn write(comptime Scalar: type, writer: *core.Writer, scalar: Scalar) WriteError!void {
     return switch (comptime kind_of(Scalar).?) {
-        .bool => write_int(u8, writer, @intFromBool(scalar)),
-        .int2, .int4, .int8, .oid => write_int(Scalar, writer, scalar),
-        .float4 => write_int(u32, writer, @bitCast(scalar)),
-        .float8 => write_int(u64, writer, @bitCast(scalar)),
+        .bool => writer.int_value(u8, @intFromBool(scalar)),
+        .int2, .int4, .int8, .oid => writer.int_value(Scalar, scalar),
+        .float4 => writer.int_value(u32, @bitCast(scalar)),
+        .float8 => writer.int_value(u64, @bitCast(scalar)),
         .numeric, .interval, .inet => scalar.write(writer),
         .text => write_text(writer, scalar),
         .label => write_text(writer, @tagName(scalar)),
         .bytea => writer.value(scalar.bytes),
         .uuid => writer.value(&scalar.bytes),
-        .date => write_int(i32, writer, try scalar.to_postgres()),
-        .time => if (scalar.is_valid()) write_int(i64, writer, scalar.microseconds) else error.TimeOutOfRange,
-        .timestamp, .timestamptz => write_int(i64, writer, try scalar.to_postgres()),
+        .date => writer.int_value(i32, try scalar.to_postgres()),
+        .time => if (scalar.is_valid()) writer.int_value(i64, scalar.microseconds) else error.TimeOutOfRange,
+        .timestamp, .timestamptz => writer.int_value(i64, try scalar.to_postgres()),
         .json => write_text(writer, scalar.text),
         .jsonb => write_jsonb(writer, scalar.text),
     };
-}
-
-fn write_int(comptime Int: type, writer: *core.Writer, number: Int) WriteError!void {
-    var bytes: [@divExact(@bitSizeOf(Int), @bitSizeOf(u8))]u8 = undefined;
-    std.mem.writeInt(Int, &bytes, number, .big);
-    try writer.value(&bytes);
 }
 
 fn write_text(writer: *core.Writer, text: []const u8) WriteError!void {
