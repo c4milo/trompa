@@ -25,9 +25,9 @@ pub const stream_buffers_max: u16 = 2;
 
 /// The buffers for short answers that the connections of a driver share. The driver copies an answer in the round in which
 /// it came, so few are in use at one time. The loop asks for a power of two.
-pub const shared_buffers: u16 = 32;
+pub const shared_buffers_max: u16 = 32;
 /// A row of a few columns, or a batch of them, fits. The copy of more bytes costs what it saves.
-pub const shared_buffer_bytes: u32 = 2048;
+pub const shared_buffer_bytes_max: u32 = 2048;
 /// The short answers in a row after which a connection leaves its receive in the loop. A login has fewer.
 pub const short_answers_min: u8 = 4;
 

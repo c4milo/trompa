@@ -11,8 +11,7 @@ const require_backend = @import("program.zig").require_backend;
 const testing = std.testing;
 
 const Driver = trompa_rotor.Driver(ScriptedPool, .{});
-/// An accept, and then a receive and a close.
-const loop_options: rotor.Loop.Options = .{ .operations = 4 };
+const loop_options: rotor.Loop.Options = .{ .operations = limits.link_operations_max };
 threadlocal var loop_memory: [rotor.Loop.memory_bytes(&loop_options)]u8 align(rotor.memory_alignment) = undefined;
 threadlocal var driver_memory: Driver = undefined;
 const now: trompa.Now = .{ .monotonic_ns = 0, .unix_seconds = 0 };
@@ -55,7 +54,9 @@ const Link = struct {
         var events: [limits.events_per_tick_max]rotor.Event = undefined;
         const found = try self.loop.tick(&events, limits.tick_ns_max);
         for (events[0..found]) |event| {
-            if (!self.driver.apply(event, now)) self.peer = @intCast(try event.outcome());
+            if (self.driver.apply(event, now)) continue;
+            // A test ends its timers itself.
+            if (event.outcome()) |peer| self.peer = @intCast(peer) else |err| try testing.expectEqual(error.Canceled, err);
         }
     }
 
@@ -108,6 +109,14 @@ const Link = struct {
             try self.tick();
         }
         return error.Stuck;
+    }
+
+    /// Ends the stream. A peer that breaks it drops what it has, so the kernel resets the connection.
+    fn close_peer(self: *Link, is_broken: bool) !void {
+        const now_and_never: std.posix.linger = .{ .onoff = 1, .linger = 0 };
+        if (is_broken) try std.posix.setsockopt(self.peer.?, std.posix.SOL.SOCKET, std.posix.SO.LINGER, std.mem.asBytes(&now_and_never));
+        rotor.sync.close_now(self.peer.?);
+        self.peer = null;
     }
 
     /// Closes the connection. Then the loop has nothing of the driver.
@@ -178,34 +187,37 @@ test "a connection that is behind does not take the buffers of the others" {
     try link.deinit();
 }
 
-test "a stream ends or breaks after the bytes that came before" {
+/// The end of a stream while the receive stays: no bytes, or null for one that breaks.
+fn expect_end(link: *Link, is_broken: bool) !void {
+    const end = try link.receive(link.bytes.len);
+    if (is_broken) try testing.expectEqual(null, end) else try testing.expectEqual(0, end.?.len);
+    try testing.expectEqual(null, link.staying());
+}
+
+test "a stream ends or breaks while the receive stays" {
     for ([_]bool{ false, true }) |is_broken| {
-        for ([_]bool{ false, true }) |is_asked| {
-            var link: Link = undefined;
-            try link.init();
-            try link.make_short();
-            if (!is_asked) {
-                try testing.expectEqual(4, try link.send("last"));
-                try link.wait_for_kept();
-            }
-            if (is_broken) try break_at_close(link.peer.?);
-            rotor.sync.close_now(link.peer.?);
-            if (!is_asked) {
-                for (0..constants.quiet_ticks) |_| try link.tick();
-                try testing.expectEqualStrings("last", (try link.receive(link.bytes.len)).?);
-            }
-            const end = try link.receive(link.bytes.len);
-            if (is_broken) try testing.expectEqual(null, end) else try testing.expectEqual(0, end.?.len);
-            link.peer = null;
-            try link.deinit();
-        }
+        var link: Link = undefined;
+        try link.init();
+        try link.make_short();
+        try link.close_peer(is_broken);
+        try expect_end(&link, is_broken);
+        try link.deinit();
     }
 }
 
-/// The peer then drops what it has when it closes, so the kernel resets the connection.
-fn break_at_close(peer: rotor.Descriptor) !void {
-    const now_and_never: std.posix.linger = .{ .onoff = 1, .linger = 0 };
-    try std.posix.setsockopt(peer, std.posix.SOL.SOCKET, std.posix.SO.LINGER, std.mem.asBytes(&now_and_never));
+test "the bytes that came before the end of the stream come first" {
+    for ([_]bool{ false, true }) |is_broken| {
+        var link: Link = undefined;
+        try link.init();
+        try link.make_short();
+        try testing.expectEqual(4, try link.send("last"));
+        try link.wait_for_kept();
+        try link.close_peer(is_broken);
+        for (0..constants.quiet_ticks) |_| try link.tick();
+        try testing.expectEqualStrings("last", (try link.receive(link.bytes.len)).?);
+        try expect_end(&link, is_broken);
+        try link.deinit();
+    }
 }
 
 test "a connection closes while its receive stays" {
@@ -232,5 +244,24 @@ test "a loop that has no buffers for the driver gives each answer its own receiv
     for (0..constants.shared_buffers) |_| try link.expect_answer("one");
     try testing.expectEqual(null, link.staying());
     try testing.expect(link.driver.internal.shared.is_refused);
+    try link.deinit();
+}
+
+test "a receive that is to stay waits in the driver while the loop is full, as each other one" {
+    var link: Link = undefined;
+    try link.init();
+    for (0..constants.answers_before_shared) |_| try link.expect_answer("one");
+    var timers: [limits.link_operations_max]rotor.Handle = undefined;
+    for (&timers) |*timer| try testing.expectEqual(1, link.loop.submit(&.{.timer(0, constants.request_ns, 0)}, timer[0..1]));
+    link.pool.received = null;
+    link.ask(.receive, .{ .receive = &link.bytes });
+    try testing.expectEqual(null, link.staying());
+    for (timers) |timer| link.loop.cancel(timer);
+    try testing.expectEqual(4, try link.send("late"));
+    for (0..limits.ticks_max) |_| {
+        if (link.pool.received != null) break;
+        try link.tick();
+    }
+    try testing.expectEqual(4, link.pool.received);
     try link.deinit();
 }

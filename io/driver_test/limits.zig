@@ -18,3 +18,5 @@ pub const descriptors_max: usize = 64;
 pub const pair_bytes_max: usize = 4;
 /// What the pool of a receive test has space for.
 pub const link_bytes_max: usize = 5000;
+/// An accept, a receive and a close.
+pub const link_operations_max: u32 = 4;

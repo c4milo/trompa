@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2, 3, 4, 5]
+        machine: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/zig
@@ -36,6 +36,10 @@ jobs:
           lscpu | grep "Model name\|L1\|L2"; uname -r
           mkdir -p out
           zig build competitors -Drelease --prefix out/0-base
+          for mode in ReleaseFast ReleaseSmall; do
+            sed "s/if (release) \.ReleaseSafe else/if (release) .$mode else/" build.zig > build_mode.zig
+            zig build --build-file build_mode.zig competitors -Drelease --prefix "out/$mode"
+          done
           cc -O2 -o out/raw bench/lab/raw.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
           cc -O2 -o out/libpq_client bench/competitors/libpq/client.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
       - name: Measure clients
@@ -46,12 +50,9 @@ jobs:
           for directory in out/*/; do
             name="$(basename "$directory")"
             names+=("$name=$directory/bin/trompa_client")
-            printf '#!/bin/sh\nROTOR_BACKEND=epoll exec "%s" "$@"\n' "$PWD/${directory}bin/trompa_client" > "out/epoll-$name"
-            chmod +x "out/epoll-$name"
-            epoll+=("epoll-$name=out/epoll-$name")
           done
           export RAW_SQL='SELECT id, email, name, is_active, created_at FROM bench_users WHERE id = $1'
-          for raw in x d b bt; do
+          for raw in x; do
             printf '#!/bin/sh\nRAW=%s exec "%s" "$@"\n' "$raw" "$PWD/out/raw" > "out/raw-$raw"
             chmod +x "out/raw-$raw"
             epoll+=("raw-$raw=out/raw-$raw")

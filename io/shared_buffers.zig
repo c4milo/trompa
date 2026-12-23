@@ -28,7 +28,7 @@ pub const Receiving = struct {
 
     /// Takes the size of an answer that came in the connection's own input. Null is a failure.
     pub fn note(self: *Receiving, count: ?usize) void {
-        const is_short = (count orelse limits.shared_buffer_bytes) < limits.shared_buffer_bytes;
+        const is_short = (count orelse limits.shared_buffer_bytes_max) < limits.shared_buffer_bytes_max;
         self.short_count = if (is_short) @min(self.short_count + 1, limits.short_answers_min) else 0;
     }
 
@@ -49,10 +49,12 @@ pub const SharedBuffers = struct {
     is_provided: bool = false,
     /// Whether the loop or the kernel has refused them. Then each receive is one of its own.
     is_refused: bool = false,
-    kept: [limits.shared_buffers]Kept = undefined,
+    kept: [limits.shared_buffers_max]Kept = undefined,
+    /// How many buffers the connections have.
+    kept_count: usize = 0,
     memory: [group_bytes + rotor.buffers.group_alignment]u8 = undefined,
 
-    const group_bytes: usize = rotor.buffers.group_bytes(limits.shared_buffers, limits.shared_buffer_bytes);
+    const group_bytes: usize = rotor.buffers.group_bytes(limits.shared_buffers_max, limits.shared_buffer_bytes_max);
 
     /// Starts the receive that stays. False when the connection must receive by itself.
     pub fn start(self: *SharedBuffers, loop: *rotor.Loop, receiving: *Receiving, user_data: u64, descriptor: rotor.Descriptor) bool {
@@ -72,7 +74,7 @@ pub const SharedBuffers = struct {
         if (self.group == null) self.group = loop.reserve_buffer_group() catch return false;
         // The alignment is too large for a variable of the program, so the buffers find it in their own memory.
         const aligned = std.mem.alignInSlice(@as([]u8, &self.memory), rotor.buffers.group_alignment).?;
-        loop.provide_buffers(self.group.?, aligned[0..group_bytes], limits.shared_buffers, limits.shared_buffer_bytes) catch return false;
+        loop.provide_buffers(self.group.?, aligned[0..group_bytes], limits.shared_buffers_max, limits.shared_buffer_bytes_max) catch return false;
         self.is_refused = false;
         self.is_provided = true;
         return true;
@@ -80,6 +82,7 @@ pub const SharedBuffers = struct {
 
     /// Takes the buffers back from the loop. No connection has a receive that stays.
     pub fn release(self: *SharedBuffers, loop: *rotor.Loop) void {
+        assert(self.kept_count == 0);
         if (self.is_provided) loop.release_buffers(self.group.?);
         self.is_provided = false;
     }
@@ -103,13 +106,14 @@ pub const SharedBuffers = struct {
         self.keep(receiving, event.flags.buffer_id, count);
         // A full buffer is a part of a long answer. A connection that is behind waits for its program, and it must not take
         // the buffers of the others.
-        if (count == limits.shared_buffer_bytes or is_behind) stop(loop, receiving);
+        if (count == limits.shared_buffer_bytes_max or is_behind) stop(loop, receiving);
     }
 
     fn keep(self: *SharedBuffers, receiving: *Receiving, id: u16, count: usize) void {
         self.kept[id] = .{ .start = 0, .end = count, .next = null };
         if (receiving.last_kept) |last| self.kept[last].next = id else receiving.first_kept = id;
         receiving.last_kept = id;
+        self.kept_count += 1;
     }
 
     fn stop(loop: *rotor.Loop, receiving: *Receiving) void {
@@ -122,7 +126,7 @@ pub const SharedBuffers = struct {
     /// Copies what the connection has to `bytes`, and returns the count.
     pub fn take(self: *SharedBuffers, loop: *rotor.Loop, receiving: *Receiving, bytes: []u8) usize {
         var count: usize = 0;
-        for (0..limits.shared_buffers) |_| {
+        for (0..limits.shared_buffers_max) |_| {
             const id = receiving.first_kept orelse break;
             const kept = &self.kept[id];
             const part_bytes = @min(kept.end - kept.start, bytes.len - count);
@@ -137,7 +141,7 @@ pub const SharedBuffers = struct {
 
     /// Gives back each buffer of a connection that ends.
     pub fn drop(self: *SharedBuffers, loop: *rotor.Loop, receiving: *Receiving) void {
-        for (0..limits.shared_buffers) |_| self.give_back(loop, receiving, receiving.first_kept orelse return);
+        for (0..limits.shared_buffers_max) |_| self.give_back(loop, receiving, receiving.first_kept orelse return);
         assert(receiving.first_kept == null);
     }
 
@@ -145,6 +149,7 @@ pub const SharedBuffers = struct {
         assert(receiving.first_kept == id);
         receiving.first_kept = self.kept[id].next;
         if (receiving.first_kept == null) receiving.last_kept = null;
+        self.kept_count -= 1;
         loop.give_back_buffer(self.group.?, id);
     }
 };
