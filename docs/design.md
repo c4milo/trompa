@@ -705,6 +705,11 @@ trust, and libpq takes it. Such a server needs a new certificate.
 - The startup message goes out with the client's last message of the handshake.
 - A server that asks for records under 512 bytes is refused (RFC 8449). Each record adds 22 bytes, so
   shorter ones would leave no bound for the output. PostgreSQL's server asks for nothing.
+- **AES needs a mode of the thread on arm64.** stdx runs AES only where its time does not depend on the data. An
+  x86-64 processor always gives that. An arm64 one gives it on a thread whose bit PSTATE.DIT is set, and the client
+  of `trompa_rotor` sets it. A program that runs the pool with a driver of its own calls
+  `stdx.platform.set_data_independent_timing` on its thread. Without the mode, trompa offers ChaCha20-Poly1305
+  alone, and a server that takes only AES refuses it. An arm64 processor before Armv8.4 has no such mode.
 - When TLS fails, the program gets the alert of the side that ended it, such as `certificate_expired` or
   `unknown_ca`. The server gets it too, and writes it to its log.
 

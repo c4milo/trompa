@@ -1,7 +1,9 @@
 //! What a client adds to the pool and its driver: the times, the names and the random bytes.
+const builtin = @import("builtin");
 const std = @import("std");
 const cocuyo = @import("cocuyo");
 const rotor = @import("rotor");
+const stdx = @import("stdx");
 const trompa = @import("trompa");
 const trompa_rotor = @import("trompa_rotor");
 const client_program = @import("client_program.zig");
@@ -57,6 +59,16 @@ test "a server on this machine needs no name server" {
     try program.expect_items(.{&client}, &client, 0);
     try program.deinit(.{&client});
     try testing.expectEqual(0, program.name_server.questions);
+}
+
+test "a client puts its thread in the mode that AES needs on arm64" {
+    const features = stdx.platform.CpuFeatures.detect();
+    if (builtin.cpu.arch != .aarch64 or !features.dit) return error.SkipZigTest;
+    try program.init();
+    try testing.expect(stdx.platform.set_data_independent_timing(features, false));
+    try client.init(program.client_options());
+    try testing.expect(stdx.platform.data_independent_timing(features));
+    try program.deinit(.{&client});
 }
 
 test "each kind of request reaches the server" {

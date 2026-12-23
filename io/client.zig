@@ -98,9 +98,10 @@ pub fn ClientWithTag(comptime options: trompa.PoolOptions, comptime tag: u16) ty
         /// The most operations that the client has in the loop.
         pub const loop_operations: u32 = PoolDriver.loop_operations + Resolver.loop_operations;
 
-        /// Starts where it lies. The connections start with the first `wait` or `drive`. When this fails, the client
-        /// needs no end. After `SocketFailed` and `ReceiveFailed`, the loop can still hold a part of it, so the program
-        /// ends the loop before it uses the client's memory again.
+        /// Starts where it lies, on the thread of the loop. The connections start with the first `wait` or `drive`. On
+        /// arm64, it sets the thread's data-independent timing (PSTATE.DIT) and leaves it on, because TLS needs it for
+        /// AES. When this fails, the client needs no end. After `SocketFailed` and `ReceiveFailed`, the loop can still
+        /// hold a part of it, so the program ends the loop before it uses the client's memory again.
         pub fn init(self: *Self, init_options: InitOptions) InitError!void {
             return start(&self.internal, &init_options);
         }
@@ -253,7 +254,11 @@ fn start(self: anytype, options: *const InitOptions) InitError!void {
     defer std.crypto.secureZero(u8, &seed);
     try self.io.randomSecure(&seed);
     self.random = .init(seed);
-    const crypto = stdx.crypto.init(stdx.platform.CpuFeatures.detect(), self.random.random());
+    const features = stdx.platform.CpuFeatures.detect();
+    // On arm64, stdx runs AES only on a thread in the mode where an instruction takes the same time for all data. In the
+    // other mode, a client offers ChaCha20 alone, and some servers take only AES. No other processor has the mode.
+    _ = stdx.platform.set_data_independent_timing(features, true);
+    const crypto = stdx.crypto.init(features, self.random.random());
     try self.pool.init(&options.config, crypto);
     try self.known.read(self.io, options.config.endpoints, constants.hosts_path);
     if (self.known.has_unknown()) try start_resolver(self, options.name_servers);

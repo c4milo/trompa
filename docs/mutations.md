@@ -448,7 +448,8 @@ several tests fail, the table names the first.
 ## io
 
 Run on 2026-12-23, with `zig build test-io`, on Linux with io_uring and with epoll. Each one was caught. Where
-several tests fail, the table names the first.
+several tests fail, the table names the first. D67 needs an arm64 machine, so its test ran only without the change.
+With the change, the comparison of `bench/competitors/` failed on such a machine: its server takes only AES.
 
 | Id | File | Change | The test that fails |
 | --- | --- | --- | --- |
@@ -518,6 +519,7 @@ several tests fail, the table names the first.
 | D64 | `known_names.zig` | a name has one address fewer than the pool takes | "the file says what localhost is, and a name has as many addresses as the pool takes" |
 | D65 | `known_names.zig` | a machine with no hosts file fails | "a machine with no hosts file has no names of it" |
 | D66 | `known_names.zig` | a line that is too long ends the file | "a text that is an address, a name of the file and localhost need no name server" |
+| D67 | `client.zig` | a client leaves its thread in the other mode on arm64 | "a client puts its thread in the mode that AES needs on arm64" |
 
 ## Real servers
 
