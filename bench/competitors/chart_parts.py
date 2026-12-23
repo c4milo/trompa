@@ -26,9 +26,9 @@ DOT_RADIUS = 4.5
 
 # The colors have the contrast that a reader needs on each background, in light and in dark.
 STYLE = """<style>
-svg { --surface:#fcfcfb; --ink:#0b0b0b; --ink2:#52514e; --muted:#73726c; --grid:#e4e3df; --other:#a3a29c; --own:#2a78d6; }
+svg { --surface:#fcfcfb; --ink:#0b0b0b; --ink2:#52514e; --muted:#73726c; --grid:#e4e3df; --other:#a3a29c; --own:#2a78d6; --better:#1a7f37; --worse:#cf222e; }
 @media (prefers-color-scheme: dark) {
-  svg { --surface:#1a1a19; --ink:#f0efec; --ink2:#c3c2b7; --muted:#9a998f; --grid:#33332f; --other:#7d7c75; --own:#3987e5; }
+  svg { --surface:#1a1a19; --ink:#f0efec; --ink2:#c3c2b7; --muted:#9a998f; --grid:#33332f; --other:#7d7c75; --own:#3987e5; --better:#3fb950; --worse:#f85149; }
 }
 text { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: var(--ink); }
 .title { font-size: 16px; font-weight: 600; }
@@ -37,6 +37,8 @@ text { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fil
 .panel { font-size: 13.5px; font-weight: 600; }
 .value { font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .tick, .lack { font-size: 11px; fill: var(--muted); }
+.better { fill: var(--better); font-weight: 600; }
+.worse { fill: var(--worse); font-weight: 600; }
 </style>"""
 
 
@@ -61,6 +63,26 @@ def dot(x, y, color, is_full=True):
 def span(low, high, y, color):
     """A thin line from one value to another."""
     return f'<path d="M{low:.1f} {y:.1f}H{high:.1f}" stroke="var({color})" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>'
+
+
+def before(x, y):
+    """A short line across the row of trompa: where the release before is."""
+    return f'<path d="M{x:.1f} {y - ROW_PITCH / 2 + 1:.1f}V{y + ROW_PITCH / 2 - 1:.1f}" stroke="var(--ink)" stroke-width="1.75" stroke-dasharray="3 2"/>'
+
+
+def kind_of(change):
+    """The class of a number that changed, or that did not."""
+    if change is None or not change.is_sure:
+        return "value"
+    return "value better" if change.is_better else "value worse"
+
+
+def lines_of(changes, found):
+    """What the heading says of the release before. `found` has the change of each number of trompa, or None."""
+    if changes.previous is None or not any(found):
+        return []
+    return [f"The dashed line is trompa {changes.tag}. An arrow marks a change of 5%",
+            "or more on every machine: green is better, and red is worse."]
 
 
 def bar(y, width, height, color, is_pale):
@@ -92,7 +114,8 @@ def draw_values(top, heads, rows):
     ends = (WIDTH - PAD - SECOND_WIDTH, WIDTH - PAD)
     drawn = [text("tick", x, top + 12, head, "end") for x, head in zip(ends, heads)]
     for row, values in enumerate(rows):
-        drawn += [text("value", x, row_middle(top, row) + 4, value, "end") for x, value in zip(ends, values)]
+        # A value is its words alone, or its class and its words.
+        drawn += [text(kind, x, row_middle(top, row) + 4, words, "end") for x, (kind, words) in zip(ends, (value if isinstance(value, tuple) else ("value", value) for value in values))]
     return drawn
 
 

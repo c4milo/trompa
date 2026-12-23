@@ -33,8 +33,8 @@ class Work:
         processors, so a run is compared with trompa on its own machine alone."""
         runs = [run for own, _ in machines for run in own]
         self.cost = Measure([cost_of(run) for run in runs])
-        self.rate = Measure([run["statements"] / run["wall_ns"] * 1e9 for run in runs])
-        self.core = Measure([run["cpu_us"] * 1000 / run["wall_ns"] for run in runs])
+        self.rate = Measure([rate_of(run) for run in runs])
+        self.core = Measure([core_of(run) for run in runs])
         self.ratio = Measure([cost_of(run) / statistics.median(map(cost_of, trompa)) for own, trompa in machines for run in own])
 
     def waits_for_server(self):
@@ -53,6 +53,15 @@ class Answers:
 
 def cost_of(run):
     return run["cpu_us"] / run["statements"]
+
+
+def rate_of(run):
+    return run["statements"] / run["wall_ns"] * 1e9
+
+
+def core_of(run):
+    """The share of its core that the program used."""
+    return run["cpu_us"] * 1000 / run["wall_ns"]
 
 
 class Results:

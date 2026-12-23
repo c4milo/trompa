@@ -31,6 +31,9 @@ SERVER_CORES = {"throughput": "1-3", "latency": "2-3"}
 THROUGHPUT_PANELS = {"one": ("one", False), "batch": ("batch", False), "many": ("many", False), "copy": ("copy", False), "one_tls": ("one", True)}
 LATENCY_PANELS = {"one": ("one", False), "many": ("many", False), "one_tls": ("one", True)}
 
+# It goes up when a part is measured in another way. The chart of a release then marks no change of that part.
+METHOD = {"throughput": 1, "latency": 2}
+
 # The rows of one load of the work `copy`.
 COPY_ROWS = 1000
 
@@ -168,6 +171,7 @@ def main():
                 "kernel": platform.release(),
                 "server": server.query("SHOW server_version").strip(),
                 "versions": {library.name: library.version() for library in comparison.libraries},
+                "method": METHOD,
                 "connections": CONNECTIONS,
                 "seconds": options.seconds,
                 "throughput": comparison.measure_throughput(),
