@@ -427,6 +427,7 @@ several tests fail, the table names the first.
 | Q104 | `pool_state.zig` | the connections stay open after the pool closed | "test.no program hears something false, and each request ends" |
 | Q105 | `pool_connect.zig` | a connection of a closing pool tries its next address | "test.a pool that closes tries no other address" |
 | Q106 | `connection_slot.zig` | a cancel whose stream failed counts as one that is over | "test.a connection whose cancel can still act runs nothing more" |
+| Q107 | `rows.zig` | the address of an empty list of columns says whose the rows are | "the rows of a statement with no column read as its type" |
 
 ## io
 

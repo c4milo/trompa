@@ -24,9 +24,7 @@ pub const Rows = struct {
     /// The next row of the statement `S`, or null after the last one. Its slices are valid as long as the event.
     pub fn next(self: *Rows, comptime S: type) Error!?S.Row {
         const statement = self.statement orelse return error.WrongStatement;
-        // Two statements can share their SQL or their columns, but not both.
-        const is_same = statement.sql.ptr == S.description.sql.ptr and statement.columns.ptr == S.description.columns.ptr;
-        if (!is_same) return error.WrongStatement;
+        if (!is_same(statement, &S.description)) return error.WrongStatement;
         const row = self.rows.next() orelse return null;
         return try S.read_row(row.values);
     }
@@ -52,6 +50,13 @@ pub const Rows = struct {
     }
 };
 
+/// Two statements can share their SQL or their columns, but not both. An empty list of columns has no address of its
+/// own, so there the SQL alone says whose the rows are.
+fn is_same(one: *const value.Description, other: *const value.Description) bool {
+    if (one.sql.ptr != other.sql.ptr or one.columns.len != other.columns.len) return false;
+    return one.columns.len == 0 or one.columns.ptr == other.columns.ptr;
+}
+
 // Tests.
 
 const testing = std.testing;
@@ -61,6 +66,7 @@ const two_rows = "D\x00\x00\x00\x17\x00\x02\x00\x00\x00\x08\x00\x00\x00\x00\x00\
     "D\x00\x00\x00\x16\x00\x02\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x08\xff\xff\xff\xff";
 const Item = value.Statement("SELECT", struct {}, struct { id: i64, name: ?[]const u8 });
 const Renamed = value.Statement("SELECT", struct {}, struct { id: i64, name: []const u8, more: bool });
+const Bare = value.Statement("SELECT", struct {}, struct {});
 const Twin = value.Statement("SELECT 2", struct {}, struct { id: i64, name: ?[]const u8 });
 
 test "the rows of a statement read as its type, and as no other" {
@@ -72,6 +78,15 @@ test "the rows of a statement read as its type, and as no other" {
     const second = (try rows.next(Item)).?;
     try testing.expect(second.id == 8 and second.name == null);
     try testing.expectEqual(null, try rows.next(Item));
+}
+
+test "the rows of a statement with no column read as its type" {
+    const bare_rows = "D\x00\x00\x00\x06\x00\x00" ** 2;
+    const kept: value.Description = Bare.description;
+    var rows: Rows = .{ .part = 0, .statement = &kept, .rows = .{ .part = 0, .column_type_ids = &.{}, .messages = bare_rows } };
+    try testing.expectError(error.WrongStatement, rows.next(Item));
+    for (0..2) |_| try testing.expect(try rows.next(Bare) != null);
+    try testing.expectEqual(null, try rows.next(Bare));
 }
 
 test "a column of SQL that is known at run time is read by its index and its type" {
