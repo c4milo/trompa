@@ -39,6 +39,7 @@ The name is Spanish for an elephant's trunk. The elephant is PostgreSQL's animal
 | Security | TLS 1.3, with trusted authorities or pinned keys. SCRAM-SHA-256 and SCRAM-SHA-256-PLUS |
 | Queries | Prepared statements, batches in one round trip, transactions, SQL built at run time, and scripts for migrations |
 | Many rows | COPY in both directions: rows as Zig structs into a table, and text or CSV into a table and out of it |
+| Notifications | LISTEN and NOTIFY, on a connection of its own that comes back after a loss |
 | Types | [23 types of PostgreSQL](#types), your own enums, arrays of all these, and NULL |
 | Control | A timeout on each request, cancel, and a flow that waits until you ask for more rows |
 | Pool | A fixed count of connections, with health checks, reconnects and failover to another server |
@@ -204,6 +205,7 @@ Give each request a `token`, such as the index of its caller. Each event of the 
 | [answer_later.zig](examples/answer_later.zig) | Many callers on one loop, as in an HTTP server, with cancel |
 | [compare_and_swap.zig](examples/compare_and_swap.zig) | A transaction that takes effect once, also when a connection dies in its commit |
 | [load_items.zig](examples/load_items.zig) | Many rows into a table with COPY, and the table as CSV |
+| [job_queue.zig](examples/job_queue.zig) | A queue of jobs in a table, with workers that wake up when a job comes |
 
 ### Many rows at once
 
@@ -229,7 +231,7 @@ while (try client.wait()) |event| switch (event.kind) {
     },
     .done => |done| return done.rows_affected,
     .failed => |failure| return report(&failure),
-    .rows, .data => unreachable,
+    else => unreachable,
 };
 ```
 
@@ -237,6 +239,37 @@ The table gets every row or none of them. trompa compares the types of the colum
 
 `submit_copy` runs a COPY that you write yourself, with a file format such as CSV. It takes data from your program or
 gives you that of the server. [load_items.zig](examples/load_items.zig) does both.
+
+### News from other sessions
+
+A program often waits for a change that another program makes, such as a new job in a table. It can ask the server
+again and again, or it can let the server tell it. PostgreSQL has two commands for this. `LISTEN` says which channel a
+session wants to hear, and `NOTIFY` sends a short text to all who hear that channel.
+
+Turn on `.listener`, and add `trompa.Notify` when the program also sends:
+
+```zig
+/// `listener` gives the client one connection more, which hears the notifications.
+const Client = trompa_rotor.Client(.{ .statements = &.{ AddJob, TakeJob, trompa.Notify }, .connections = 2, .requests = 8, .listener = true });
+```
+
+Send the notification in the same batch as the change. The two then commit together, so whoever hears it finds the
+row:
+
+```zig
+_ = try client.submit_batch(.{ .{ AddJob, .{ .task = task } }, .{ trompa.Notify, .{ .channel = "jobs" } } }, .{});
+```
+
+The other program calls `client.listen("jobs", .{})`. From then on, its events have two more kinds:
+
+- **`listening`** comes when the server has the `LISTEN`, and again after each reconnect.
+- **`notification`** comes for each `NOTIFY`, with its `channel` and its `payload`.
+
+> [!IMPORTANT]
+> PostgreSQL keeps no notification for a session that is gone. So read the table at each `listening` too, and not at
+> each `notification` alone. Then a program misses no change, also when its connection was lost.
+
+[job_queue.zig](examples/job_queue.zig) is a whole program of this kind. Its workers never take the same job.
 
 ### Types
 
@@ -297,7 +330,7 @@ design](docs/design.md#4-the-public-api) has the rules.
 
 - **You want a call that blocks until the rows arrive.** [pg.zig](https://github.com/karlseguin/pg.zig) and
   [libpq](https://www.postgresql.org/docs/current/libpq.html) have that.
-- **You need LISTEN and NOTIFY, or replication.** trompa does not have them yet.
+- **You need logical replication.** trompa does not have it yet.
 - **You read a type that is not [in the table](#types),** such as a range or a type of PostGIS. Cast it to `text`
   in the SQL, or use another client.
 - **Your server is reached through a Unix socket,** or it logs in with GSSAPI, LDAP or a cleartext password.

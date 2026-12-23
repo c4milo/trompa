@@ -1,6 +1,6 @@
 //! Runs each example program against a simulated server on the loopback, and compares what it prints.
 //!
-//!     check_examples <backend> <root.pem> <one_query> <answer_later> <compare_and_swap> <load_items>
+//!     check_examples <backend> <root.pem> <one_query> <answer_later> <compare_and_swap> <load_items> <job_queue>
 //!
 //! The programs get the server from the environment, as they get a real one. The servers run on this thread, and
 //! another one starts the programs and waits for them.
@@ -21,6 +21,9 @@ const second_id = "\x00" ** 15 ++ "\x02";
 const record_place = 2;
 const advance_place = 3;
 const load_place = 4;
+const add_place = 7;
+/// The program adds two jobs, each in a transaction of its own.
+const jobs_count = 2;
 const item_columns: []const sim.script.Column = &.{ .{ .name = "id", .type_id = int8_id }, .{ .name = "name", .type_id = text_id }, .{ .name = "stock", .type_id = int4_id } };
 /// The items in the binary format of COPY (docs/specs/copy.sgml, "Binary Format").
 const item_data = "PGCOPY\n\xff\r\n\x00" ++ "\x00" ** 8 ++
@@ -72,6 +75,22 @@ const script: []const sim.Answer = &.{
         .rows = &.{ &.{"id,name,stock\n"}, &.{"1,anvil,3\n"}, &.{"2,\"rope, 10 m\",40\n"}, &.{"3,bell,0\n"} },
         .tag = "COPY 3",
     },
+    .{ .sql = "INSERT INTO jobs (task) VALUES ($1)", .parameter_type_ids = &.{text_id}, .tag = "INSERT 0 1", .writes = true },
+    .{
+        .sql = "SELECT 1 AS sent FROM pg_notify($1, $2)",
+        .parameter_type_ids = &.{ text_id, text_id },
+        .columns = &.{.{ .name = "sent", .type_id = int4_id }},
+        .rows = &.{&.{"\x00\x00\x00\x01"}},
+        .tag = "SELECT 1",
+        .notifies = .{ .channel = "jobs" },
+    },
+    .{
+        .sql = "DELETE FROM jobs WHERE id = (SELECT id FROM jobs ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING task",
+        .columns = &.{.{ .name = "task", .type_id = text_id }},
+        .rows = &.{&.{"send the welcome mail"}},
+        .tag = "DELETE 1",
+        .writes = true,
+    },
 };
 
 /// The lines that each program prints, in the order of the arguments. Two calls of `answer_later` can end in either
@@ -81,6 +100,8 @@ const outputs = [_][]const u8{
     "ada@example.com\n200 \nada@example.com\n200 \n",
     "advanced\n",
     "3 items loaded\nid,name,stock\n1,anvil,3\n2,\"rope, 10 m\",40\n3,bell,0\n",
+    // The script has one answer for each job that the program takes.
+    "send the welcome mail\nsend the welcome mail\n",
 };
 /// The program that finds its server by its name.
 const program_with_name = 1;
@@ -133,6 +154,7 @@ pub fn main(init: std.process.Init) !void {
     for ([_]usize{ record_place, advance_place, load_place }) |place| {
         if (server.database.committed[place] != 1) return error.NotCommittedOnce;
     }
+    if (server.database.committed[add_place] != jobs_count) return error.JobsNotAdded;
 }
 
 fn fill(pointer: *anyopaque, bytes: []u8) void {
