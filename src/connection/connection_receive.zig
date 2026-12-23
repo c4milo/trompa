@@ -66,7 +66,7 @@ fn take(self: *Connection, frame: *const wire.Frame) ?Event {
     const event = switch (message) {
         .notice_response => |*report| keep_warning(self, report),
         .parameter_status => |*setting| change_setting(self, setting),
-        .notification_response => if (self.start.stage == .authenticating) violate(self) else null,
+        .notification_response => if (self.phase == .starting and self.start.stage != .greeting) violate(self) else null,
         .error_response => |*report| on_error(self, report),
         else => if (self.phase == .starting) on_start(self, &message) else on_request(self, &message),
     };
@@ -100,6 +100,7 @@ fn on_start(self: *Connection, message: *const Message) ?Event {
         });
         return null;
     };
+    self.fill();
     if (!has_started) return null;
     self.phase = .ready;
     return .started;

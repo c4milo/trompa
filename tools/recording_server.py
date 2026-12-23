@@ -74,23 +74,24 @@ class Connection:
         self.socket.sendall(message("Q", string(sql)))
         return self.until(end)
 
-    def scram(self, sasl):
-        """Logs in with SCRAM-SHA-256 (RFC 7677), and gives the server's messages up to the last."""
-        assert b"SCRAM-SHA-256\0" in sasl
-        nonce = base64.b64encode(os.urandom(18)).decode()
-        first = "n=,r=" + nonce
-        opening = ("n,," + first).encode()
-        self.socket.sendall(message("p", string("SCRAM-SHA-256") + struct.pack(">i", len(opening)) + opening))
-        challenge = self.receive()
-        fields = dict(part.split("=", 1) for part in challenge[9:].decode().split(","))
-        salted = hashlib.pbkdf2_hmac("sha256", PASSWORD.encode(), base64.b64decode(fields["s"]), int(fields["i"]))
+    def scram(self, sasl, password=PASSWORD, entropy=None, header=b"n,,", end_point=b""):
+        """Logs in with SCRAM (RFC 7677). It gives what the client sends and the messages of the server, in turn."""
+        mechanism = "SCRAM-SHA-256-PLUS" if end_point else "SCRAM-SHA-256"
+        assert string(mechanism) in sasl
+        nonce = base64.b64encode(entropy or os.urandom(18))
+        first = b"n=,r=" + nonce
+        opening = header + first
+        self.socket.sendall(message("p", string(mechanism) + struct.pack(">i", len(opening)) + opening))
+        challenge_message = self.receive()
+        challenge = challenge_message[9:]
+        fields = dict(part.split(b"=", 1) for part in challenge.split(b","))
+        salted = hashlib.pbkdf2_hmac("sha256", password.encode(), base64.b64decode(fields[b"s"]), int(fields[b"i"]))
         key = hmac.digest(salted, b"Client Key", "sha256")
-        last = "c=biws,r=" + fields["r"]
-        signed = ",".join([first, challenge[9:].decode(), last]).encode()
-        signature = hmac.digest(hashlib.sha256(key).digest(), signed, "sha256")
-        proof = base64.b64encode(bytes(a ^ b for a, b in zip(key, signature))).decode()
-        self.socket.sendall(message("p", (last + ",p=" + proof).encode()))
-        return [challenge] + self.until("Z")
+        last = b"c=" + base64.b64encode(header + end_point) + b",r=" + fields[b"r"]
+        signature = hmac.digest(hashlib.sha256(key).digest(), b",".join([first, challenge, last]), "sha256")
+        last += b",p=" + base64.b64encode(bytes(a ^ b for a, b in zip(key, signature)))
+        self.socket.sendall(message("p", last))
+        return opening, challenge_message, last, self.receive()
 
 
 def ready(port, user="postgres", **parameters):
@@ -128,7 +129,7 @@ def server(programs):
             "-subj", "/CN=db.test", "-keyout", key, "-out", certificate)
         os.chmod(key, 0o600)
         with open(os.path.join(data, "pg_hba.conf"), "w") as rules:
-            rules.write("host all scram 127.0.0.1/32 scram-sha-256\nhost all all 127.0.0.1/32 trust\nhost replication all 127.0.0.1/32 trust\n")
+            rules.write("host all scram,scram_long 127.0.0.1/32 scram-sha-256\nhost all all 127.0.0.1/32 trust\nhost replication all 127.0.0.1/32 trust\n")
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]

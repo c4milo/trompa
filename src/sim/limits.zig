@@ -10,6 +10,12 @@ pub const steps_max: usize = 2 * stream_bytes_max;
 pub const statements_max: usize = 32;
 pub const statement_name_bytes_max: usize = 63;
 
+/// The longest text of a login that the server builds, the digits of its count, and the shortest nonce that
+/// it takes.
+pub const login_text_bytes_max: usize = 1024;
+pub const count_digits_max: usize = 10;
+pub const nonce_bytes_least: usize = 18;
+
 /// The most answers of a script.
 pub const answers_max: usize = 64;
 

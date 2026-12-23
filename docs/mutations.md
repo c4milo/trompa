@@ -161,6 +161,40 @@ Run on 2026-12-22, with `zig build test-sim`. Each one was caught.
 | S27 | `server.zig` | the refusal of a COPY makes a query wait for a Sync | "the simulated server answers as PostgreSQL does" |
 | S28 | `server.zig` | the server sends nothing between its messages | "a server that changes its encoding loses the session" |
 
+## scram
+
+Run on 2026-12-22, with `zig build test-scram`, and from L21 on with `zig build test-connection_test`. Each
+one was caught.
+
+| Id | File | Change | The test that fails |
+| --- | --- | --- | --- |
+| L1 | `exchange.zig` | any signature of the server is taken | "a server without the keys of the password is refused, and its keys are not kept" |
+| L2 | `exchange.zig` | the nonce of another login is taken | "the server's first message must answer this client, within the limits of the program" |
+| L3 | `exchange.zig` | a server that adds nothing to the nonce is taken | "the server's first message must answer this client, within the limits of the program" |
+| L4 | `exchange.zig` | any low count of iterations is taken | "the server's first message must answer this client, within the limits of the program" |
+| L5 | `exchange.zig` | a server chooses how long the client works | "the server's first message must answer this client, within the limits of the program" |
+| L6 | `exchange.zig` | the client does not say that it could bind the login | "the login is bound when both sides can, and says so when the server does not offer it" |
+| L7 | `exchange.zig` | a program that needs the binding logs in without it | "the login is bound when both sides can, and says so when the server does not offer it" |
+| L8 | `exchange.zig` | the hash of the certificate is not in the proof | "trompa sends what a server of PostgreSQL accepted, and takes the server's proof" |
+| L9 | `exchange.zig` | the keys stay in memory after the login | "no secret is left after a login" |
+| L10 | `exchange.zig` | a refusal of the server is read as a signature | "a server without the keys of the password is refused, and its keys are not kept" |
+| L11 | `exchange.zig` | the next login derives its keys again | "trompa sends what a server of PostgreSQL accepted, and takes the server's proof" |
+| L12 | `exchange.zig` | a password with a control character is taken | "a password is printable ASCII, up to its limit" |
+| L13 | `keys.zig` | one step runs each iteration | "trompa sends what a server of PostgreSQL accepted, and takes the server's proof" |
+| L14 | `keys.zig` | one iteration too many | "trompa sends what a server of PostgreSQL accepted, and takes the server's proof" |
+| L15 | `keys.zig` | the cache gives keys of another count | "the cache gives its keys for the same salt and count alone" |
+| L16 | `keys.zig` | the cache keeps its keys after the password changes | "the cache gives its keys for the same salt and count alone" |
+| L17 | `hmac.zig` | a key of one block is hashed | "a signature is that of stdx, for a key of any length and a message in any parts" |
+| L18 | `server_message.zig` | a nonce holds any byte | "a first message that breaks its form is refused" |
+| L19 | `server_message.zig` | an attribute has no value | "a first message that breaks its form is refused" |
+| L20 | `server_message.zig` | a count starts with a zero | "a first message that breaks its form is refused" |
+| L21 | `session_start.zig` | AuthenticationOk ends the login before the server's proof | "a server that proves nothing starts no session, and gets no request" |
+| L22 | `session_start.zig` | the server sends the messages of the login in any order | "a login whose bytes changed on their way starts no session" |
+| L23 | `session_start.zig` | a program with no password takes any question as a login | "a server that proves nothing starts no session, and gets no request" |
+| L24 | `session_start.zig` | a message during the work on the keys is dropped | "a login takes each message in its place alone" |
+| L25 | `connection.zig` | a message of the login that has no room is lost | "a login is bound over TLS, and an output with little room changes nothing" |
+| L26 | `session_start.zig` | a server that asks for the password in cleartext gets no answer | "a server that proves nothing starts no session, and gets no request" |
+
 ## connection
 
 Run on 2026-12-22, with `zig build test-connection` and `zig build test-connection_test`. Each one was
@@ -224,6 +258,10 @@ Run on 2026-12-22, with `zig build verify -- <proof>`. Each one was caught.
 | P14 | `connection/progress.zig` | a script that rolled back a part of itself says `committed` | `proof_an_end_claims_only_what_the_server_showed` |
 | P15 | `connection/progress.zig` | a statement whose COMMIT went out says `not_committed` at a loss | `proof_a_lost_connection_claims_only_what_the_server_showed` |
 | P16 | `connection/progress.zig` | an empty query is taken after an error | `proof_nothing_but_the_end_follows_an_error` |
+| P17 | `scram/server_message.zig` | a value holds the comma after it | `proof_a_value_ends_at_a_comma_or_at_the_end` |
+| P18 | `scram/server_message.zig` | the last attribute needs a comma after it | `proof_the_first_message_is_read_in_its_bytes` |
+| P19 | `scram/server_message.zig` | an attribute has no value | `proof_the_final_message_is_read_in_its_bytes` |
+| P20 | `scram/server_message.zig` | the count multiplies with no check | `proof_a_count_never_overflows` |
 
 Run them in the tree itself. In a copy of the tree with its `.zig-cache`, Zig can find the first tree's
 files, and the proof then passes.

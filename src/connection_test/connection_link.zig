@@ -4,9 +4,11 @@ const std = @import("std");
 const testing = std.testing;
 const connection = @import("connection");
 const core = @import("core");
+const scram = @import("scram");
 const sim = @import("sim");
 const fixtures = @import("fixtures.zig");
 const limits = @import("limits.zig");
+const test_crypto = @import("test_crypto.zig");
 const Connection = connection.Connection;
 const Scenario = fixtures.Scenario;
 
@@ -26,6 +28,8 @@ pub const Options = struct {
     to_server: sim.Stream = .{},
     to_client: sim.Stream = .{},
     server: sim.server.Options = .{},
+    /// Null for a program that takes a server with no login.
+    login: ?Login = null,
     /// Whether the requests of a transaction go out together.
     is_pipelined: bool = false,
     output_bytes: usize = limits.output_bytes_max,
@@ -35,6 +39,15 @@ pub const Options = struct {
     changes: []const Change = &.{},
 
     pub const Change = struct { at: usize, with: u8 };
+
+    /// What a program knows of the login. Its count of iterations is low, because each test logs in again.
+    pub const Login = struct {
+        password: []const u8,
+        channel: scram.Channel = .cleartext,
+        is_binding_required: bool = false,
+        iterations_min: u32 = 1,
+        entropy: [scram.constants.entropy_bytes]u8 = @splat(1),
+    };
 };
 
 pub const Link = struct {
@@ -43,6 +56,8 @@ pub const Link = struct {
     database: sim.Database = .{},
     server: sim.Server = undefined,
     connection: Connection = undefined,
+    exchange: scram.Exchange = undefined,
+    key_cache: scram.KeyCache = .{},
     input: [input_bytes]u8 = undefined,
     output: [limits.output_bytes_max]u8 = undefined,
     now_ns: u64 = 0,
@@ -61,7 +76,7 @@ pub const Link = struct {
         self.* = .{ .scenario = scenario, .options = options.* };
         self.server.init(&fixtures.answers, &self.database, options.server);
         self.connection = .init(&.{ .input = &self.input, .output = self.output[0..self.options.output_bytes], .statements = &fixtures.statements });
-        try self.connection.open(&.{ .user = "app" });
+        try self.connection.open(&.{ .login = self.login(), .user = "app" });
         for (0..limits.rounds_max) |_| {
             const has_sent = self.move_to_server();
             const has_received = self.move_to_client();
@@ -70,6 +85,20 @@ pub const Link = struct {
             if (!has_sent and !has_received and !has_event and !self.pass_time()) return error.Stuck;
         } else return error.TooManyRounds;
         self.end_server();
+    }
+
+    fn login(self: *Link) connection.Login {
+        const known = self.options.login orelse return .trust;
+        self.exchange = .init(&.{
+            .crypto = test_crypto.context(),
+            .password = known.password,
+            .cache = &self.key_cache,
+            .channel = known.channel,
+            .is_binding_required = known.is_binding_required,
+            .iterations_min = known.iterations_min,
+            .entropy = known.entropy,
+        });
+        return .{ .scram = &self.exchange };
     }
 
     pub fn is_done(self: *const Link) bool {
@@ -106,7 +135,8 @@ pub const Link = struct {
     }
 
     fn take_events(self: *Link) !bool {
-        var has_event = false;
+        var has_event = self.connection.is_deriving();
+        if (has_event) self.connection.derive();
         // An event takes a byte of the stream at least, or it ends a request.
         for (0..limits.rounds_max) |_| {
             const event = self.connection.next() orelse break;

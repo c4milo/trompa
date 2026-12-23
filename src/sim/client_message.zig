@@ -107,6 +107,19 @@ pub fn parse_request(message: []const u8) Error!Request {
     return request;
 }
 
+/// The client's part of a login: the mechanism in the first message alone, and the message of SCRAM.
+pub const Sasl = struct { mechanism: []const u8 = "", data: []const u8 };
+
+pub fn parse_sasl(message: []const u8, is_first: bool) Error!Sasl {
+    if (message[0] != 'p') return error.Malformed;
+    var reader = Reader.init(message[constants.header_bytes..]);
+    if (!is_first) return .{ .data = reader.rest() };
+    const mechanism = try reader.string();
+    const data = try reader.value() orelse return error.Malformed;
+    try reader.finish();
+    return .{ .mechanism = mechanism, .data = data };
+}
+
 fn parse_parse(reader: *Reader) Error!Request.Parse {
     const name = try reader.string();
     const sql = try reader.string();

@@ -11,3 +11,6 @@ pub const changes_max: usize = 3;
 
 /// The output of a connection. It holds each request of a scenario at once.
 pub const output_bytes_max: usize = 1024;
+
+/// The input of a connection that only logs in.
+pub const login_input_bytes_max: usize = 256;

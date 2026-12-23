@@ -38,11 +38,13 @@ pub fn run_seed(seed: u64) !void {
     var changes: [limits.changes_max]Options.Change = undefined;
     for (&changes) |*change| change.* = .{ .at = draw(&state, stream_bytes), .with = @intCast(draw(&state, std.math.maxInt(u8))) };
     const is_changed = draw_bool(&state);
+    const logs_in = draw_bool(&state);
     var link: Link = undefined;
     link.run(scenario, &.{
         .to_server = draw_stream(&state),
         .to_client = draw_stream(&state),
-        .server = .{ .interruption = interruptions[draw(&state, interruptions.len)] },
+        .server = .{ .interruption = interruptions[draw(&state, interruptions.len)], .login = if (logs_in) .{ .password = "pencil" } else null },
+        .login = if (logs_in) .{ .password = "pencil" } else null,
         .is_pipelined = draw_bool(&state),
         .is_sent_late = draw_bool(&state),
         .changes = if (is_changed) &changes else &.{},

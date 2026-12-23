@@ -34,6 +34,14 @@ pub fn authentication_ok(writer: *Writer) Error!void {
     end(writer, message);
 }
 
+/// Any other "Authentication*" message: its number, and then its own bytes.
+pub fn authentication(writer: *Writer, kind: u32, data: []const u8) Error!void {
+    const message = try begin(writer, 'R');
+    try writer.int(u32, kind);
+    try writer.put(data);
+    end(writer, message);
+}
+
 pub fn negotiate_protocol_version(writer: *Writer, version: u32) Error!void {
     const message = try begin(writer, 'v');
     try writer.int(u32, version);

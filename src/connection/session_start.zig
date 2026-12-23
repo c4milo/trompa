@@ -1,13 +1,24 @@
 //! The start of a session: what the client asks for, and what the server says before its first
-//! "ReadyForQuery" (docs/design.md §6). Step 6 adds SCRAM here.
+//! "ReadyForQuery" (docs/design.md §6 and §10).
 const std = @import("std");
 const assert = std.debug.assert;
 const core = @import("core");
 const wire = @import("wire");
 const limits = @import("limits.zig");
+const scram = @import("scram");
+const Authentication = wire.authentication.Authentication;
 const Setting = wire.session.Setting;
 
+/// How the client and the server prove who they are.
+pub const Login = union(enum) {
+    /// The server takes the user with no question. The program writes this word itself.
+    trust,
+    /// The memory of one login. The caller keeps it until the session has started or closed.
+    scram: *scram.Exchange,
+};
+
 pub const Options = struct {
+    login: Login,
     user: []const u8,
     /// Null for the database that has the name of the user.
     database: ?[]const u8 = null,
@@ -22,7 +33,7 @@ pub const Options = struct {
 pub const Refusal = enum {
     /// The server broke the protocol.
     protocol,
-    /// The server asks for a login that the program does not allow.
+    /// The server asks for a login that the program does not allow, or it did not prove itself.
     authentication,
     /// The server speaks only a version that the program does not allow.
     version,
@@ -75,16 +86,23 @@ pub const StoredKey = struct {
 };
 
 pub const SessionStart = struct {
-    stage: enum { authenticating, greeting, started } = .authenticating,
+    /// `challenged`, `deriving`, `proved` and `verified` are the steps of SCRAM (RFC 5802 §5).
+    stage: enum { authenticating, challenged, deriving, proved, verified, greeting, started } = .authenticating,
+    login: Login = .trust,
+    /// A message of the login that waits for room in the output.
+    due: ?Due = null,
     protocol_min: u32 = wire.constants.protocol_3_0,
     version: u32 = wire.constants.protocol_3_2,
     refusal: Refusal = .protocol,
+
+    const Due = struct { mechanism: ?scram.Mechanism, data: []const u8 };
 
     /// Writes the startup message. The caller gives texts with no zero byte, and an output with room.
     pub fn write(self: *SessionStart, writer: *core.Writer, options: *const Options) core.Writer.StringError!void {
         assert(options.user.len > 0);
         assert(options.protocol_min <= self.version);
         self.protocol_min = options.protocol_min;
+        self.login = options.login;
         var digits: [limits.timeout_digits_max]u8 = undefined;
         const timeout = std.fmt.bufPrint(&digits, "{d}", .{options.statement_timeout_ms}) catch unreachable;
         const settings = [_]Setting{
@@ -97,22 +115,62 @@ pub const SessionStart = struct {
         return wire.client.startup(writer, self.version, &settings);
     }
 
+    /// Writes the next message of the login, when there is one.
+    pub fn write_due(self: *SessionStart, writer: *core.Writer) core.Writer.Error!void {
+        const due = self.due orelse return;
+        if (due.mechanism) |mechanism| {
+            const name = switch (mechanism) {
+                .scram_sha_256 => wire.constants.mechanism_scram_sha_256,
+                .scram_sha_256_plus => wire.constants.mechanism_scram_sha_256_plus,
+            };
+            wire.client.sasl_initial_response(writer, name, due.data) catch |err| switch (err) {
+                error.NoSpaceLeft => return error.NoSpaceLeft,
+                error.ZeroByteInText => unreachable,
+            };
+        } else try wire.client.sasl_response(writer, due.data);
+        self.due = null;
+    }
+
+    /// Runs one step of the login's keys. The caller calls it while the stage is `deriving`.
+    pub fn derive(self: *SessionStart) void {
+        assert(self.stage == .deriving);
+        const exchange = self.login.scram;
+        exchange.advance();
+        if (!exchange.is_deriving()) self.prove();
+    }
+
+    fn prove(self: *SessionStart) void {
+        self.due = .{ .mechanism = null, .data = self.login.scram.write_final() };
+        self.stage = .proved;
+    }
+
+    /// Lets go of the caller's memory, and leaves no secret in it.
+    pub fn forget_login(self: *SessionStart) void {
+        if (self.login == .scram) self.login.scram.wipe();
+        self.login = .trust;
+        self.due = null;
+    }
+
     /// Takes a message that is no error, notice or setting. `true` says that the session has started.
     pub fn receive(self: *SessionStart, message: *const wire.Message, key: *StoredKey) Error!bool {
         switch (self.stage) {
             .authenticating => switch (message.*) {
                 .negotiate_protocol_version => |*negotiation| try self.negotiate(negotiation),
-                .authentication => |*authentication| {
-                    if (authentication.* != .ok) return self.refuse(.authentication);
-                    self.stage = .greeting;
-                },
+                .authentication => |*authentication| try self.authenticate(authentication),
                 else => return self.refuse(.protocol),
             },
+            .challenged, .proved, .verified => switch (message.*) {
+                .authentication => |*authentication| try self.authenticate(authentication),
+                else => return self.refuse(.protocol),
+            },
+            // The server waits for the client's proof.
+            .deriving => return self.refuse(.protocol),
             .greeting => switch (message.*) {
                 .backend_key_data => |*data| key.store(data),
                 .ready_for_query => |status| {
                     if (status != .idle) return self.refuse(.protocol);
                     self.stage = .started;
+                    self.forget_login();
                     return true;
                 },
                 else => return self.refuse(.protocol),
@@ -120,6 +178,47 @@ pub const SessionStart = struct {
             .started => unreachable,
         }
         return false;
+    }
+
+    /// Takes the next message of the login. "AuthenticationOk" ends it only after the server's proof.
+    fn authenticate(self: *SessionStart, authentication: *const Authentication) Error!void {
+        if (self.login == .trust) {
+            if (authentication.* != .ok) return self.refuse(.authentication);
+            self.stage = .greeting;
+            return;
+        }
+        const expected: @FieldType(SessionStart, "stage") = switch (authentication.*) {
+            .sasl => .authenticating,
+            .sasl_continue => .challenged,
+            .sasl_final => .proved,
+            .ok => .verified,
+            .unsupported => return self.refuse(.authentication),
+        };
+        if (self.stage != expected) return self.refuse(if (authentication.* == .ok) .authentication else .protocol);
+        self.log_in(self.login.scram, authentication) catch |err| return self.refuse(switch (err) {
+            error.Malformed => .protocol,
+            error.Refused => .authentication,
+        });
+    }
+
+    fn log_in(self: *SessionStart, exchange: *scram.Exchange, authentication: *const Authentication) scram.Error!void {
+        switch (authentication.*) {
+            .sasl => |*offer| {
+                const mechanism = try exchange.choose(.{ .plain = offer.scram_sha_256, .plus = offer.scram_sha_256_plus });
+                self.due = .{ .mechanism = mechanism, .data = exchange.write_first() };
+                self.stage = .challenged;
+            },
+            .sasl_continue => |data| {
+                try exchange.take_first(data);
+                if (exchange.is_deriving()) self.stage = .deriving else self.prove();
+            },
+            .sasl_final => |data| {
+                try exchange.take_final(data);
+                self.stage = .verified;
+            },
+            .ok => self.stage = .greeting,
+            .unsupported => unreachable,
+        }
     }
 
     /// The server speaks an older version. It names no option, because trompa sends none.
@@ -160,7 +259,7 @@ test "the startup message asks for version 3.2, the user, UTF-8 and the timeout"
     var buffer: [longest_bytes]u8 = undefined;
     var writer: core.Writer = .init(&buffer);
     var start: SessionStart = .{};
-    try start.write(&writer, &.{ .user = "app", .statement_timeout_ms = std.math.maxInt(u32) });
+    try start.write(&writer, &.{ .login = .trust, .user = "app", .statement_timeout_ms = std.math.maxInt(u32) });
     const expected = "\x00\x00\x00\x63\x00\x03\x00\x02user\x00app\x00database\x00app\x00client_encoding\x00UTF8\x00" ++
         "application_name\x00\x00statement_timeout\x004294967295\x00\x00";
     try testing.expectEqualStrings(expected, writer.written());

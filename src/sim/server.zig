@@ -11,6 +11,7 @@ const constants = @import("constants.zig");
 const limits = @import("limits.zig");
 const run = @import("server_run.zig");
 const script_module = @import("script.zig");
+const server_login = @import("server_login.zig");
 const server_message = @import("server_message.zig");
 const Answer = script_module.Answer;
 const Database = script_module.Database;
@@ -25,6 +26,8 @@ pub const Options = struct {
     /// Messages that the server sends before each of its own, once the session has started. A server can
     /// send a notice, a setting or a notification between any two messages.
     interruption: []const u8 = "",
+    /// Null for a server that takes each login.
+    login: ?server_login.Options = null,
 };
 
 /// A text that the server keeps after the message that held it.
@@ -50,7 +53,7 @@ pub const Server = struct {
     script: []const Answer,
     database: *Database,
     options: Options,
-    phase: enum { opening, ready, copying, ended } = .opening,
+    phase: enum { opening, login_first, login_final, ready, copying, ended } = .opening,
     /// What the client did that a real client must not do. A test expects null.
     violation: ?[]const u8 = null,
 
@@ -58,7 +61,13 @@ pub const Server = struct {
     input_len: usize = 0,
     output: [limits.stream_bytes_max]u8 = undefined,
     output_len: usize = 0,
+    /// The bytes of the output that the caller has taken.
+    taken: usize = 0,
+    /// The bytes up to the end of "AuthenticationOk".
+    login_bytes: usize = 0,
 
+    login: server_login.Login = undefined,
+    client_encoding: Name = .init("UTF8"),
     prepared: [limits.statements_max]Prepared = undefined,
     prepared_count: usize = 0,
     portal: ?run.Command = null,
@@ -123,6 +132,7 @@ pub const Server = struct {
         @memcpy(buffer[0..count], self.output[0..count]);
         std.mem.copyForwards(u8, &self.output, self.output[count..self.output_len]);
         self.output_len -= count;
+        self.taken += count;
         return buffer[0..count];
     }
 
@@ -166,6 +176,7 @@ pub const Server = struct {
             const opening = client_message.parse_opening(message) catch return self.fault("an opening is malformed");
             return self.open(&opening);
         }
+        if (self.phase == .login_first or self.phase == .login_final) return self.log_in(message);
         const request = client_message.parse_request(message) catch return self.fault("a request is malformed");
         if (self.phase == .copying) return self.copy(&request);
         if (request == .terminate) return self.end_session();
@@ -197,8 +208,47 @@ pub const Server = struct {
             if (milliseconds > 0) self.statement_timeout_ns = milliseconds * constants.nanoseconds_per_millisecond;
         }
         if (startup.version > self.options.version_max) self.send(server_message.negotiate_protocol_version, .{self.options.version_max});
+        if (startup.setting("client_encoding")) |encoding| self.client_encoding = .init(encoding);
+        const login = self.options.login orelse return self.greet();
+        switch (login.fault) {
+            .asks_nothing => return self.greet(),
+            .asks_cleartext => return self.send(server_message.authentication, .{ constants.authentication_cleartext, "" }),
+            else => {},
+        }
+        self.login = .{ .options = login };
+        self.phase = .login_first;
+        const offer = if (login.end_point == null) constants.mechanism ++ "\x00\x00" else constants.mechanism_plus ++ "\x00" ++ constants.mechanism ++ "\x00\x00";
+        self.send(server_message.authentication, .{ constants.authentication_sasl, offer });
+    }
+
+    /// Takes a "SASLInitialResponse" or a "SASLResponse".
+    fn log_in(self: *Server, message: []const u8) void {
+        const response = client_message.parse_sasl(message, self.phase == .login_first) catch return self.fault("a login is malformed");
+        self.answer_login(&response) catch |err| switch (err) {
+            error.Fault => self.fault("a login breaks RFC 5802"),
+            error.Password => run.fail(self, &.{ .severity = .fatal, .code = "28P01", .message = "password authentication failed" }),
+        };
+    }
+
+    fn answer_login(self: *Server, response: *const client_message.Sasl) server_login.Error!void {
+        if (self.phase == .login_first) {
+            const first = try self.login.answer_first(response.mechanism, response.data);
+            self.phase = .login_final;
+            return self.send(server_message.authentication, .{ constants.authentication_sasl_continue, first });
+        }
+        var final: server_login.Text = .{};
+        try self.login.answer_final(response.data, &final);
+        if (self.login.options.fault != .proves_nothing) {
+            self.send(server_message.authentication, .{ constants.authentication_sasl_final, final.view() });
+        }
+        self.greet();
+    }
+
+    /// The login is done. The server says who it is, and that it is ready.
+    fn greet(self: *Server) void {
         self.send(server_message.authentication_ok, .{});
-        self.send(server_message.parameter_status, .{ "client_encoding", startup.setting("client_encoding") orelse "UTF8" });
+        self.login_bytes = self.taken + self.output_len;
+        self.send(server_message.parameter_status, .{ "client_encoding", self.client_encoding.bytes[0..self.client_encoding.len] });
         self.send(server_message.parameter_status, .{ "in_hot_standby", if (self.options.is_standby) "on" else "off" });
         self.send(server_message.parameter_status, .{ "default_transaction_read_only", "off" });
         self.send(server_message.backend_key_data, .{ self.options.process_id, self.options.secret });
@@ -314,7 +364,10 @@ pub const Server = struct {
 
     pub fn send(self: *Server, write: anytype, arguments: anytype) void {
         var writer: core.Writer = .{ .buffer = &self.output, .index = self.output_len };
-        if (self.phase != .opening) writer.put(self.options.interruption) catch unreachable;
+        switch (self.phase) {
+            .opening, .login_first, .login_final => {},
+            .ready, .copying, .ended => writer.put(self.options.interruption) catch unreachable,
+        }
         @call(.auto, write, .{&writer} ++ arguments) catch unreachable;
         self.output_len = writer.index;
     }

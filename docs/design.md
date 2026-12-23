@@ -120,7 +120,7 @@ The build declares each module with its imports, so the build enforces the direc
 | `tls` | `core`, `stdx` | one TLS session over the connection's buffers, and the certificate's binding |
 | `connection` | `core`, `wire`, `value`, `scram`, `tls` | the state machine of §6 |
 | `pool` | all of the above | connections, request slots, transactions, deadlines, reconnects |
-| `sim` | `core`, `wire` | the simulated server and its script, for tests alone |
+| `sim` | `core`, `wire`, `stdx` | the simulated server and its script, for tests alone |
 | `connection_test` | `connection`, `sim`, and what they import | the tests that join a connection with the simulated server |
 
 - `src/trompa.zig` is the root. It exports names and no files, and a test lists each name.
@@ -904,8 +904,9 @@ Rules:
 - `AuthenticationOk` before the server's signature is checked closes the connection. So a false server
   cannot skip the password. `auth = .trust` is the only way to accept no authentication.
 - MD5 and cleartext requests close the connection, and nothing is sent.
-- The iteration count must be from 4,096, which RFC 7677 §4 asks for, to `scram_iterations_max`.
-- The key is derived in steps of `scram_steps_per_turn` iterations, about 0.25 ms each on the machine
+- The iteration count must be from 4,096, which RFC 7677 §4 asks for, to `iterations_max`.
+- The pool draws 18 bytes for the nonce of each login from the random source of `crypto`.
+- The key is derived in steps of `step_iterations_max` iterations, about 0.25 ms each on the machine
   of §2. The loop serves other work between two steps.
 - The pool keeps the client's and the server's key for one salt and count, not the password's own
   derived key. A reconnect then costs no PBKDF2. `set_password` and `deinit` wipe them.
@@ -967,9 +968,10 @@ measured, unless the reason says otherwise.
 | `password_bytes_max` | 1,024 | |
 | `error_field_bytes_max` | 512 | each text field of a server error, then cut |
 | `cancel_key_bytes_max` | 256 | the protocol's documentation, version 3.2 |
-| `sasl_message_bytes_max` | 2,048 | PostgreSQL's own messages are far shorter |
-| `scram_iterations_min`, `_max` | 4,096 and 100,000, options | RFC 7677 §4; about 96 ms of CPU in all, measured in §2 |
-| `scram_steps_per_turn` | 256 | about 0.25 ms, computed from §2 |
+| `scram`'s `message_bytes_max` | 2,048 | PostgreSQL's own messages are far shorter |
+| `nonce_bytes_max`, `salt_bytes_max` | 256, 128 | PostgreSQL's have 48 characters and 16 bytes |
+| `scram`'s `iterations_min`, `_max` | 4,096 and 100,000, options | RFC 7677 §4; about 96 ms of CPU in all, measured in §2 |
+| `step_iterations_max` | 256 | one step of the login's key: about 0.25 ms, computed from §2 |
 | `connect_ns` | 5 s, option | for each address |
 | `startup_ns` | 10 s, option | from the TCP connection to `idle` |
 | `cancel_wait_ns` | 5 s, option | then the connection is closed |
@@ -988,12 +990,14 @@ of the message before it. That is one copy for each byte, and rows are read in p
 
 ## 13. Tests and proofs
 
-- **The simulated server.** `sim` holds a server of the protocol, with TLS and SCRAM from stdx's
-  server side, on a virtual clock and one seed. It runs a script: rows, errors, notices, delays, and
-  an end at any point.
+- **The simulated server.** `sim` holds a server of the protocol on a virtual clock and one seed. It runs a
+  script: rows, errors, notices, delays, and an end at any point. Its SCRAM is apart from the client's,
+  over stdx's hashes, and it can play a server that does not know the password. Its TLS is stdx's server
+  side.
 - **Recorded conversations.** A test that trusts a wrong model of the server proves nothing. So a script
   records conversations with a real PostgreSQL: errors, transactions, deferred checks, timeouts, cancels
-  and a COPY. The simulated server must send the same messages, and commit the same change.
+  and a COPY. The simulated server must send the same messages, and commit the same change. Another script
+  records logins. With the same random bytes, trompa must send what the real server accepted.
 - **Every byte.** Each script runs once for each position in the stream, cut there into two reads. It
   runs again with the stream ended there. The simulated server knows whether it committed, and the
   test compares that with the outcome of §7. `unknown` is allowed, and a false claim is not.
@@ -1071,7 +1075,8 @@ Each step ends when its gate passes. `zig build test` runs the lint first in eve
 5. **`connection`, in cleartext.** Start, simple requests, errors, batches and transactions. Gate: the
    every-byte test, each row of §6 and §7, and sapo's proof of the state machine. Done on 2026-12-22.
    The pool uses it, so the root exports only `Outcome`, `Cause` and `ServerError` from it.
-6. **`scram`.** Gate: the example of RFC 7677 §3, a wrong server signature, and each limit.
+6. **`scram`.** Gate: the example of RFC 7677 §3, a wrong server signature, and each limit. Done on
+   2026-12-22. It also sends what a PostgreSQL 16 server accepted, with and without the binding.
 7. **`tls`.** The session, the binding and direct TLS. Gate: the every-byte test over TLS, and each bad
    certificate of a table is refused.
 8. **`pool`.** The queue, transactions, deadlines, cancel, probes, backoff and endpoints. Gate: random

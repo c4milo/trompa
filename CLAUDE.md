@@ -112,4 +112,6 @@ consumer alone.
   each message from a real server. Run it as a user that is not root.
 - `python3 tools/record_conversations.py <PostgreSQL's bin directory> <directory>`: records the
   conversations that `sim` must answer as a real server does. The files go in `src/sim/`.
+- `python3 tools/record_logins.py <PostgreSQL's bin directory> > src/scram/recorded_logins.zig`: records
+  logins with SCRAM, which trompa must repeat byte for byte. Run `zig fmt` after each recorder.
 - `-Drelease` builds ReleaseSafe. The build offers no other release mode, because assertions stay on.

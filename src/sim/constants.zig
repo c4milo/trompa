@@ -16,6 +16,21 @@ pub const kind_statement: u8 = 'S';
 pub const kind_portal: u8 = 'P';
 pub const refuse_tls: u8 = 'N';
 
+/// What a client and a server say in a login (protocol.sgml, "AuthenticationSASL"; RFC 5802 §7).
+pub const authentication_cleartext: u32 = 3;
+pub const authentication_sasl: u32 = 10;
+pub const authentication_sasl_continue: u32 = 11;
+pub const authentication_sasl_final: u32 = 12;
+pub const mechanism: []const u8 = "SCRAM-SHA-256";
+pub const mechanism_plus: []const u8 = "SCRAM-SHA-256-PLUS";
+pub const header_unbound: []const u8 = "n,,";
+pub const header_not_offered: []const u8 = "y,,";
+pub const header_bound: []const u8 = "p=tls-server-end-point,,";
+pub const first_start: []const u8 = "n=,r=";
+
+/// The count of a server that a test logs in to. PostgreSQL's is 4,096, which takes long at each byte.
+pub const login_iterations: u32 = 2;
+
 pub const nanoseconds_per_millisecond: u64 = 1_000_000;
 pub const decimal: u8 = 10;
 pub const state_code_bytes: usize = 5;

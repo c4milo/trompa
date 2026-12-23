@@ -19,9 +19,9 @@ def record_start(port, found):
     found["negotiate_protocol_version"] = connection.receive()
     sasl = connection.receive()
     found["authentication_sasl"] = sasl
-    messages = connection.scram(sasl)
-    found["authentication_sasl_continue"], found["authentication_sasl_final"] = messages[:2]
-    found["authentication_ok"] = messages[2]
+    _, found["authentication_sasl_continue"], _, found["authentication_sasl_final"] = connection.scram(sasl)
+    messages = connection.until("Z")
+    found["authentication_ok"] = messages[0]
     found["parameter_status"] = first(messages, "S")
     found["backend_key_data"] = first(messages, "K")
     found["ready_for_query_idle"] = messages[-1]

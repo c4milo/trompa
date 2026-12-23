@@ -7,16 +7,23 @@ pub const client_message = @import("client_message.zig");
 pub const script = @import("script.zig");
 pub const server_message = @import("server_message.zig");
 pub const server = @import("server.zig");
+pub const server_login = @import("server_login.zig");
 pub const stream = @import("stream.zig");
 pub const Answer = script.Answer;
 pub const Database = script.Database;
 pub const Server = server.Server;
 pub const Stream = stream.Stream;
 
+comptime {
+    // This runs the comptime block of stdx's module, which defines the hook that its C calls.
+    _ = @import("stdx").crypto;
+}
+
 test {
     _ = client_message;
     _ = server_message;
     _ = server;
+    _ = server_login;
     _ = stream;
     _ = @import("server_run.zig");
     _ = @import("server_recording_test.zig");

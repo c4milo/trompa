@@ -25,6 +25,7 @@ pub const Part = request_module.Part;
 pub const Request = request_module.Request;
 pub const Rows = @import("rows.zig").Rows;
 pub const ServerError = server_error.ServerError;
+pub const Login = session_start.Login;
 pub const StartOptions = session_start.Options;
 
 /// Why a connection takes no more requests.
@@ -96,7 +97,7 @@ pub const Pending = struct {
 pub const Options = struct {
     /// The longest message that is kept whole is as long as `input`.
     input: []u8,
-    /// It holds the startup message, and the longest statement with its parameters and
+    /// It holds the startup message, each message of a login, and the longest statement with its parameters and
     /// `limits.statement_overhead_bytes_max`.
     output: []u8,
     statements: []const value.Description,
@@ -180,6 +181,19 @@ pub const Connection = struct {
         return last.is_in_transaction and last.kind == .statements and request.is_in_transaction and request.begin == null;
     }
 
+    /// Whether the login has work that waits for `derive`, and for nothing else.
+    pub fn is_deriving(self: *const Connection) bool {
+        return self.phase == .starting and self.start.stage == .deriving;
+    }
+
+    /// Runs one step of the keys of the login, about 0.25 ms. The caller serves its other connections between
+    /// two steps.
+    pub fn derive(self: *Connection) void {
+        assert(self.is_deriving());
+        self.start.derive();
+        self.fill();
+    }
+
     /// Whether the session has ended all its requests and can take one.
     pub fn is_idle(self: *const Connection) bool {
         return self.phase == .ready and self.queue_count == 0;
@@ -234,6 +248,7 @@ pub const Connection = struct {
         if (self.phase == .closing or self.phase == .closed) return;
         self.phase = .closing;
         self.close_cause = cause;
+        self.start.forget_login();
     }
 
     /// The next event, or null when the connection waits for the socket or for a request.
@@ -334,10 +349,13 @@ pub const Connection = struct {
 
     /// Writes what the output has room for. A request waits here while the one before it is described.
     pub fn fill(self: *Connection) void {
-        if (self.phase != .ready) return;
         var writer: core.Writer = .{ .buffer = self.output, .index = self.output_end };
-        // What has no room waits for `sent`. An empty output has room for each statement.
-        self.write_all(&writer) catch assert(writer.index > 0);
+        // What has no room waits for `sent`. An empty output has room for each statement and for a login.
+        switch (self.phase) {
+            .starting => self.start.write_due(&writer) catch assert(writer.index > 0),
+            .ready => self.write_all(&writer) catch assert(writer.index > 0),
+            .closing, .closed => return,
+        }
         self.output_end = writer.index;
     }
 
