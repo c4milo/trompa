@@ -215,6 +215,8 @@ pub fn ClientWithTag(comptime options: trompa.PoolOptions, comptime tag: u16) ty
             return self.internal.pool.set_password(password);
         }
 
+        /// What the connections and the requests do, as of the last `drive`. What `apply` took since then is not in it, so
+        /// a loop that waits for a status reads it after `drive` and before the tick.
         pub fn status(self: *const Self) trompa.Status {
             return self.internal.pool.status();
         }
