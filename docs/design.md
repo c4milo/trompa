@@ -377,6 +377,27 @@ and `constraint`. Each is a slice into the pool, cut at its limit, with a flag t
 `detail` and `message` can hold values from the table. trompa logs nothing, and its documentation
 warns a program that logs them.
 
+### A `postgres://` URL
+
+```zig
+pub const ConnectionUrl = struct {
+    pub fn parse(text: []const u8, buffer: []u8) Error!ConnectionUrl;
+    pub fn config(url: *const ConnectionUrl, anchors: []const tls.Anchor) Config;
+};
+```
+
+1. The URL has the form of libpq: `postgres://user:password@host:port,host:port/database?name=value`. The scheme can
+   also be `postgresql`. The texts go to `buffer`, and one with the length of the URL is always long enough.
+2. What the URL leaves out has the default of `Config`. `Config.check` then refuses a URL without a host or a user.
+3. The settings are `application_name`, `channel_binding`, `connect_timeout`, `min_protocol_version`, `sslmode`,
+   `sslnegotiation`, `sslrootcert` and `target_session_attrs`. Another one is `error.UnknownSetting`, so a word with
+   a spelling error never passes.
+4. The session checks the certificate, also with `sslmode=require` and `verify-ca`, for which libpq checks less. The
+   word `disable` gives cleartext. `allow` and `prefer` are `error.InvalidSetting`, because libpq then falls back to
+   cleartext.
+5. `sslrootcert` is a path, or the word `system`. The core opens no file, so the program reads the anchors.
+6. A URL without a password means `Auth.trust`: a server that asks for one is refused.
+
 ### The core without rotor
 
 The pool asks for I/O with values, so another loop, or a test, can run it:
@@ -458,8 +479,7 @@ each backend of rotor that the machine has.
 - [compare_and_swap.zig](../examples/compare_and_swap.zig) runs a transaction that happens once, however
   often it is tried. It shows what a program does with `unknown`.
 - [common.zig](../examples/common.zig) is what each of them needs: the loop and the configuration. That comes
-  from `PGHOST`, `PGPASSWORD` and the other variables of PostgreSQL's own
-  programs.
+  from `DATABASE_URL`, or from `PGHOST`, `PGPASSWORD` and the other variables of PostgreSQL's own programs.
 
 ## 6. The state machine
 

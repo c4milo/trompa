@@ -22,6 +22,7 @@ pub const limits = @import("limits.zig");
 pub const Address = config_module.Address;
 pub const Auth = config_module.Auth;
 pub const Config = config_module.Config;
+pub const ConnectionUrl = @import("connection_url.zig").ConnectionUrl;
 pub const Endpoint = config_module.Endpoint;
 pub const InitError = config_module.InitError;
 pub const Tls = config_module.Tls;
@@ -300,6 +301,7 @@ comptime {
 
 test {
     _ = config_module;
+    _ = @import("connection_url.zig");
     _ = event_module;
     _ = request_slot;
     _ = @import("reconnect.zig");

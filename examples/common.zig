@@ -1,4 +1,5 @@
 //! What each example makes before its first query: the loop, and the configuration of the client. The configuration
+//! comes from `DATABASE_URL`, such as `postgres://app:secret@db.example.com/shop?sslrootcert=ca.pem`. Without it, it
 //! comes from the variables that PostgreSQL's own programs read:
 //!
 //! - `PGHOST` is the name of the server, and its certificate must carry it. `PGHOSTADDR` is its address, for a server
@@ -18,6 +19,8 @@ const loop_options: rotor.Loop.Options = .{ .operations = 256 };
 /// The longest file of certificates, and the most certificates in it.
 const certificate_bytes_max = 65_536;
 const certificates_max = 16;
+/// The longest texts of a `DATABASE_URL`.
+const url_bytes_max = 4096;
 
 /// The alignment is on the variable, because Zig 0.16 can drop that of a field.
 var loop_memory: [rotor.Loop.memory_bytes(&loop_options)]u8 align(rotor.memory_alignment) = undefined;
@@ -32,6 +35,8 @@ pub fn start_loop(loop: *rotor.Loop, init: std.process.Init) !void {
 
 /// The configuration of a client, and the memory that it points to.
 pub const Settings = struct {
+    url: trompa.ConnectionUrl,
+    url_texts: [url_bytes_max]u8,
     endpoints: [1]trompa.Endpoint,
     file: [certificate_bytes_max]u8,
     certificates: [certificate_bytes_max]u8,
@@ -41,6 +46,7 @@ pub const Settings = struct {
     /// Reads the environment and the file.
     pub fn read(settings: *Settings, init: std.process.Init) !void {
         const environment = init.environ_map;
+        if (environment.get("DATABASE_URL")) |text| return settings.read_url(init, text);
         const name = environment.get("PGHOST") orelse return error.NoHost;
         settings.endpoints = .{.{
             .host = .{ .name = environment.get("PGHOSTADDR") orelse name },
@@ -57,14 +63,24 @@ pub const Settings = struct {
         };
     }
 
+    fn read_url(settings: *Settings, init: std.process.Init, text: []const u8) !void {
+        settings.url = try trompa.ConnectionUrl.parse(text, &settings.url_texts);
+        const anchors = if (settings.url.is_cleartext) &.{} else try settings.read_anchors(init, settings.url.root_certificates);
+        settings.config = settings.url.config(anchors);
+    }
+
     /// TLS and the check of the certificate are the default, and trompa never turns to cleartext when TLS fails.
     fn read_tls(settings: *Settings, init: std.process.Init) !trompa.Tls {
         const mode = init.environ_map.get("PGSSLMODE") orelse "verify-full";
         if (std.mem.eql(u8, mode, "disable")) return .cleartext;
         if (!std.mem.eql(u8, mode, "verify-full")) return error.UnknownSslMode;
-        const path = init.environ_map.get("PGSSLROOTCERT") orelse return error.NoRootCertificate;
-        const pem = try std.Io.Dir.cwd().readFile(init.io, path, &settings.file);
-        const anchors = try trompa.tls.read_anchors(pem, .private, &settings.certificates, &settings.anchors);
-        return .{ .verify = .{ .anchors = anchors } };
+        return .{ .verify = .{ .anchors = try settings.read_anchors(init, null) } };
+    }
+
+    /// The authorities that the program trusts, from the file at `path` or at `PGSSLROOTCERT`.
+    fn read_anchors(settings: *Settings, init: std.process.Init, path: ?[]const u8) ![]const trompa.tls.Anchor {
+        const chosen = path orelse init.environ_map.get("PGSSLROOTCERT") orelse return error.NoRootCertificate;
+        const pem = try std.Io.Dir.cwd().readFile(init.io, chosen, &settings.file);
+        return trompa.tls.read_anchors(pem, .private, &settings.certificates, &settings.anchors);
     }
 };

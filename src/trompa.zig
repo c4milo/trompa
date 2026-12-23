@@ -32,6 +32,7 @@ pub const Uuid = value.Uuid;
 pub const Pool = pool.Pool;
 pub const PoolOptions = pool.Options;
 pub const Config = pool.Config;
+pub const ConnectionUrl = pool.ConnectionUrl;
 pub const Endpoint = pool.Endpoint;
 pub const Address = pool.Address;
 pub const Auth = pool.Auth;
@@ -75,7 +76,7 @@ comptime {
 
 test "the root exports each name of docs/design.md §4 that a step has built, and nothing else" {
     const expected = [_][]const u8{
-        "Cause", "Outcome", "ServerError", "SqlState", "Statement", "Value", "Array", "Bytes", "CalendarDay", "Date", "Inet", "Interval", "Json", "Jsonb", "LocalTimestamp", "Numeric", "Time", "Timestamp", "Uuid", "Pool", "PoolOptions", "Config", "Endpoint", "Address", "Auth", "Tls", "InitError", "tls", "RequestOptions", "BeginOptions", "Flow", "SubmitError", "Handle", "Transaction", "Event", "Done", "Failure", "Rows", "RowsError", "Status", "ConnectCause", "ConnectFailure", "Now", "Operation", "OperationId", "Result",
+        "Cause", "Outcome", "ServerError", "SqlState", "Statement", "Value", "Array", "Bytes", "CalendarDay", "Date", "Inet", "Interval", "Json", "Jsonb", "LocalTimestamp", "Numeric", "Time", "Timestamp", "Uuid", "Pool", "PoolOptions", "Config", "ConnectionUrl", "Endpoint", "Address", "Auth", "Tls", "InitError", "tls", "RequestOptions", "BeginOptions", "Flow", "SubmitError", "Handle", "Transaction", "Event", "Done", "Failure", "Rows", "RowsError", "Status", "ConnectCause", "ConnectFailure", "Now", "Operation", "OperationId", "Result",
     };
     const declarations = @typeInfo(@This()).@"struct".decls;
     try std.testing.expectEqual(expected.len, declarations.len);

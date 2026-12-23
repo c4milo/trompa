@@ -498,6 +498,28 @@ several tests fail, the table names the first.
 | Q115 | `pool_state.zig` | a request in the queue does not go on | "test.a transaction commits its statements, which the program can send without a wait" |
 | Q116 | `pool_state.zig` | a rollback does not go on | "test.a rollback drops the statements that wait, and an abandon gives no event" |
 | Q117 | `pool_state.zig` | a request that went out does not go on | "test.a program can ask for the next rows before it lets go of the last ones" |
+| Q118 | `connection_url.zig` | the user can hold a slash | "a text that is no such URL is refused" |
+| Q119 | `connection_url.zig` | a URL has one host fewer than a pool takes | "a URL can have several hosts, and an address of IPv6 is in brackets" |
+| Q120 | `connection_url.zig` | a setting without a value is passed over | "a text that is no such URL is refused" |
+| Q121 | `connection_url.zig` | a setting that trompa does not have is passed over | "a text that is no such URL is refused" |
+| Q122 | `connection_url.zig` | the timeout counts nanoseconds | "a URL with each part gives a configuration" |
+| Q123 | `connection_url.zig` | `sslmode=verify-ca` gives cleartext | "only the word disable gives cleartext" |
+| Q124 | `connection_url.zig` | `sslmode=prefer` is taken | "only the word disable gives cleartext" |
+| Q125 | `connection_url.zig` | a URL with no anchor gives cleartext | "a URL with each part gives a configuration" |
+| Q126 | `connection_url.zig` | a URL without a password sends the user as the password | "what a URL leaves out has the default of a configuration" |
+| Q127 | `connection_url.zig` | a bracket needs no end | "a text that is no such URL is refused" |
+| Q128 | `connection_url.zig` | a text can follow the bracket | "a text that is no such URL is refused" |
+| Q129 | `connection_url.zig` | a number can have a sign or an underscore | "a text that is no such URL is refused" |
+| Q130 | `connection_url.zig` | an escape can be the zero byte | "a text that is no such URL is refused" |
+| Q131 | `connection_url.zig` | an escape can have a sign | "a text that is no such URL is refused" |
+| Q132 | `connection_url.zig` | an escape can be short | "a text that is no such URL is refused" |
+| Q133 | `connection_url.zig` | the buffer keeps one byte free | "a buffer with the length of the texts is long enough, and a shorter one fails" |
+| Q134 | `connection_url.zig` | `postgresql://` is no such URL | "what a URL leaves out has the default of a configuration" |
+| Q135 | `connection_url.zig` | a slash alone names a database | "only the word disable gives cleartext" |
+| Q136 | `connection_url.zig` | `sslnegotiation=direct` asks for TLS in cleartext first | "a URL with each part gives a configuration" |
+| Q137 | `connection_url.zig` | `target_session_attrs=any` takes a primary alone | "a URL with each part gives a configuration" |
+| Q138 | `connection_url.zig` | `min_protocol_version=3.2` takes 3.0 | "a URL with each part gives a configuration" |
+| Q139 | `connection_url.zig` | `channel_binding=require` does not refuse a server without it | "a URL with each part gives a configuration" |
 
 ## io
 

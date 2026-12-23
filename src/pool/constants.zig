@@ -2,6 +2,10 @@
 
 pub const port: u16 = 5432;
 
+/// The digits of a port or of a time in a URL, and those after its percent signs.
+pub const decimal_base: u8 = 10;
+pub const hexadecimal_base: u8 = 16;
+
 pub const nanoseconds_per_second: u64 = 1_000_000_000;
 
 pub const statement_timeout_ms_default: u32 = 30_000;

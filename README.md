@@ -147,6 +147,17 @@ environment:
 try client.init(.{ .io = init.io, .loop = &loop, .config = settings.config });
 ```
 
+The settings can also come from a `postgres://` URL. `anchors` are the certificate authorities that the program trusts:
+
+```zig
+settings.url = try trompa.ConnectionUrl.parse(text, &settings.url_texts);
+const anchors = if (settings.url.is_cleartext) &.{} else try settings.read_anchors(init, settings.url.root_certificates);
+settings.config = settings.url.config(anchors);
+```
+
+trompa checks the server's certificate unless the URL says `sslmode=disable`. It refuses `sslmode=prefer`, which lets
+a client fall back to cleartext.
+
 **Submit a request.** The call copies the parameters and returns at once. A request without a `timeout` has 30
 seconds:
 

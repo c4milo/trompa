@@ -140,13 +140,17 @@ fn run_program(shared: *const Shared, index: usize, expected: []const u8) !void 
     const allocator = shared.init.arena.allocator();
     var environment: std.process.Environ.Map = .init(allocator);
     try environment.put("ROTOR_BACKEND", shared.arguments[1]);
-    try environment.put("PGHOST", sim.certificates.host);
-    if (index != program_with_name) try environment.put("PGHOSTADDR", "127.0.0.1");
-    try environment.put("PGPORT", try std.fmt.allocPrint(allocator, "{d}", .{server.port}));
     try environment.put("NAME_SERVER_PORT", try std.fmt.allocPrint(allocator, "{d}", .{name_server.port}));
-    try environment.put("PGUSER", "app");
-    try environment.put("PGPASSWORD", password);
-    try environment.put("PGSSLROOTCERT", shared.arguments[2]);
+    if (index == program_with_name) {
+        try environment.put("DATABASE_URL", try std.fmt.allocPrint(allocator, "postgres://app:{s}@{s}:{d}?sslrootcert={s}", .{ password, sim.certificates.host, server.port, shared.arguments[2] }));
+    } else {
+        try environment.put("PGHOST", sim.certificates.host);
+        try environment.put("PGHOSTADDR", "127.0.0.1");
+        try environment.put("PGPORT", try std.fmt.allocPrint(allocator, "{d}", .{server.port}));
+        try environment.put("PGUSER", "app");
+        try environment.put("PGPASSWORD", password);
+        try environment.put("PGSSLROOTCERT", shared.arguments[2]);
+    }
 
     const path = shared.arguments[3 + index];
     const result = try std.process.run(allocator, shared.init.io, .{
