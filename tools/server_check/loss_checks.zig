@@ -18,7 +18,7 @@ const restart_order = "restart\n";
 const promote_order = "promote\n";
 
 fn give_order(client: *Client, order: []const u8) !void {
-    try std.Io.File.stdout().writeStreamingAll(client.host.io, order);
+    try std.Io.File.stdout().writeStreamingAll(client.io, order);
 }
 
 /// Waits until a session of the server waits for what `event` names.
@@ -41,13 +41,12 @@ pub fn lose_server(client: *Client) !void {
     try lose(client, sleeping, .{ .event = "PgSleep", .outcome = .unknown, .id = 101, .is_there = false });
 
     // No commit went out.
-    const deadline_ns = client.options().deadline_ns;
-    const transaction = try client.pool.begin(&.{ .deadline_ns = deadline_ns }, client.now_ns());
-    const inserted = try client.pool.submit_in(transaction, statements.InsertItem, .{ .id = 102 }, &client.options(), client.now_ns());
+    const transaction = try client.inner.begin(.{ .timeout = client_module.request_timeout });
+    const inserted = try client.inner.submit_in(transaction, statements.InsertItem, .{ .id = 102 }, client_module.options);
     _ = try client.expect_done(inserted, .in_transaction);
-    const last = try client.pool.submit_in(transaction, statements.Sleep, .{ .seconds = 60 }, &client.options(), client.now_ns());
+    const last = try client.inner.submit_in(transaction, statements.Sleep, .{ .seconds = 60 }, client_module.options);
     try lose(client, last, .{ .event = "PgSleep", .outcome = .not_committed, .id = 102, .is_there = false });
-    const end = try client.pool.commit(transaction, &client.options(), client.now_ns());
+    const end = try client.inner.commit(transaction, client_module.options);
     try testing.expectEqual(trompa.Outcome.not_committed, (try client.end_of(end)).outcome());
 }
 

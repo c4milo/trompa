@@ -141,7 +141,7 @@ test "a pool that closes tries no other address" {
     bench.network.addresses = &.{ 2, 1 };
     bench.network.hosts[2].kind = .silent;
     bench.network.faults.is_random = true;
-    const slot = &bench.pool.connections[0];
+    const slot = &bench.pool.internal.connections[0];
     // Short steps, so that the test sees the close of the first address before it ends.
     for (0..limits.rounds_max) |_| {
         if (slot.tries_next_address) break;
@@ -260,7 +260,7 @@ test "a new password is for the logins that come" {
     try testing.expectError(error.PasswordNotAscii, bench.pool.set_password("contraseña"));
     try bench.pool.set_password("a much longer one");
     try bench.pool.set_password(password);
-    const memory = &bench.pool.state.password;
+    const memory = &bench.pool.internal.state.password;
     try testing.expectEqualStrings(password, memory[0..password.len]);
     try testing.expect(std.mem.allEqual(u8, memory[password.len..], 0));
     try bench.run_for(second_ns);

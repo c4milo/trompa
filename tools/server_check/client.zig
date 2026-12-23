@@ -1,7 +1,7 @@
-//! A pool on a rotor loop, for the checks against real servers. Each call waits for its answer, because a check
+//! A client on a rotor loop, for the checks against real servers. Each call waits for its answer, because a check
 //! does one thing at a time.
 const std = @import("std");
-const common = @import("common");
+const rotor = @import("rotor");
 const trompa = @import("trompa");
 const trompa_rotor = @import("trompa_rotor");
 const statements = @import("statements.zig");
@@ -9,15 +9,16 @@ const statements = @import("statements.zig");
 const connections_count = 2;
 
 /// The second connection sees what the first one does. A request takes the first one that is free.
-pub const Pool = trompa.Pool(.{ .statements = &statements.all, .connections = connections_count, .requests = 8 });
-pub const Driver = trompa_rotor.Driver(Pool, .{});
+const RotorClient = trompa_rotor.Client(.{ .statements = &statements.all, .connections = connections_count, .requests = 8 });
 
 /// The longest time that a check waits for a request. The request of a server that starts again takes a while.
-pub const request_ns: u64 = 20 * std.time.ns_per_s;
+pub const request_timeout: std.Io.Duration = .fromSeconds(20);
+pub const options: trompa_rotor.RequestOptions = .{ .timeout = request_timeout };
 /// The longest wait of one tick, so that a check sees its own time pass.
 const tick_ns: u64 = 10 * std.time.ns_per_ms;
 /// More ticks than a request has time for.
 const ticks_max: usize = 100_000;
+const events_per_tick = 64;
 
 /// How a request ended. The slices of its error are valid until the next request.
 pub const End = union(enum) {
@@ -32,50 +33,48 @@ pub const End = union(enum) {
 };
 
 pub const Client = struct {
-    host: *common.Host,
-    pool: Pool,
-    driver: Driver,
+    io: std.Io,
+    loop: *rotor.Loop,
+    events: [events_per_tick]rotor.Event,
+    /// The one of trompa.
+    inner: RotorClient,
 
-    /// Starts a pool where it lies. The host and the configuration stay until `close`.
-    pub fn open(self: *Client, host: *common.Host, config: *const trompa.Config) !void {
-        self.host = host;
-        try self.pool.init(config, host.crypto);
-        try self.driver.init(&self.pool, &host.loop);
+    /// Starts a client where it lies. The loop and what the configuration points to stay until `close`.
+    pub fn open(self: *Client, io: std.Io, loop: *rotor.Loop, config: *const trompa.Config) !void {
+        self.io = io;
+        self.loop = loop;
+        try self.inner.init(.{ .io = io, .loop = loop, .config = config.* });
     }
 
     /// Runs until each connection has a session.
     pub fn wait_for_sessions(self: *Client) !void {
         for (0..ticks_max) |_| {
-            if (self.pool.status().idle == connections_count) return;
+            if (self.inner.status().idle == connections_count) return;
             try self.tick();
         }
         return error.Stuck;
     }
 
     pub fn close(self: *Client) !void {
-        self.pool.close(self.now_ns());
+        self.inner.close();
         for (0..ticks_max) |_| {
-            while (self.pool.take()) |_| {}
-            if (self.pool.closed()) return;
+            while (self.inner.take()) |_| {}
+            if (self.inner.closed()) return;
             try self.tick();
         }
         return error.Stuck;
     }
 
-    pub fn now_ns(self: *Client) u64 {
-        return self.host.now().monotonic_ns;
-    }
-
-    pub fn options(self: *Client) trompa.RequestOptions {
-        return .{ .deadline_ns = self.now_ns() + request_ns };
+    pub fn now_ns(self: *const Client) u64 {
+        return @intCast(std.Io.Clock.awake.now(self.io).nanoseconds);
     }
 
     pub fn submit(self: *Client, comptime S: type, parameters: S.Parameters) !trompa.Handle {
-        return self.pool.submit(S, parameters, &self.options(), self.now_ns());
+        return self.inner.submit(S, parameters, options);
     }
 
     pub fn submit_sql(self: *Client, sql: []const u8) !trompa.Handle {
-        return self.pool.submit_dynamic(sql, &.{}, &self.options(), self.now_ns());
+        return self.inner.submit_dynamic(sql, &.{}, options);
     }
 
     /// Runs a statement whose text no program knows before, and expects that it commits.
@@ -85,29 +84,25 @@ pub const Client = struct {
 
     /// One round of the loop.
     fn tick(self: *Client) !void {
-        const host = self.host;
-        self.driver.drive(host.now());
-        host.loop.wait_until(self.driver.limit());
-        const count = try host.loop.tick(&host.events, tick_ns);
-        for (host.events[0..count]) |event| {
-            if (!self.driver.apply(event, host.now())) return error.UnexpectedEvent;
-        }
+        self.loop.wait_until(self.inner.drive());
+        const count = try self.loop.tick(&self.events, tick_ns);
+        for (self.events[0..count]) |event| if (!self.inner.apply(event)) return error.UnexpectedEvent;
     }
 
-    /// The next event. The pool runs until it has one.
+    /// The next event. The loop runs until there is one.
     pub fn next(self: *Client) !trompa.Event {
         for (0..ticks_max) |_| {
-            if (self.pool.take()) |event| return event;
+            if (self.inner.take()) |event| return event;
             try self.tick();
         }
         return error.Stuck;
     }
 
-    /// Runs the pool for this long. A request that ends in that time is an error.
+    /// Runs the loop for this long. A request that ends in that time is an error.
     pub fn wait(self: *Client, wait_ns: u64) !void {
         const end_ns = self.now_ns() + wait_ns;
         for (0..ticks_max) |_| {
-            if (self.pool.take()) |_| return error.EndedEarly;
+            if (self.inner.take()) |_| return error.EndedEarly;
             if (self.now_ns() >= end_ns) return;
             try self.tick();
         }
@@ -178,11 +173,11 @@ pub const Client = struct {
         return error.UnexpectedEnd;
     }
 
-    /// Runs until the pool cannot start a connection, and says why.
+    /// Runs until the client cannot start a connection, and says why.
     pub fn connect_failure(self: *Client) !trompa.ConnectFailure {
         for (0..ticks_max) |_| {
-            if (self.pool.status().last_failure) |failure| return failure;
-            if (self.pool.status().idle > 0) return error.Connected;
+            if (self.inner.status().last_failure) |failure| return failure;
+            if (self.inner.status().idle > 0) return error.Connected;
             try self.tick();
         }
         return error.Stuck;

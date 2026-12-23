@@ -1,5 +1,4 @@
-//! What runs trompa on real sockets: the tests of `trompa_rotor`, and the example programs. trompa's own build
-//! asks for rotor and for cocuyo here alone, and it gives `trompa_rotor` its rotor as a program does.
+//! What runs trompa on real sockets in trompa's own build: the tests of `trompa_rotor`, and the example programs.
 const std = @import("std");
 const modules = @import("modules.zig");
 const Import = std.Build.Module.Import;
@@ -24,6 +23,7 @@ pub const Options = struct {
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
     graph: modules.Graph,
+    client: modules.Client,
     /// The step that runs each test.
     test_step: *std.Build.Step,
     /// The step that runs the tests of this file alone.
@@ -31,23 +31,14 @@ pub const Options = struct {
 };
 
 pub fn add(b: *std.Build, options: Options) void {
-    const release = options.optimize == .ReleaseSafe;
-    const rotor_dependency = b.lazyDependency("rotor", .{ .target = options.target, .release = release });
-    const cocuyo_dependency = b.lazyDependency("cocuyo", .{ .target = options.target, .release = release });
-    // Zig fetches what is missing, and then runs the build again.
-    const rotor = (rotor_dependency orelse return).module("rotor");
-    const cocuyo = cocuyo_dependency orelse return;
-    const resolver = cocuyo.module("cocuyo_rotor");
-    resolver.addImport("rotor", rotor);
-    const driver = b.modules.get("trompa_rotor").?;
-    driver.addImport("rotor", rotor);
-
+    const rotor = options.client.rotor;
+    const driver = options.client.trompa_rotor;
     const stdx = modules.stdx(b, options.target, options.optimize);
     const loopback = modules.create_module(b, options.target, options.optimize, "io/loopback/loopback.zig");
     add_imports(loopback, &.{ .{ .name = "rotor", .module = rotor }, .{ .name = "sim", .module = options.graph.sim } });
     const imports: []const Import = &.{
-        .{ .name = "cocuyo", .module = cocuyo.module("cocuyo") },
-        .{ .name = "cocuyo_rotor", .module = resolver },
+        .{ .name = "cocuyo", .module = options.client.cocuyo },
+        .{ .name = "cocuyo_rotor", .module = options.client.cocuyo_rotor },
         .{ .name = "rotor", .module = rotor },
         .{ .name = "stdx", .module = stdx },
         .{ .name = "trompa", .module = options.graph.trompa },
@@ -111,9 +102,14 @@ fn add_server_check(b: *std.Build, options: Options, imports: []const Import) vo
     b.step("server-check", "Build the program that tools/check_servers.py runs, into zig-out/bin").dependOn(&b.addInstallArtifact(program, .{}).step);
 }
 
-/// Follows the README's steps to install trompa: examples/consumer depends on this tree and builds an example. The
-/// nested build reads the tree through its dependency, which this build does not see, so it runs each time.
+/// Follows the README's steps to install trompa: examples/consumer depends on this tree and builds an example, once
+/// with trompa's rotor and once with its own. The nested build reads the tree through its dependency, which this build
+/// does not see, so it runs each time.
 fn add_consumer(b: *std.Build, options: Options) void {
+    for ([_][]const u8{ "-Down-rotor=false", "-Down-rotor=true" }) |option| add_consumer_build(b, options, option);
+}
+
+fn add_consumer_build(b: *std.Build, options: Options, option: []const u8) void {
     const run = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "--build-file" });
     run.addFileArg(b.path("examples/consumer/build.zig"));
     run.addArg("--cache-dir");
@@ -121,6 +117,7 @@ fn add_consumer(b: *std.Build, options: Options) void {
     run.addArg("--prefix");
     _ = run.addOutputDirectoryArg("consumer");
     run.addPrefixedFileArg("-Dprogram=", b.path("examples/one_query.zig"));
+    run.addArg(option);
     run.has_side_effects = true;
     options.test_step.dependOn(&run.step);
     options.narrow_step.dependOn(&run.step);

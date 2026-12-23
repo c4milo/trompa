@@ -143,7 +143,6 @@ fn run_program(shared: *const Shared, index: usize, expected: []const u8) !void 
     try environment.put("PGHOST", sim.certificates.host);
     if (index != program_with_name) try environment.put("PGHOSTADDR", "127.0.0.1");
     try environment.put("PGPORT", try std.fmt.allocPrint(allocator, "{d}", .{server.port}));
-    try environment.put("NAME_SERVER", "127.0.0.1");
     try environment.put("NAME_SERVER_PORT", try std.fmt.allocPrint(allocator, "{d}", .{name_server.port}));
     try environment.put("PGUSER", "app");
     try environment.put("PGPASSWORD", password);

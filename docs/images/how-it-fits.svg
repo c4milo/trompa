@@ -22,55 +22,49 @@ text { font-family: Inter, -apple-system, "Segoe UI", Helvetica, Arial, sans-ser
 </defs>
 <rect width="840" height="330" fill="var(--surface)"/>
 
-<rect class="border" x="12.5" y="38.5" width="655" height="279" rx="12"/>
+<rect class="border" x="12.5" y="38.5" width="675" height="279" rx="12"/>
 <text class="frame" x="14" y="24">One thread of your process</text>
 
-<rect class="box" x="32" y="115" width="136" height="126" rx="8"/>
-<text class="name" x="48" y="143">Your program</text>
-<text class="note" x="48" y="169">owns the loop,</text>
-<text class="note" x="48" y="187">the memory,</text>
-<text class="note" x="48" y="205">the clock and</text>
-<text class="note" x="48" y="223">the random bytes</text>
+<rect class="box" x="30" y="122" width="138" height="112" rx="8"/>
+<text class="name" x="46" y="150">Your program</text>
+<text class="note" x="46" y="176">owns the client</text>
+<text class="note" x="46" y="194">and the loop,</text>
+<text class="note" x="46" y="212">with their memory</text>
 
-<path class="arrow" d="M174 154H256" marker-end="url(#end)"/>
-<text class="label" x="215" y="144">submit</text>
-<path class="arrow" d="M256 206H174" marker-end="url(#end)"/>
-<text class="label" x="215" y="226">events</text>
+<path class="arrow" d="M174 154H240" marker-end="url(#end)"/>
+<text class="label" x="207" y="144">submit</text>
+<path class="arrow" d="M240 202H174" marker-end="url(#end)"/>
+<text class="label" x="207" y="222">events</text>
 
-<rect class="core" x="262" y="62" width="154" height="232" rx="8"/>
-<text class="name" x="278" y="90">trompa.Pool</text>
-<text class="note" x="278" y="118">the connections</text>
-<text class="note" x="278" y="138">the protocol</text>
-<text class="note" x="278" y="158">TLS 1.3 and SCRAM</text>
-<text class="note" x="278" y="178">the deadlines</text>
-<text class="note" x="278" y="198">the outcomes</text>
-<path d="M278 218H400" stroke="var(--accent)" stroke-opacity=".45"/>
-<text class="note" x="278" y="242">no socket, no clock,</text>
-<text class="note" x="278" y="260">no thread,</text>
-<text class="note" x="278" y="278">no allocation</text>
+<rect class="core" x="246" y="54" width="270" height="248" rx="8"/>
+<text class="name" x="262" y="82">trompa_rotor.Client</text>
 
-<path class="arrow" d="M422 120H504" marker-end="url(#end)"/>
-<text class="label" x="463" y="110">operations</text>
-<path class="arrow" d="M504 150H422" marker-end="url(#end)"/>
-<text class="label" x="463" y="170">results</text>
+<rect class="box" x="262" y="98" width="238" height="112" rx="6"/>
+<text class="name" x="276" y="124">trompa.Pool</text>
+<text class="note" x="276" y="148">connections, requests, outcomes,</text>
+<text class="note" x="276" y="166">the protocol, TLS 1.3 and SCRAM</text>
+<text class="note" x="276" y="194">no socket, no clock, no allocation</text>
 
-<rect class="box" x="510" y="88" width="140" height="78" rx="8"/>
-<text class="name" x="526" y="116">trompa_rotor</text>
-<text class="note" x="526" y="140">starts each</text>
-<text class="note" x="526" y="156">operation</text>
+<path class="arrow" d="M352 216V240" marker-end="url(#end)"/>
+<text class="note" x="344" y="232" text-anchor="end">operations</text>
+<path class="arrow" d="M412 240V216" marker-end="url(#end)"/>
+<text class="note" x="420" y="232">results</text>
 
-<path class="arrow" d="M580 172V206" marker-start="url(#end)" marker-end="url(#end)"/>
+<rect class="box" x="262" y="246" width="238" height="42" rx="6"/>
+<text class="note" x="381" y="272" text-anchor="middle">driver, clock, DNS and random bytes</text>
 
-<rect class="box" x="510" y="212" width="140" height="78" rx="8"/>
-<text class="name" x="526" y="240">rotor.Loop</text>
-<text class="note" x="526" y="264">io_uring, epoll</text>
-<text class="note" x="526" y="280">or kqueue</text>
+<path class="arrow" d="M522 261H556" marker-start="url(#end)" marker-end="url(#end)"/>
 
-<path class="arrow" d="M656 251H718" marker-start="url(#end)" marker-end="url(#end)"/>
-<text class="label" x="693" y="241">TLS</text>
+<rect class="box" x="562" y="216" width="112" height="88" rx="8"/>
+<text class="name" x="576" y="244">rotor.Loop</text>
+<text class="note" x="576" y="269">io_uring, epoll</text>
+<text class="note" x="576" y="287">or kqueue</text>
 
-<path class="box" d="M724 218v66c0 7 22 13 49 13s49-6 49-13v-66"/>
-<ellipse class="box" cx="773" cy="218" rx="49" ry="13"/>
-<text class="name" x="773" y="258" text-anchor="middle" style="font-size:14px">PostgreSQL</text>
-<text class="note" x="773" y="277" text-anchor="middle">15 to 19</text>
+<path class="arrow" d="M680 261H724" marker-start="url(#end)" marker-end="url(#end)"/>
+<text class="label" x="708" y="251">TLS</text>
+
+<path class="box" d="M730 228v66c0 7 22 13 49 13s49-6 49-13v-66"/>
+<ellipse class="box" cx="779" cy="228" rx="49" ry="13"/>
+<text class="name" x="779" y="268" text-anchor="middle" style="font-size:14px">PostgreSQL</text>
+<text class="note" x="779" y="287" text-anchor="middle">15 to 19</text>
 </svg>

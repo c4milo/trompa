@@ -47,7 +47,7 @@ pub const Record = struct {
 
     fn count_rows(self: *Record, rows: *pool_module.Rows) !void {
         for (0..limits.event_rows_max) |_| {
-            const row = if (rows.statement == null)
+            const row = if (rows.internal.statement == null)
                 if (rows.advance()) fixtures.Select.Row{ .id = try rows.get(i64, 0) } else null
             else
                 try rows.next(fixtures.Select);
@@ -202,7 +202,7 @@ fn finish_bench(bench: anytype, open: usize) !void {
     } else return error.Stuck;
     try bench.network.end_servers();
     var held: usize = 0;
-    for (&pool.requests) |*slot| held += @intFromBool(slot.phase != .free);
+    for (&pool.internal.requests) |*slot| held += @intFromBool(slot.phase != .free);
     try testing.expectEqual(open, held);
-    for (&pool.is_room_used) |is_used| try testing.expect(!is_used);
+    for (&pool.internal.is_room_used) |is_used| try testing.expect(!is_used);
 }

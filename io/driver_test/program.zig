@@ -215,7 +215,7 @@ pub const Program = struct {
         try testing.expectEqual(self.open_before, open_descriptors());
     }
 
-    fn open_descriptors() [limits.descriptors_max]bool {
+    pub fn open_descriptors() [limits.descriptors_max]bool {
         var are_open: [limits.descriptors_max]bool = undefined;
         for (&are_open, 0..) |*is_open, number| {
             const answer = std.posix.system.fcntl(@as(rotor.Descriptor, @intCast(number)), std.posix.F.GETFD, @as(usize, 0));

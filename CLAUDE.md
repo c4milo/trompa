@@ -18,8 +18,8 @@ consumer alone.
 ## Non-negotiables
 
 1. **The core owns no I/O.** No socket, file, thread or timer. The pool asks for each operation with a
-   value, and the caller moves the bytes. `io/` holds the driver on rotor, the one place that opens a
-   socket. `tools/lint/io.zig` checks `src/`.
+   value, and the caller moves the bytes. `io/` holds the client on rotor, the one place that opens a
+   socket, reads a clock or reads a file. `tools/lint/io.zig` checks `src/`.
 2. **No allocation.** The caller gives trompa its memory. No file in `src/` or `io/` names an
    allocator, tests included. `tools/lint/heap.zig` checks it.
 3. **The caller passes the time and the entropy.** The same bytes, times and entropy give the same
@@ -85,8 +85,10 @@ consumer alone.
 - `build.zig` holds the options and the steps, and `build/` holds the rest.
 - `src/<module>/` is one module of §3. `build/modules.zig` declares it with its imports, so the build
   enforces the direction of each import. A file imports another module by its name and never by a path.
-- `io/trompa_rotor.zig` is the driver. `io/loopback/` is the simulated server on real sockets, and
-  `io/driver_test/` is the driver's tests. Only the tests import those two.
+- `io/trompa_rotor.zig` is the root of what runs on rotor: `io/client.zig` is what a program uses, and `io/driver.zig`
+  runs a pool's operations. `io/loopback/` is the simulated server on real sockets, and `io/driver_test/` is the
+  tests of both. Only the tests import those two.
+- A field that is for trompa alone is in the field `internal` of its struct, so a program sees only what it can use.
 - `examples/` holds whole programs. Each one uses the library as any program does. `examples/consumer/` is a project
   of its own that follows the README's steps to install trompa.
 - Each `zig` block of `README.md` is an excerpt of a file of `examples/`, and `tools/readme_examples.zig` checks it.
@@ -99,7 +101,7 @@ consumer alone.
 ## Ask before
 
 - You change a named limit or the public API of §4.
-- You add a dependency. The owner ruled in these: stdx, rotor and cocuyo for the library and its driver,
+- You add a dependency. The owner ruled in these: stdx, rotor and cocuyo for the library and its client,
   and pepegrillo and sapo as tools that are never linked.
 - You weaken an assertion, a check or a proof.
 - You add something that §1 leaves out.
@@ -110,8 +112,8 @@ consumer alone.
   check. Each change passes it before a commit. `zig build test-<module>` runs one module's tests.
 - `zig build lint`: the complexity score and the rules of `tools/lint/`, over the tree and over a canary
   tree that breaks each rule once.
-- `zig build test-io`: the driver's tests on real sockets, once for each backend of rotor, and the example programs
-  against a simulated server. A test skips when the machine cannot run its backend or has no IPv6.
+- `zig build test-io`: the tests of the client and the driver on real sockets, once for each backend of rotor, and the
+  example programs against a simulated server. A test skips when the machine cannot run its backend or has no IPv6.
 - `zig build examples`: the example programs, into `zig-out/bin`. They read `PGHOST` and the other variables of
   PostgreSQL's own programs, so they also run against a real server.
 - `zig build server-check`, then `python3 tools/check_servers.py <PostgreSQL's bin directory>...`: the checks

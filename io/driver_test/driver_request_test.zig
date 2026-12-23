@@ -57,7 +57,7 @@ test "a commit is unknown when its server is gone, and the pool connects again" 
 test "a socket sends each piece at once" {
     try program.init(.{});
     try program.wait_for_connections(3);
-    for (program.driver.sockets[0..3]) |*socket| {
+    for (program.driver.internal.sockets[0..3]) |*socket| {
         var is_set: c_int = 0;
         var is_set_bytes: std.posix.socklen_t = @sizeOf(c_int);
         try testing.expectEqual(0, std.posix.system.getsockopt(socket.descriptor.?, std.posix.IPPROTO.TCP, std.posix.TCP.NODELAY, std.mem.asBytes(&is_set), &is_set_bytes));

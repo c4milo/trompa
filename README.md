@@ -39,11 +39,12 @@ The name is Spanish for an elephant's trunk. The elephant is PostgreSQL's animal
 | Security | TLS 1.3, with trusted authorities or pinned keys. SCRAM-SHA-256 and SCRAM-SHA-256-PLUS |
 | Queries | Prepared statements, batches in one round trip, transactions, SQL built at run time, and scripts for migrations |
 | Types | `bool`, `int2`, `int4`, `int8`, `float8`, `text`, `bytea`, `uuid`, `timestamptz`, `jsonb`, arrays of these, and NULL |
-| Control | A deadline on each request, cancel, and a flow that waits until you ask for more rows |
+| Control | A timeout on each request, cancel, and a flow that waits until you ask for more rows |
 | Pool | A fixed count of connections, with health checks, reconnects and failover to another server |
 | Errors | The SQLSTATE, the message, and the name of the constraint, the table and the column |
 | Systems | Linux 6.17 or later on x86-64 and arm64, with io_uring or epoll. macOS on arm64, with kqueue |
-| Dependencies | [rotor](https://github.com/c4milo/rotor) for the event loop and [stdx](https://github.com/c4milo/stdx) for TLS and hashes |
+| Names | A server is an address or a name. `/etc/hosts` and DNS give its addresses |
+| Dependencies | [rotor](https://github.com/c4milo/rotor) for the event loop, [stdx](https://github.com/c4milo/stdx) for TLS and hashes, and [cocuyo](https://github.com/c4milo/cocuyo) for DNS. Zig fetches them with trompa |
 
 ## Quick start
 
@@ -69,7 +70,7 @@ Then build the examples, and run the one that reads those users:
 git clone https://github.com/c4milo/trompa
 cd trompa
 zig build examples
-PGHOST=localhost PGHOSTADDR=127.0.0.1 PGUSER=postgres PGPASSWORD=secret PGSSLMODE=disable ./zig-out/bin/one_query
+PGHOST=localhost PGUSER=postgres PGPASSWORD=secret PGSSLMODE=disable ./zig-out/bin/one_query
 ```
 
 It prints the id and the email of each user, and then `2 users`. `docker stop trompa-demo` removes the server.
@@ -80,46 +81,46 @@ It prints the id and the email of each user, and then `2 users`. `docker stop tr
 
 ## Install
 
-Add trompa, and the two libraries that it runs on, to your `build.zig.zon`:
+Add trompa to your `build.zig.zon`:
 
 ```bash
 zig fetch --save git+https://github.com/c4milo/trompa#v0.1.0
-zig fetch --save git+https://github.com/c4milo/rotor#v0.12.0
-zig fetch --save git+https://github.com/c4milo/stdx#v0.13.0
 ```
 
-Then add the modules to your program in `build.zig`. `target`, `optimize` and `exe` are the names that `zig init`
+Then add its modules to your program in `build.zig`. `target`, `optimize` and `exe` are the names that `zig init`
 gives:
 
 ```zig
-const release = optimize != .Debug;
-const rotor = b.dependency("rotor", .{ .target = target, .release = release }).module("rotor");
-const stdx = b.dependency("stdx", .{ .target = target, .release = release, .crypto = true }).module("stdx");
-const trompa = b.dependency("trompa", .{ .target = target, .release = release });
-
-// The driver runs on the rotor of this program, so the program links one rotor.
-const trompa_rotor = trompa.module("trompa_rotor");
-trompa_rotor.addImport("rotor", rotor);
-
-exe.root_module.addImport("rotor", rotor);
-exe.root_module.addImport("stdx", stdx);
+const trompa = b.dependency("trompa", .{ .target = target, .release = optimize != .Debug });
+exe.root_module.addImport("rotor", trompa.module("rotor"));
 exe.root_module.addImport("trompa", trompa.module("trompa"));
-exe.root_module.addImport("trompa_rotor", trompa_rotor);
+exe.root_module.addImport("trompa_rotor", trompa.module("trompa_rotor"));
 ```
 
-- **Keep one stdx.** Use the version of stdx that trompa's [build.zig.zon](build.zig.zon) names, with the options
-  above. Your program then links one copy.
-- **Assertions stay on.** The libraries build in Debug or in ReleaseSafe. `release` selects ReleaseSafe.
-- **To connect by host name,** also add [cocuyo](https://github.com/c4milo/cocuyo), a DNS resolver.
-  [answer_later.zig](examples/answer_later.zig) shows how. An endpoint that is an IP address does not need it.
+- **`trompa`** holds statements, types, errors and the pool. **`trompa_rotor`** holds the client, which runs a pool
+  on an event loop. **`rotor`** is that event loop.
+- **Assertions stay on.** trompa builds in Debug or in ReleaseSafe, and `.release` selects ReleaseSafe.
+
+<details>
+<summary>Your program already has a rotor of its own</summary>
+
+Two versions of rotor do not link into one program. So give yours to trompa, and import it as before:
+
+```zig
+@import("trompa").use_rotor(trompa.module("trompa_rotor"), rotor.module("rotor"));
+exe.root_module.addImport("rotor", rotor.module("rotor"));
+```
+
+A program with another event loop passes `.client = false` to `b.dependency`. It then gets the module `trompa`
+alone, and Zig does not fetch rotor and cocuyo.
+
+</details>
 
 ## Use
 
-These pieces are from [one_query.zig](examples/one_query.zig). [common.zig](examples/common.zig) holds what a
-program makes once: the loop, the clocks, the random source and the configuration.
+These pieces are from [one_query.zig](examples/one_query.zig), a whole program.
 
-**Declare the statement.** Its type holds the SQL, the parameters and the columns. A pool lists its statements, and
-its size follows from its options:
+**Declare the statement.** Its type holds the SQL, the parameters and the columns:
 
 ```zig
 const UsersSince = trompa.Statement(
@@ -127,57 +128,68 @@ const UsersSince = trompa.Statement(
     struct { since: trompa.Timestamp },
     struct { id: trompa.Uuid, email: []const u8, last_seen: ?trompa.Timestamp },
 );
-
-const Pool = trompa.Pool(.{ .statements = &.{UsersSince}, .connections = 1, .requests = 4 });
-const Driver = trompa_rotor.Driver(Pool, .{});
 ```
 
-**Submit it.** The call copies the parameters and returns at once. Each request has a deadline:
+**Declare the client.** It is a pool of connections that lists its statements. Its size is known when your program
+compiles, so it can be a global variable:
 
 ```zig
-try pool.init(&settings.config, host.crypto);
-try driver.init(&pool, &host.loop);
+const Client = trompa_rotor.Client(.{ .statements = &.{UsersSince}, .connections = 1, .requests = 4 });
 
-const now = host.now();
-const since: trompa.Timestamp = try .from_unix_seconds(@intCast(now.unix_seconds - seconds_per_day));
-const options: trompa.RequestOptions = .{ .deadline_ns = now.monotonic_ns + query_limit_ns };
-_ = try pool.submit(UsersSince, .{ .since = since }, &options, now.monotonic_ns);
+var client: Client = undefined;
 ```
 
-**Take the events.** After each tick of the loop, take events until there is none:
+**Start it.** `init` is what Zig gives to `main`, and `loop` is a `rotor.Loop`.
+[common.zig](examples/common.zig) starts the loop, and reads the server, the user and the password from the
+environment:
 
 ```zig
-while (!finished) {
-    try host.tick(&driver);
-    while (pool.take()) |event| finished = try on_event(event) or finished;
-}
+try client.init(.{ .io = init.io, .loop = &loop, .config = settings.config });
 ```
 
-A request gives zero or more `rows` events, and then exactly one `done` or `failed`:
+**Submit a request.** The call copies the parameters and returns at once. A request without a `timeout` has 30
+seconds:
 
 ```zig
-switch (event.kind) {
-    // `row.email` points into the pool's memory, and is valid until the next `take`.
+_ = try client.submit(UsersSince, .{ .since = since }, .{ .timeout = .fromSeconds(5) });
+```
+
+**Wait for the events.** A request gives zero or more `rows` events, and then exactly one `done` or `failed`. `wait`
+runs the loop until the next event, and returns null when no request is left:
+
+```zig
+while (try client.wait()) |event| switch (event.kind) {
+    // `row.email` points into the client's memory, and is valid until the next `wait`.
     .rows => |rows| while (try rows.next(UsersSince)) |row| {
         std.debug.print("{f} {s}\n", .{ row.id, row.email });
     },
-    .done => |done| {
-        std.debug.print("{d} users\n", .{done.rows_affected});
-        return true;
-    },
+    .done => |done| std.debug.print("{d} users\n", .{done.rows_affected}),
     .failed => |failure| {
         std.debug.print("failed: {t}, {t}\n", .{ failure.cause, failure.outcome });
-        return true;
     },
-}
+};
+try client.finish();
 ```
 
-A server has many callers. Give each request a `token`, and each of its events carries that token back.
+**In a server,** the loop also has the sockets of your callers. So your program runs the loop itself, and gives each
+of the loop's events to its owner:
+
+```zig
+loop.wait_until(client.drive());
+const count = try loop.tick(&events, rotor.constants.wait_ns_max);
+for (events[0..count]) |event| {
+    if (client.apply(event)) continue;
+    // The server takes its own events here.
+}
+while (client.take()) |event| try on_event(event);
+```
+
+Give each request a `token`, such as the index of its caller. Each event of the request carries that token back.
 
 | Example | Shows |
 | --- | --- |
 | [one_query.zig](examples/one_query.zig) | One query and its rows |
-| [answer_later.zig](examples/answer_later.zig) | Many callers on one loop, as in an HTTP server, with cancel and a host name |
+| [answer_later.zig](examples/answer_later.zig) | Many callers on one loop, as in an HTTP server, with cancel |
 | [compare_and_swap.zig](examples/compare_and_swap.zig) | A transaction that takes effect once, also when a connection dies in its commit |
 
 ## What an outcome means
@@ -198,16 +210,17 @@ the evidence behind each outcome.
 
 ## How it fits together
 
-trompa's core opens no socket, reads no clock and starts no thread. It asks for each operation with a value, and
-the driver runs that operation on rotor.
-
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-it-fits-dark.png">
-  <img alt="Your program submits requests to trompa.Pool and takes events from it. The pool asks trompa_rotor for operations and gets their results. trompa_rotor runs them on rotor.Loop, which talks to PostgreSQL over TLS. All but PostgreSQL is in one thread of your process." src="docs/images/how-it-fits-light.png" width="840">
+  <img alt="Your program submits requests to trompa_rotor.Client and takes events from it. The client holds trompa.Pool, which is the protocol without any input or output, and a driver that runs the pool's operations. The driver uses rotor.Loop, which talks to PostgreSQL over TLS. All but PostgreSQL is in one thread of your process." src="docs/images/how-it-fits-light.png" width="840">
 </picture>
 
-So another event loop can run trompa too: it does what the driver does, with `turn`, `complete` and `deadline`. A
-test can also replay a session byte for byte, because time and random bytes are arguments.
+The client is a thin layer. The work is in `trompa.Pool`, which opens no socket, reads no clock and starts no thread.
+It asks for each operation with a value, and the client runs that operation on rotor.
+
+So another event loop can run the pool too, with `turn`, `complete` and `deadline`. A test can also replay a session
+byte for byte, because time and random bytes are arguments. [Section 4 of the
+design](docs/design.md#4-the-public-api) has the rules.
 
 ## When to choose something else
 

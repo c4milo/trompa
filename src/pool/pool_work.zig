@@ -169,11 +169,13 @@ fn on_rows(state: *State, index: u8, rows: *const connection_module.Rows) void {
     const part = if (slot.is_bundle) 0 else rows.part;
     slot.rows = .{
         .part = part,
-        .statement = switch (running.parts[part].statement) {
-            .declared => |statement| &state.memory.statements[statement],
-            .dynamic => null,
+        .internal = .{
+            .statement = switch (running.parts[part].statement) {
+                .declared => |statement| &state.memory.statements[statement],
+                .dynamic => null,
+            },
+            .rows = rows.*,
         },
-        .rows = rows.*,
     };
     slot.stash = .{ .request = request, .is_final = false, .order = state.next_order(), .event = .{ .handle = @enumFromInt(running.id), .token = running.token, .kind = .{ .rows = &slot.rows } } };
 }

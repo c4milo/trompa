@@ -225,7 +225,7 @@ fn count_rows(rows: *pool_module.Rows) !usize {
 }
 
 fn next_id(rows: *pool_module.Rows) !?i64 {
-    if (rows.statement == null) return if (rows.advance()) try rows.get(i64, 0) else null;
+    if (rows.internal.statement == null) return if (rows.advance()) try rows.get(i64, 0) else null;
     const row = rows.next(fixtures.Select) catch |err| {
         if (err != error.WrongStatement) return err;
         const slow = try rows.next(fixtures.SelectSlow) orelse return null;

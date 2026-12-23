@@ -59,7 +59,7 @@ Each was read at its main branch on 2026-12-22, and stdx at the commit that coli
 | --- | --- | --- | --- |
 | stdx | `942d4fc`, 0.13.0 | `stdx.crypto.tls.Client`, `stdx.crypto.scram`, `stdx.crypto.hash`, `stdx.unicode.utf8` | Unicode normalization (NFKC), which SCRAM needs for a password outside ASCII |
 | rotor | `e37c751`, and `02004e5`, which colibri pins and trompa's own tests use | `rotor.Loop`: connect, receive, send, close and the stored limit | Unix sockets, and an option for TCP keepalive |
-| cocuyo | `1695d41`, 0.10.0 | `cocuyo_rotor`'s `Resolver`, in the rotor layer alone | nothing |
+| cocuyo | `1695d41`, 0.10.0 | `cocuyo_rotor`'s `Resolver` and `resolv_conf`, in the rotor layer alone | `/etc/hosts`, which the client reads itself (§4) |
 | colibri | `2b7a9ec`, 0.30.0 | its rules and its layout | its TLS client does not give the server's certificate to the program |
 | pepegrillo | `6421376` | lint, the complexity score at 15, the commit linter, and the TLA+ and coverage tools | nothing |
 | sapo | `485599b` | `add_proofs`, for the proofs of §13. A tool alone, never linked | it does not model inline assembly |
@@ -84,7 +84,9 @@ it. So an endpoint that is an address must also state a name, or pins (§10).
 
 **One copy of each library.** A program must link one stdx and one rotor. trompa pins the stdx commit
 that colibri pins and passes the options that colibri passes, `.crypto = true` among them. Zig then
-builds one stdx. The rotor layer takes `rotor` from the program's build, as `cocuyo_rotor` does.
+builds one stdx. trompa's package gives the module `rotor` beside `trompa_rotor`, so a program that adds
+trompa alone has one rotor. A program with a rotor of its own gives it to trompa with `use_rotor` (§4). A
+test links a program each way, the second with another version than trompa's.
 
 **PostgreSQL's versions.** The owner asked for the three most used versions, and then for the latest
 three. Together they are 15 to 19, which are all the versions that PostgreSQL maintains on 2026-12-22.
@@ -122,13 +124,14 @@ The build declares each module with its imports, so the build enforces the direc
 | `pool` | all of the above | connections, request slots, transactions, deadlines, reconnects |
 | `sim` | `core`, `wire`, `stdx` | the simulated server and its script, for tests alone |
 | `connection_test`, `pool_test` | `connection` or `pool`, `sim`, and what they import | the tests that join each one with the simulated server |
-| `trompa_rotor` | `trompa`, and the program's `rotor` | the driver of a pool on a rotor loop |
-| `loopback`, `driver_test` | `sim`, `trompa_rotor`, rotor and cocuyo | the simulated server on real sockets, a name server, and the tests of the driver |
+| `trompa_rotor` | `trompa`, `stdx`, `rotor`, `cocuyo` and `cocuyo_rotor` | the client, and the driver of a pool on a rotor loop |
+| `loopback`, `driver_test` | `sim`, `trompa_rotor`, rotor and cocuyo | the simulated server on real sockets, a name server, and the tests of the client and the driver |
 
 - `src/trompa.zig` is the root. It exports names and no files, and a test lists each name. `trompa.tls` has
   `read_anchors`, and the types of an anchor and of a pin.
-- `io/` holds `trompa_rotor`, the driver on a rotor loop, and its tests. It is the one place that opens a
-  socket.
+- `io/` holds `trompa_rotor` and its tests. It is the one place that opens a socket, reads a clock or reads a
+  file. `io/trompa_rotor.zig` is the root, `io/client.zig` is the client, `io/driver.zig` is the driver, and
+  `io/known_names.zig` finds the names that need no name server.
 - `bench/` holds the benchmarks (§12). They import the modules and no driver.
 - `wire` imports no `stdx`, so the decoder of the protocol builds with no TLS.
 - Each module has its own `limits.zig` and `constants.zig`.
@@ -147,8 +150,95 @@ The build declares each module with its imports, so the build enforces the direc
 
 ## 4. The public API
 
-The caller owns every struct. `Pool` is a type with a size that is known at compile time, so its
-memory can be static.
+The API has two layers:
+
+- **`trompa_rotor.Client`** is what a program uses. It owns a pool and all that runs it on a rotor loop: the
+  driver, the clock, the random bytes and the addresses of names. A request takes a timeout.
+- **`trompa.Pool`** is the core. It takes the time and the random bytes, and it asks for each operation with
+  a value. A program with another event loop uses it, and so do the tests that replay a session.
+
+The two have the same calls, the same events and the same rules. Both are types with a size that is known at
+compile time, so their memory can be static. The caller owns every struct. A field that is for trompa alone is in
+the field `internal`, so the calls are all that a program sees.
+
+### The client
+
+```zig
+pub fn Client(comptime options: PoolOptions) type {
+    pub const loop_operations: u32; // the room that it needs in `rotor.Loop.Options.operations`
+
+    pub fn init(client, options: InitOptions) InitError!void;
+
+    // Each call returns at once.
+    pub fn submit(client, S: type, parameters: S.Parameters, options: RequestOptions) SubmitError!Handle;
+    pub fn submit_dynamic(client, sql: []const u8, values: []const Value, options) SubmitError!Handle;
+    pub fn submit_batch(client, batch: anytype, options) SubmitError!Handle;
+    pub fn submit_script(client, sql: []const u8, options) SubmitError!Handle;
+    pub fn begin(client, options: BeginOptions) SubmitError!Transaction;
+    pub fn submit_in(client, transaction, S: type, parameters, options) SubmitError!Handle;
+    pub fn commit(client, transaction, options) error{TransactionEnded}!Handle;
+    pub fn rollback(client, transaction, options) error{TransactionEnded}!Handle;
+    pub fn abandon(client, transaction) void;
+    pub fn cancel(client, handle: Handle) bool;
+    pub fn more(client, handle: Handle) bool;
+    pub fn take(client) ?Event;
+    pub fn set_password(client, password: []const u8) error{ PasswordNotAscii, PasswordTooLong }!void;
+    pub fn status(client) Status;
+    pub fn close(client) void;
+    pub fn closed(client) bool;
+
+    // For a loop that has nothing else. Each of the two runs the loop.
+    pub fn wait(client) WaitError!?Event;  // the next event, or null when no request goes on
+    pub fn finish(client) WaitError!void;  // closes, and returns when the last socket is gone
+
+    // For a loop with other parts.
+    pub fn drive(client) rotor.WaitLimit;           // for the loop's `wait_until`
+    pub fn apply(client, event: rotor.Event) bool;  // false: another part's event
+};
+
+pub const InitOptions = struct {
+    io: std.Io,                             // the clock, the random bytes and two files
+    loop: *rotor.Loop,
+    config: trompa.Config,
+    name_servers: []const NameServer = &.{}, // none: those of /etc/resolv.conf
+};
+
+pub const RequestOptions = struct {
+    token: u64 = 0,                                // the caller's own value
+    timeout: std.Io.Duration = .fromSeconds(30),
+    flow: trompa.Flow = .automatic,
+};
+```
+
+1. `wait` and `finish` run the loop, so they are for a program that has nothing else in it. `wait` fails with
+   `EventOfAnotherPart` when an event of another part comes, and that event is lost.
+2. A program with other parts in the loop calls `drive` before each tick and gives each event to `apply`. It then
+   takes the client's events.
+3. Two clients on one loop need two tags. `ClientWithTag(options, tag)` takes one. The tag is the high 16 bits of
+   each `user_data` of the client, and no other part of the program uses it.
+4. A timeout covers the queue, the connection and the server, as a deadline of the pool does (§8). The default
+   is 30 seconds.
+5. The client reads the clock on each call and once for each tick, and never holds a time from an earlier tick.
+6. An endpoint's name is looked up in this order: an address in text, then `/etc/hosts`, then `localhost` (RFC 6761
+   §6.3), then a name server. The client reads `/etc/hosts` once, at `init`.
+7. The client opens the sockets of its resolver only when a name needs a name server. It asks again for each
+   connection, and it keeps no answer, so it finds a server that moved.
+8. A file of name servers can name one on IPv6 when the machine has no IPv6. The client leaves out the servers
+   that the machine has no socket for.
+9. The random bytes come from a ChaCha generator. The system seeds it once, at `init`, so no later draw can fail.
+
+A program gets the client from one package:
+
+```zig
+const trompa = b.dependency("trompa", .{ .target = target, .release = optimize != .Debug });
+exe.root_module.addImport("rotor", trompa.module("rotor"));
+exe.root_module.addImport("trompa", trompa.module("trompa"));
+exe.root_module.addImport("trompa_rotor", trompa.module("trompa_rotor"));
+```
+
+Two versions of rotor do not link into one program. So a program that has a rotor of its own passes it to
+`use_rotor`, which trompa's `build.zig` exports. The option `.client = false` leaves out `trompa_rotor` and
+`rotor`, and Zig then fetches neither rotor nor cocuyo.
 
 ### Statements
 
@@ -325,8 +415,9 @@ The caller keeps these rules:
 
 ### The driver on rotor
 
-`trompa_rotor.Driver` keeps the rules above for a program with a rotor loop. It maps each operation to rotor
-and each event back:
+`trompa_rotor.Driver` keeps the rules above for a pool on a rotor loop. The client has one. A program uses it
+without the client when it passes the time and the random bytes itself. It maps each operation to rotor and each
+event back:
 
 ```zig
 pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
@@ -348,21 +439,12 @@ pub const DriverOptions = struct {
 1. The program owns the loop, and other parts of it can use the same one. The driver knows its own events
    by the tag, and it leaves the others.
 2. An endpoint that is a name needs a resolver, which runs on the same loop and serves this driver alone.
-   The driver takes the type of a question from the resolver. So the program's build gives trompa no
-   cocuyo.
+   The driver takes the type of a question from the resolver.
 3. A name is asked for both families. The pool tries one address of each in turn, and IPv6 first. So a family
    that leads nowhere costs one `connect_ns` before the other one gets its try.
 4. In a loop without enough room, an operation waits in the driver until a later `drive`.
 5. The program's clock and the loop's can differ, so `limit` counts only the time that is left.
 6. The driver needs no end. Once the pool has `closed`, the loop holds nothing of it.
-
-The build of a program gives the module its rotor:
-
-```zig
-const trompa = b.dependency("trompa", .{ .target = target });
-const driver = trompa.module("trompa_rotor");
-driver.addImport("rotor", rotor);
-```
 
 ## 5. Three example programs
 
@@ -372,11 +454,11 @@ each backend of rotor that the machine has.
 
 - [one_query.zig](../examples/one_query.zig) runs one query and prints its rows.
 - [answer_later.zig](../examples/answer_later.zig) has many callers on one loop, as an HTTP server has. Each
-  gets its answer when its query ends, and one of them goes away before. cocuyo resolves the server's name.
+  gets its answer when its query ends, and one of them goes away before.
 - [compare_and_swap.zig](../examples/compare_and_swap.zig) runs a transaction that happens once, however
   often it is tried. It shows what a program does with `unknown`.
-- [common.zig](../examples/common.zig) is what each of them needs: the loop, the clocks, the random source,
-  and the configuration. That comes from `PGHOST`, `PGPASSWORD` and the other variables of PostgreSQL's own
+- [common.zig](../examples/common.zig) is what each of them needs: the loop and the configuration. That comes
+  from `PGHOST`, `PGPASSWORD` and the other variables of PostgreSQL's own
   programs.
 
 ## 6. The state machine
@@ -523,8 +605,8 @@ Three limits, from the inside out:
 
 1. `Config.statement_timeout_ms` is sent when the connection starts, and the server enforces it. It
    holds even when the client has died. The default is 30 s.
-2. `RequestOptions.deadline_ns` covers the queue, the connection and the query. It has no default, so
-   no query waits forever by accident.
+2. `RequestOptions.deadline_ns` covers the queue, the connection and the query. The pool has no
+   default for it, and the client's `timeout` has 30 s. So no query waits forever by accident.
 3. `cancel` ends a request early.
 
 When the deadline passes, or the program cancels:
@@ -719,6 +801,12 @@ measured, unless the reason says otherwise.
 | `backoff_doublings_max` | 32 | `backoff_ns_max` stops the wait earlier |
 | `operations_per_connection_max` | 3 | a receive, a send and a close |
 | `family_addresses_max` | 16 | the driver's, for each family of a name; the pool takes as many in all |
+| `request_timeout_default` | 30 s, option | the client's, for each request |
+| `hosts_line_bytes_max`, `hosts_lines_max` | 4,096 and 1,000,000 | the client's, for `/etc/hosts`; it passes over a longer line |
+| `resolv_conf_bytes_max` | 16,384 | the client's; cocuyo reads 256 lines of that file |
+| `questions_per_name_max` | 2 | one for each family |
+| `datagram_buffers_max`, `stream_buffers_max` | 8 and 2 | the client's, for the answers of name servers |
+| `events_per_tick_max` | 64 | what `wait` takes from the loop at one time |
 
 **Memory at the defaults, measured.** `Pool(.{})` takes 2,039,168 bytes, which is 1.94 MiB:
 
@@ -882,7 +970,8 @@ Each step ends when its gate passes. `zig build test` runs the lint first in eve
 8. **`pool`.** The queue, transactions, deadlines, cancel, probes, backoff and endpoints. Gate: random
    scripts from 10,000 seeds keep the rules of §4 and §7. Done on 2026-12-23.
 9. **`trompa_rotor`.** The driver, with cocuyo for names. Gate: the three examples run against a
-   simulated server on the loopback, with io_uring, epoll and kqueue. Done on 2026-12-23.
+   simulated server on the loopback, with io_uring, epoll and kqueue. Done on 2026-12-23. The client came
+   before the first release, and its gate is the same with its own tests.
 10. **PostgreSQL 15 to 19.** Gate: the real servers' checks of §13, over TLS, on each version. Done on
     2026-12-23, on 15.20, 16.16, 17.12, 18.7 and 19.0.
 11. **The model.** A TLA+ model of a commit, a cancel and a lost connection. Gate: TLC finds no
@@ -939,6 +1028,12 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
 18. **One address at a time.** To try both families at once, as RFC 8305 does, finds a server sooner when one
     family leads nowhere. But the pool opens its connections before a request needs them, and it keeps them. So
     the time counts little, and one try for each connection is simpler.
+19. **A client over the pool, and not the pool alone.** The first form of the API gave a program the pool and the
+    driver. Each program then wrote the same code: two clocks, a random source, a resolver and the order of the
+    calls. It also passed a time to each call. The core still takes the time and the random bytes, because the
+    simulated server and a replay need that.
+20. **One package, and `use_rotor`.** The first form took three packages, and the program joined them. A program
+    that adds trompa alone cannot join them wrongly.
 
 ## 16. The owner's rulings
 

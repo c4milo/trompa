@@ -122,7 +122,7 @@ const Program = struct {
     }
 
     fn expect_refusal(self: *Program, err: anyerror) !void {
-        const is_full = err == error.QueueFull and self.pool.state.unused.is_empty();
+        const is_full = err == error.QueueFull and self.pool.internal.state.unused.is_empty();
         if (!is_full) return err;
     }
 
@@ -269,9 +269,9 @@ const Program = struct {
     /// No two handshakes share their memory.
     fn check_rooms(self: *const Program) !void {
         var used: [fixtures.random.connections]bool = @splat(false);
-        for (&self.pool.connections) |*slot| {
+        for (&self.pool.internal.connections) |*slot| {
             const room = slot.room orelse continue;
-            try testing.expect(!used[room] and (slot.is_canceler or self.pool.is_room_used[room]));
+            try testing.expect(!used[room] and (slot.is_canceler or self.pool.internal.is_room_used[room]));
             used[room] = true;
         }
     }
@@ -317,12 +317,12 @@ const Program = struct {
         try self.ledger.check(&self.network.database, self.config.cancel_wait_ns);
         var open: usize = 0;
         for (self.ledger.all_transactions()) |*transaction| open += @intFromBool(transaction.state == .open);
-        for (&self.pool.requests) |*slot| {
+        for (&self.pool.internal.requests) |*slot| {
             if (slot.phase == .free) continue;
             open = std.math.sub(usize, open, 1) catch return error.SlotLost;
         }
         try testing.expectEqual(0, open);
-        for (&self.pool.is_room_used) |is_used| try testing.expect(!is_used);
+        for (&self.pool.internal.is_room_used) |is_used| try testing.expect(!is_used);
     }
 };
 

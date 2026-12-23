@@ -440,6 +440,10 @@ several tests fail, the table names the first.
 | Q111 | `pool_stop.zig` | `take` does not read a connection whose request was stopped | "test.an event comes with the call that made it, and waits for no turn" |
 | Q112 | `pool_submit.zig` | `take` does not read a connection after `more` | "test.an event comes with the call that made it, and waits for no turn" |
 | Q113 | `pool_state.zig` | `take` forgets a connection that has more events | "test.no program hears something false, and each request ends" |
+| Q114 | `pool_state.zig` | an open transaction with no statement is a request that goes on | "test.a transaction commits its statements, which the program can send without a wait" |
+| Q115 | `pool_state.zig` | a request in the queue does not go on | "test.a transaction commits its statements, which the program can send without a wait" |
+| Q116 | `pool_state.zig` | a rollback does not go on | "test.a rollback drops the statements that wait, and an abandon gives no event" |
+| Q117 | `pool_state.zig` | a request that went out does not go on | "test.a program can ask for the next rows before it lets go of the last ones" |
 
 ## io
 
@@ -448,28 +452,28 @@ several tests fail, the table names the first.
 
 | Id | File | Change | The test that fails |
 | --- | --- | --- | --- |
-| D1 | `trompa_rotor.zig` | a message of another loop can end an operation | "the driver takes its own events alone" |
-| D2 | `trompa_rotor.zig` | an event of another part ends an operation | "the driver takes its own events alone" |
-| D3 | `trompa_rotor.zig` | a number that no operation has is one of the driver | "the driver takes its own events alone" |
-| D4 | `trompa_rotor.zig` | a socket that did not connect stays open | "an address that takes no connection is a failure of the connect, and the pool tries again" |
-| D5 | `trompa_rotor.zig` | a connect that a close ends closes its socket twice | "a pool that closes while it connects closes at once" |
-| D6 | `trompa_rotor.zig` | an operation that ends in `drive` lets the loop wait | "a socket that the system does not give is a failure of the connect, and the loop does not wait" |
-| D7 | `trompa_rotor.zig` | the loop never waits | "an address that takes no connection is a failure of the connect, and the pool tries again" |
-| D8 | `trompa_rotor.zig` | the limit is on the clock of the program | "the loop waits for what is left of the deadline, on its own clock" |
-| D9 | `trompa_rotor.zig` | a deadline that is now lets the loop wait | "the loop waits for what is left of the deadline, on its own clock" |
-| D10 | `trompa_rotor.zig` | a pool with nothing to wait for keeps the loop busy | "the loop waits for what is left of the deadline, on its own clock" |
-| D11 | `trompa_rotor.zig` | an operation that the loop has no room for is lost | "an operation waits in the driver while the loop has no room" |
-| D12 | `trompa_rotor.zig` | the operations that wait are not the ones that the loop refused | "an operation waits in the driver while the loop has no room" |
-| D13 | `trompa_rotor.zig` | a socket waits before it sends a short piece | "a socket sends each piece at once" |
-| D14 | `trompa_rotor.zig` | a pool with a name starts without a resolver | "a pool with a name needs a resolver" |
-| D15 | `trompa_rotor.zig` | an answer that the resolver has at once is not read | "a name gives its addresses of both families in turn, and IPv6 comes first" |
-| D16 | `trompa_rotor.zig` | the questions of a connection that closed keep their places | "a connection that closes ends its questions, and their places are free again" |
-| D17 | `trompa_rotor.zig` | a close ends before the resolve of its connection | "a pool that closes while it waits for a name closes at once" |
-| D18 | `trompa_rotor.zig` | a name with no address is no failure | "a name fails when neither family has an address, when it is no name, and when the resolver has no room" |
-| D19 | `trompa_rotor.zig` | a text that is no name waits for ever | "a name with no address, and a text that is no name, are failures of the resolve" |
-| D20 | `trompa_rotor.zig` | a socket that the system does not give is not reported | "a name leads to its server, and an address that takes no connection does not stop it" |
-| D21 | `trompa_rotor.zig` | an answer that comes later is not read | "a name leads to its server, and an address that takes no connection does not stop it" |
-| D22 | `trompa_rotor.zig` | a stream that broke looks like one that ended | "a stream that breaks fails the receive and the send" |
+| D1 | `driver.zig` | a message of another loop can end an operation | "the driver takes its own events alone" |
+| D2 | `driver.zig` | an event of another part ends an operation | "the driver takes its own events alone" |
+| D3 | `driver.zig` | a number that no operation has is one of the driver | "the driver takes its own events alone" |
+| D4 | `driver.zig` | a socket that did not connect stays open | "an address that takes no connection is a failure of the connect, and the pool tries again" |
+| D5 | `driver.zig` | a connect that a close ends closes its socket twice | "a pool that closes while it connects closes at once" |
+| D6 | `driver.zig` | an operation that ends in `drive` lets the loop wait | "a socket that the system does not give is a failure of the connect, and the loop does not wait" |
+| D7 | `driver.zig` | the loop never waits | "an address that takes no connection is a failure of the connect, and the pool tries again" |
+| D8 | `driver.zig` | the limit is on the clock of the program | "the loop waits for what is left of the deadline, on its own clock" |
+| D9 | `driver.zig` | a deadline that is now lets the loop wait | "the loop waits for what is left of the deadline, on its own clock" |
+| D10 | `driver.zig` | a pool with nothing to wait for keeps the loop busy | "the loop waits for what is left of the deadline, on its own clock" |
+| D11 | `driver.zig` | an operation that the loop has no room for is lost | "an operation waits in the driver while the loop has no room" |
+| D12 | `driver.zig` | the operations that wait are not the ones that the loop refused | "an operation waits in the driver while the loop has no room" |
+| D13 | `driver.zig` | a socket waits before it sends a short piece | "a socket sends each piece at once" |
+| D14 | `driver.zig` | a pool with a name starts without a resolver | "a pool with a name needs a resolver" |
+| D15 | `driver.zig` | an answer that the resolver has at once is not read | "a name gives its addresses of both families in turn, and IPv6 comes first" |
+| D16 | `driver.zig` | the questions of a connection that closed keep their places | "a connection that closes ends its questions, and their places are free again" |
+| D17 | `driver.zig` | a close ends before the resolve of its connection | "a pool that closes while it waits for a name closes at once" |
+| D18 | `driver.zig` | a name with no address is no failure | "a name fails when neither family has an address, when it is no name, and when the resolver has no room" |
+| D19 | `driver.zig` | a text that is no name waits for ever | "a name with no address, and a text that is no name, are failures of the resolve" |
+| D20 | `driver.zig` | a socket that the system does not give is not reported | "a name leads to its server, and an address that takes no connection does not stop it" |
+| D21 | `driver.zig` | an answer that comes later is not read | "a name leads to its server, and an address that takes no connection does not stop it" |
+| D22 | `driver.zig` | a stream that broke looks like one that ended | "a stream that breaks fails the receive and the send" |
 | D23 | `names.zig` | a connection that closes leaves its questions to the resolver | "a connection that closes ends its questions, and their places are free again" |
 | D24 | `names.zig` | a connection that closed waits for its answers | "a pool that closes while it waits for a name closes at once" |
 | D25 | `names.zig` | IPv4 comes before IPv6 | "a name gives its addresses of both families in turn, and IPv6 comes first" |
@@ -480,10 +484,40 @@ several tests fail, the table names the first.
 | D30 | `names.zig` | an IPv6 address is taken for an IPv4 one | "a name gives its addresses of both families in turn, and IPv6 comes first" |
 | D31 | `names.zig` | a name keeps the addresses of the one before | "a name keeps no address of the one before" |
 | D32 | `names.zig` | one family gives all its addresses first | "a name gives its addresses of both families in turn, and IPv6 comes first" |
-| D33 | `trompa_rotor.zig` | an IPv6 address is taken for an IPv4 one in a connect | "an address keeps its family, its bytes and its port" |
+| D33 | `driver.zig` | an IPv6 address is taken for an IPv4 one in a connect | "an address keeps its family, its bytes and its port" |
 | D34 | `README.md` | a line of code that no example has | "each Zig block of the README is an excerpt of an example" |
 | D35 | `readme_examples.zig` | the order of the lines does not count | "an excerpt keeps the order of its lines, and adds none" |
 | D36 | `examples/consumer/build.zig` | the name of a module that trompa does not export | the nested build of examples/consumer |
+| D37 | `driver.zig` | a name that the client knows is not used | "a server on this machine needs no name server" |
+| D38 | `build/modules.zig` | the resolver gets no rotor | the build of `trompa_rotor` |
+| D39 | `client.zig` | `wait` gives null while a request goes on | "a wait gives each event, and then null until the next request" |
+| D40 | `client.zig` | the time is not read again after a tick | "a wait on a loop that has something else fails, and the time is that of the tick" |
+| D41 | `client.zig` | an event of another part is taken for one of the client | the tests of the client, which do not end |
+| D42 | `client.zig` | `wait` drops an event of another part | "a wait on a loop that has something else fails, and the time is that of the tick" |
+| D43 | `client.zig` | one name server fewer than cocuyo takes | "a client takes as many name servers as cocuyo" |
+| D44 | `client.zig` | the resolver never ends | the tests of the client, which do not end |
+| D45 | `client.zig` | the resolver does not start for a name | "a client finds its server by its name, and other parts of the program use the loop too" |
+| D46 | `client.zig` | the resolver starts when no name needs it | "a server on this machine needs no name server" |
+| D47 | `client.zig` | the resolvers of two clients have one tag | "two clients on one loop take their own events alone" |
+| D48 | `client.zig` | the drivers of two clients have one tag | "two clients on one loop take their own events alone" |
+| D49 | `client.zig` | a long timeout wraps | "a timeout becomes a time, whatever its size" |
+| D50 | `client.zig` | a name server with no socket stays | "a name server of a family that the machine does not have is left out" |
+| D51 | `client.zig` | half of a line is read | "a text that was cut keeps its whole lines alone" |
+| D52 | `client.zig` | the client is closed while its resolver has a socket | "a client finds its server by its name, and other parts of the program use the loop too" |
+| D53 | `client.zig` | the machine's name servers are not read | "a client reads the machine's name servers when it has a name and the program gives none" |
+| D54 | `client.zig` | the port of a name server is not used | "a client finds its server by its name, and other parts of the program use the loop too" |
+| D55 | `client.zig` | `drive` has the time of the tick before | the tests of the client, which do not end |
+| D56 | `known_names.zig` | a text that is an address needs a name server | "a text that is an address, a name of the file and localhost need no name server" |
+| D57 | `known_names.zig` | the hosts file is not read | "a text that is an address, a name of the file and localhost need no name server" |
+| D58 | `known_names.zig` | `localhost` needs a name server | "a text that is an address, a name of the file and localhost need no name server" |
+| D59 | `known_names.zig` | a name in a comment counts | "a text that is an address, a name of the file and localhost need no name server" |
+| D60 | `known_names.zig` | the case of a name counts | "a text that is an address, a name of the file and localhost need no name server" |
+| D61 | `known_names.zig` | a name with no address is found | "a text that is an address, a name of the file and localhost need no name server" |
+| D62 | `known_names.zig` | `localhost` has the loopback beside what the file says | "the file says what localhost is, and a name has as many addresses as the pool takes" |
+| D63 | `known_names.zig` | `app.localhost` needs a name server | "a text that is an address, a name of the file and localhost need no name server" |
+| D64 | `known_names.zig` | a name has one address fewer than the pool takes | "the file says what localhost is, and a name has as many addresses as the pool takes" |
+| D65 | `known_names.zig` | a machine with no hosts file fails | "a machine with no hosts file has no names of it" |
+| D66 | `known_names.zig` | a line that is too long ends the file | "a text that is an address, a name of the file and localhost need no name server" |
 
 ## Real servers
 

@@ -16,8 +16,8 @@
 //! - `zig build lint-commits` checks the commit messages that this branch adds, and `zig build hooks`
 //!   makes git run that check before each push.
 //!
-//! The module graph is build/modules.zig. pepegrillo and sapo are tools, and rotor and cocuyo
-//! are for the tests of `trompa_rotor` and the examples. They are lazy, and only the root build asks for them.
+//! The module graph is build/modules.zig. pepegrillo and sapo are tools. They are lazy, and only the root build asks for
+//! them. rotor and cocuyo are lazy too, for a program that has another event loop.
 const std = @import("std");
 const assert = std.debug.assert;
 const modules = @import("build/modules.zig");
@@ -28,6 +28,9 @@ const fuzz = @import("build/fuzz.zig");
 const io = @import("build/io.zig");
 const refused_statements = @import("build/refused_statements.zig");
 const verify = @import("build/verify.zig");
+
+/// What a program with a rotor of its own calls from its `build.zig`, with the module `trompa_rotor` and its own `rotor`.
+pub const use_rotor = modules.use_rotor;
 
 /// Each directory that the complexity score reads and `zig build fmt` checks, beside `source_files`.
 const source_directories = [_][]const u8{ "bench", "build", "io", "src", "tools", "spec" };
@@ -67,6 +70,9 @@ pub fn build(b: *std.Build) void {
     assert(optimize == .Debug or optimize == .ReleaseSafe);
 
     const graph = modules.add(b, target, optimize);
+    // A program with another event loop turns this off, and then fetches neither rotor nor cocuyo.
+    const has_client = b.option(bool, "client", "Build the module trompa_rotor, with rotor and cocuyo") orelse true;
+    const client = if (has_client) modules.add_client(b, graph.trompa, target, optimize) else null;
 
     // The rest is trompa's own build. A program that depends on trompa stops here.
     if (b.pkg_hash.len != 0) return;
@@ -80,7 +86,7 @@ pub fn build(b: *std.Build) void {
     refused_statements.add(b, graph.value, refused_step);
     test_step.dependOn(refused_step);
     add_tool_tests(b, pepegrillo, test_step);
-    io.add(b, .{ .target = target, .optimize = optimize, .graph = graph, .test_step = test_step, .narrow_step = add_narrow_test_step(b, "io") });
+    if (client) |found| io.add(b, .{ .target = target, .optimize = optimize, .graph = graph, .client = found, .test_step = test_step, .narrow_step = add_narrow_test_step(b, "io") });
     bench.add(b, .{ .target = target, .graph = graph, .pepegrillo = pepegrillo, .test_step = test_step, .narrow_step = add_narrow_test_step(b, "bench") });
     add_tla_step(b, tool_module(b, pepegrillo, "tools/tla.zig"));
     fuzz.add(b, target, test_step);

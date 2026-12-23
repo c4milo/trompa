@@ -2,6 +2,7 @@
 //! outcome (docs/design.md §7) and with what the database then holds.
 const std = @import("std");
 const trompa = @import("trompa");
+const trompa_rotor = @import("trompa_rotor");
 const client_module = @import("client.zig");
 const statements = @import("statements.zig");
 const Client = client_module.Client;
@@ -62,29 +63,29 @@ fn deferred_error(client: *Client) !void {
     try testing.expect(failure.is_constraint("later_once"));
     const transaction = try begin(client, .default);
     _ = try client.expect_done(try insert_in(client, transaction, 2), .in_transaction);
-    const later = try client.pool.submit_in(transaction, statements.InsertLater, .{ .id = 1 }, &client.options(), client.now_ns());
+    const later = try client.inner.submit_in(transaction, statements.InsertLater, .{ .id = 1 }, client_module.options);
     _ = try client.expect_done(later, .in_transaction);
-    _ = try client.expect_server_error(try client.pool.commit(transaction, &client.options(), client.now_ns()), .unique_violation);
+    _ = try client.expect_server_error(try client.inner.commit(transaction, client_module.options), .unique_violation);
     try expect_item(client, 2, false);
 }
 
-const Isolation = @FieldType(trompa.BeginOptions, "isolation");
+const Isolation = @FieldType(trompa_rotor.BeginOptions, "isolation");
 
 fn begin(client: *Client, isolation: Isolation) !trompa.Transaction {
-    return client.pool.begin(&.{ .deadline_ns = client.options().deadline_ns, .isolation = isolation }, client.now_ns());
+    return client.inner.begin(.{ .timeout = client_module.request_timeout, .isolation = isolation });
 }
 
 fn insert_in(client: *Client, transaction: trompa.Transaction, id: i64) !trompa.Handle {
-    return client.pool.submit_in(transaction, statements.InsertItem, .{ .id = id }, &client.options(), client.now_ns());
+    return client.inner.submit_in(transaction, statements.InsertItem, .{ .id = id }, client_module.options);
 }
 
 fn transactions(client: *Client) !void {
     const kept = try begin(client, .serializable);
     _ = try client.expect_done(try insert_in(client, kept, 10), .in_transaction);
-    _ = try client.expect_done(try client.pool.commit(kept, &client.options(), client.now_ns()), .committed);
+    _ = try client.expect_done(try client.inner.commit(kept, client_module.options), .committed);
     const dropped = try begin(client, .repeatable_read);
     _ = try client.expect_done(try insert_in(client, dropped, 11), .in_transaction);
-    _ = try client.expect_done(try client.pool.rollback(dropped, &client.options(), client.now_ns()), .not_committed);
+    _ = try client.expect_done(try client.inner.rollback(dropped, client_module.options), .not_committed);
     try expect_item(client, 10, true);
     try expect_item(client, 11, false);
 }
@@ -94,7 +95,7 @@ fn failed_transaction(client: *Client) !void {
     const first = try insert_in(client, transaction, 12);
     const twice = try insert_in(client, transaction, 12);
     const after = try insert_in(client, transaction, 13);
-    const end = try client.pool.commit(transaction, &client.options(), client.now_ns());
+    const end = try client.inner.commit(transaction, client_module.options);
     _ = try client.expect_done(first, .in_transaction);
     _ = try client.expect_server_error(twice, .unique_violation);
     _ = try client.expect_failure(after, .transaction_aborted, .not_committed);
@@ -105,28 +106,28 @@ fn failed_transaction(client: *Client) !void {
 
 fn batch(client: *Client) !void {
     const Insert = statements.InsertItem;
-    const good = try client.pool.submit_batch(.{ .{ Insert, .{ .id = 20 } }, .{ Insert, .{ .id = 21 } } }, &client.options(), client.now_ns());
+    const good = try client.inner.submit_batch(.{ .{ Insert, .{ .id = 20 } }, .{ Insert, .{ .id = 21 } } }, client_module.options);
     const done = try client.expect_done(good, .committed);
     try testing.expectEqual(2, done.rows_affected);
-    const bad = try client.pool.submit_batch(.{ .{ Insert, .{ .id = 22 } }, .{ Insert, .{ .id = 21 } } }, &client.options(), client.now_ns());
+    const bad = try client.inner.submit_batch(.{ .{ Insert, .{ .id = 22 } }, .{ Insert, .{ .id = 21 } } }, client_module.options);
     _ = try client.expect_server_error(bad, .unique_violation);
     try expect_item(client, 21, true);
     try expect_item(client, 22, false);
 }
 
 fn script(client: *Client) !void {
-    const good = try client.pool.submit_script("INSERT INTO item VALUES (30); INSERT INTO item VALUES (31)", &client.options(), client.now_ns());
+    const good = try client.inner.submit_script("INSERT INTO item VALUES (30); INSERT INTO item VALUES (31)", client_module.options);
     _ = try client.expect_done(good, .committed);
-    const bad = try client.pool.submit_script("INSERT INTO item VALUES (32); INSERT INTO item VALUES (31)", &client.options(), client.now_ns());
+    const bad = try client.inner.submit_script("INSERT INTO item VALUES (32); INSERT INTO item VALUES (31)", client_module.options);
     _ = try client.expect_server_error(bad, .unique_violation);
     try expect_item(client, 31, true);
     try expect_item(client, 32, false);
 }
 
 fn manual_flow(client: *Client) !void {
-    var options = client.options();
+    var options = client_module.options;
     options.flow = .manual;
-    const handle = try client.pool.submit(statements.Numbers, .{ .count = rows_count }, &options, client.now_ns());
+    const handle = try client.inner.submit(statements.Numbers, .{ .count = rows_count }, options);
     var seen: i64 = 0;
     while (seen < rows_count) {
         const event = try client.next();
@@ -135,7 +136,7 @@ fn manual_flow(client: *Client) !void {
             seen += 1;
             try testing.expectEqual(seen, row.value);
         }
-        try testing.expect(client.pool.more(handle));
+        try testing.expect(client.inner.more(handle));
     }
     const done = try client.expect_done(handle, .committed);
     try testing.expectEqual(@as(u64, @intCast(rows_count)), done.rows_affected);
@@ -158,15 +159,14 @@ fn server_timeout(client: *Client) !void {
 }
 
 /// Ends a statement that sleeps, and looks whether each session goes on.
-fn stop(client: *Client, cause: trompa.Cause, deadline_ns: u64) !void {
+fn stop(client: *Client, cause: trompa.Cause, timeout: std.Io.Duration) !void {
     try client.wait_for_sessions();
     const sessions = try client.read(statements.Sessions, .{});
     const begin_ns = client.now_ns();
-    const options: trompa.RequestOptions = .{ .deadline_ns = begin_ns + deadline_ns };
-    const handle = try client.pool.submit(statements.Sleep, .{ .seconds = sleep_seconds }, &options, begin_ns);
+    const handle = try client.inner.submit(statements.Sleep, .{ .seconds = sleep_seconds }, .{ .timeout = timeout });
     if (cause == .canceled) {
         try client.wait(start_ns);
-        try testing.expect(client.pool.cancel(handle, client.now_ns()));
+        try testing.expect(client.inner.cancel(handle));
     }
     _ = try client.expect_failure(handle, cause, .not_committed);
     try testing.expect(client.now_ns() - begin_ns < stop_ns_max);
@@ -174,11 +174,11 @@ fn stop(client: *Client, cause: trompa.Cause, deadline_ns: u64) !void {
 }
 
 fn cancel(client: *Client) !void {
-    try stop(client, .canceled, client_module.request_ns);
+    try stop(client, .canceled, client_module.request_timeout);
 }
 
 fn deadline(client: *Client) !void {
-    try stop(client, .deadline, start_ns);
+    try stop(client, .deadline, .fromNanoseconds(start_ns));
 }
 
 /// Makes each commit wait for a standby that is not there.
@@ -194,7 +194,7 @@ fn standby_cancel(client: *Client) !void {
     try set_standby(client, "nobody");
     const handle = try insert(client, 40);
     try client.wait(start_ns);
-    try testing.expect(client.pool.cancel(handle, client.now_ns()));
+    try testing.expect(client.inner.cancel(handle));
     const warning = switch (try client.end_of(handle)) {
         .done => |done| done.warning,
         .failed => |failure| failure.server,

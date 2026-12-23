@@ -20,21 +20,50 @@ pub const Graph = struct {
     trompa: *std.Build.Module,
 };
 
-/// The graph of a build. A program that depends on trompa finds the modules `trompa` and `trompa_rotor` by
-/// their names.
+/// What runs trompa on a rotor loop, with the modules of the other libraries that it takes.
+pub const Client = struct {
+    trompa_rotor: *std.Build.Module,
+    rotor: *std.Build.Module,
+    cocuyo: *std.Build.Module,
+    cocuyo_rotor: *std.Build.Module,
+};
+
+/// The graph of a build. A program that depends on trompa finds the module `trompa` by its name.
 pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) Graph {
     const graph = create(b, target, optimize);
-    b.modules.put(b.graph.arena, "trompa", graph.trompa) catch @panic("OOM");
-    b.modules.put(b.graph.arena, "trompa_rotor", create_driver(b, graph.trompa, target, optimize)) catch @panic("OOM");
+    put(b, "trompa", graph.trompa);
     return graph;
 }
 
-/// The driver of a pool on a rotor loop. The build that uses it adds its own `rotor`, so that the program has
-/// one rotor (docs/design.md §2).
-pub fn create_driver(b: *std.Build, trompa: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
-    const driver = create_module(b, target, optimize, "io/trompa_rotor.zig");
-    driver.addImport("trompa", trompa);
-    return driver;
+/// The modules `trompa_rotor` and `rotor`, which a program finds by their names. Null until Zig has fetched rotor and
+/// cocuyo. It then runs the build again.
+pub fn add_client(b: *std.Build, trompa: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) ?Client {
+    const release = optimize == .ReleaseSafe;
+    const rotor_dependency = b.lazyDependency("rotor", .{ .target = target, .release = release });
+    const cocuyo = b.lazyDependency("cocuyo", .{ .target = target, .release = release }) orelse return null;
+    const rotor = (rotor_dependency orelse return null).module("rotor");
+    const client: Client = .{
+        .trompa_rotor = create_module(b, target, optimize, "io/trompa_rotor.zig"),
+        .rotor = rotor,
+        .cocuyo = cocuyo.module("cocuyo"),
+        .cocuyo_rotor = cocuyo.module("cocuyo_rotor"),
+    };
+    const imports = [_]std.Build.Module.Import{ .{ .name = "cocuyo", .module = client.cocuyo }, .{ .name = "cocuyo_rotor", .module = client.cocuyo_rotor }, .{ .name = "stdx", .module = stdx(b, target, optimize) }, .{ .name = "trompa", .module = trompa } };
+    for (imports) |import| client.trompa_rotor.addImport(import.name, import.module);
+    use_rotor(client.trompa_rotor, rotor);
+    put(b, "trompa_rotor", client.trompa_rotor);
+    put(b, "rotor", rotor);
+    return client;
+}
+
+/// Gives `trompa_rotor` and the resolver in it the rotor of the program, so that the program has one.
+pub fn use_rotor(trompa_rotor: *std.Build.Module, rotor: *std.Build.Module) void {
+    trompa_rotor.addImport("rotor", rotor);
+    trompa_rotor.import_table.get("cocuyo_rotor").?.addImport("rotor", rotor);
+}
+
+fn put(b: *std.Build, name: []const u8, module: *std.Build.Module) void {
+    b.modules.put(b.graph.arena, name, module) catch @panic("OOM");
 }
 
 /// The same graph with no name, for a tool that needs a mode of its own.

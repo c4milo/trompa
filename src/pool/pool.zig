@@ -91,16 +91,19 @@ pub fn Pool(comptime options: Options) type {
     return struct {
         const Self = @This();
 
-        state: pool_state.State,
-        connections: [connections]ConnectionSlot,
-        inputs: [options.connections][input_bytes]u8,
-        outputs: [options.connections][options.output_bytes]u8,
-        cancel_inputs: [options.cancels][cancel_input_bytes]u8,
-        cancel_outputs: [options.cancels][cancel_output_bytes]u8,
-        rooms: [rooms_count]tls.Room,
-        is_room_used: [rooms_count]bool,
-        requests: [options.requests]RequestSlot,
-        request_memory: [options.requests][request_bytes]u8 align(@alignOf(u32)),
+        /// For trompa alone.
+        internal: struct {
+            state: pool_state.State,
+            connections: [connections]ConnectionSlot,
+            inputs: [options.connections][input_bytes]u8,
+            outputs: [options.connections][options.output_bytes]u8,
+            cancel_inputs: [options.cancels][cancel_input_bytes]u8,
+            cancel_outputs: [options.cancels][cancel_output_bytes]u8,
+            rooms: [rooms_count]tls.Room,
+            is_room_used: [rooms_count]bool,
+            requests: [options.requests]RequestSlot,
+            request_memory: [options.requests][request_bytes]u8 align(@alignOf(u32)),
+        },
 
         const request_bytes = std.mem.alignForward(usize, options.request_bytes, @alignOf(u32));
         const statements = descriptions: {
@@ -115,141 +118,149 @@ pub fn Pool(comptime options: Options) type {
         pub const sockets_max: usize = connections;
         /// The addresses that it takes from one name.
         pub const addresses_max: usize = limits.addresses_max;
+        /// The endpoints that `Config` can have.
+        pub const endpoints_max: usize = limits.endpoints_max;
 
         pub fn init(self: *Self, config: *const Config, crypto: stdx.crypto.Context) InitError!void {
-            for (self.connections[0..options.connections], &self.inputs, &self.outputs) |*slot, *input, *output| slot.* = .init(input, output);
-            for (self.connections[options.connections..], &self.cancel_inputs, &self.cancel_outputs) |*slot, *input, *output| slot.* = .init(input, output);
-            for (&self.requests, &self.request_memory, 0..) |*slot, *memory, index| slot.* = .init(index, memory);
-            return self.state.init(&.{
+            for (self.internal.connections[0..options.connections], &self.internal.inputs, &self.internal.outputs) |*slot, *input, *output| slot.* = .init(input, output);
+            for (self.internal.connections[options.connections..], &self.internal.cancel_inputs, &self.internal.cancel_outputs) |*slot, *input, *output| slot.* = .init(input, output);
+            for (&self.internal.requests, &self.internal.request_memory, 0..) |*slot, *memory, index| slot.* = .init(index, memory);
+            return self.internal.state.init(&.{
                 .statements = &statements,
-                .connections = &self.connections,
+                .connections = &self.internal.connections,
                 .cancels = options.cancels,
-                .rooms = &self.rooms,
-                .is_room_used = &self.is_room_used,
-                .requests = &self.requests,
+                .rooms = &self.internal.rooms,
+                .is_room_used = &self.internal.is_room_used,
+                .requests = &self.internal.requests,
             }, config, crypto);
         }
 
         /// Runs a statement of `Options.statements`.
         pub fn submit(self: *Self, comptime S: type, parameters: S.Parameters, request: *const RequestOptions, now_ns: u64) SubmitError!Handle {
-            const slot = try submit_module.claim(&self.state, now_ns);
+            const slot = try submit_module.claim(&self.internal.state, now_ns);
             var writer: core.Writer = .init(slot.memory);
             try set_part(slot, 0, S, &parameters, &writer);
             submit_module.set_statements(slot, 1);
-            return submit_module.add(&self.state, slot, request);
+            return submit_module.add(&self.internal.state, slot, request);
         }
 
         /// Runs SQL that is known only at run time. The connection does not keep it prepared.
         pub fn submit_dynamic(self: *Self, sql: []const u8, values: []const value.Value, request: *const RequestOptions, now_ns: u64) SubmitError!Handle {
-            const slot = try submit_module.claim(&self.state, now_ns);
+            const slot = try submit_module.claim(&self.internal.state, now_ns);
             try submit_module.set_dynamic(slot, sql, values);
-            return submit_module.add(&self.state, slot, request);
+            return submit_module.add(&self.internal.state, slot, request);
         }
 
         /// Runs several statements in one round trip. They commit together or not at all. `batch` is a tuple with a
         /// pair for each one: the statement, and its parameters.
         pub fn submit_batch(self: *Self, batch: anytype, request: *const RequestOptions, now_ns: u64) SubmitError!Handle {
             comptime if (batch.len == 0 or batch.len > connection.limits.batch_statements_max) @compileError("trompa: a batch has from 1 to `batch_statements_max` statements");
-            const slot = try submit_module.claim(&self.state, now_ns);
+            const slot = try submit_module.claim(&self.internal.state, now_ns);
             var writer: core.Writer = .init(slot.memory);
             inline for (batch, 0..) |pair, index| {
                 const parameters = parameters_of(pair[0], pair[1]);
                 try set_part(slot, index, pair[0], &parameters, &writer);
             }
             submit_module.set_statements(slot, batch.len);
-            return submit_module.add(&self.state, slot, request);
+            return submit_module.add(&self.internal.state, slot, request);
         }
 
         /// Runs a text of several statements with no parameters, as for a migration. It gives no rows.
         pub fn submit_script(self: *Self, sql: []const u8, request: *const RequestOptions, now_ns: u64) SubmitError!Handle {
-            const slot = try submit_module.claim(&self.state, now_ns);
+            const slot = try submit_module.claim(&self.internal.state, now_ns);
             try submit_module.set_script(slot, sql);
-            return submit_module.add(&self.state, slot, request);
+            return submit_module.add(&self.internal.state, slot, request);
         }
 
         /// Starts a transaction. The program must end it once, with `commit`, `rollback` or `abandon`.
         pub fn begin(self: *Self, begin_options: *const BeginOptions, now_ns: u64) SubmitError!Transaction {
-            return submit_module.begin(&self.state, begin_options, now_ns);
+            return submit_module.begin(&self.internal.state, begin_options, now_ns);
         }
 
         /// Runs a statement in a transaction. Those that the program submits together go out together.
         pub fn submit_in(self: *Self, transaction: Transaction, comptime S: type, parameters: S.Parameters, request: *const RequestOptions, now_ns: u64) SubmitError!Handle {
-            const slot = try submit_module.claim(&self.state, now_ns);
-            const owner = try submit_module.find_open(&self.state, transaction);
+            const slot = try submit_module.claim(&self.internal.state, now_ns);
+            const owner = try submit_module.find_open(&self.internal.state, transaction);
             var writer: core.Writer = .init(slot.memory);
             try set_part(slot, 0, S, &parameters, &writer);
             submit_module.set_statements(slot, 1);
-            return submit_module.add_in(&self.state, owner, slot, request);
+            return submit_module.add_in(&self.internal.state, owner, slot, request);
         }
 
         pub fn commit(self: *Self, transaction: Transaction, request: *const RequestOptions, now_ns: u64) error{TransactionEnded}!Handle {
-            return submit_module.end(&self.state, transaction, .commit, request, now_ns);
+            return submit_module.end(&self.internal.state, transaction, .commit, request, now_ns);
         }
 
         pub fn rollback(self: *Self, transaction: Transaction, request: *const RequestOptions, now_ns: u64) error{TransactionEnded}!Handle {
-            return submit_module.end(&self.state, transaction, .rollback, request, now_ns);
+            return submit_module.end(&self.internal.state, transaction, .rollback, request, now_ns);
         }
 
         /// Rolls back, and gives no event for that. A transaction that has ended is no error here.
         pub fn abandon(self: *Self, transaction: Transaction, now_ns: u64) void {
-            submit_module.abandon(&self.state, transaction, now_ns);
+            submit_module.abandon(&self.internal.state, transaction, now_ns);
         }
 
         /// Ends a request early. Its final event still comes, and it can say that the request ran. False when the
         /// request has ended.
         pub fn cancel(self: *Self, handle: Handle, now_ns: u64) bool {
-            return submit_module.cancel(&self.state, handle, now_ns);
+            return submit_module.cancel(&self.internal.state, handle, now_ns);
         }
 
         /// Lets the pool read the next rows of a request with a manual flow. False when the request has ended.
         pub fn more(self: *Self, handle: Handle) bool {
-            return submit_module.more(&self.state, handle);
+            return submit_module.more(&self.internal.state, handle);
+        }
+
+        /// Whether a request goes on, so that `take` has an event later. A caller asks when `take` gives null. A
+        /// transaction that the program has not ended is no request.
+        pub fn has_requests(self: *const Self) bool {
+            return self.internal.state.has_requests();
         }
 
         /// The next event, or null. The slices of the last event are not valid after this.
         pub fn take(self: *Self) ?Event {
-            return self.state.take();
+            return self.internal.state.take();
         }
 
         /// Changes the password of each login that starts from now on. The sessions that run go on.
         pub fn set_password(self: *Self, password: []const u8) error{ PasswordNotAscii, PasswordTooLong }!void {
             try scram.check_password(password);
-            self.state.keep_password(password);
+            self.internal.state.keep_password(password);
         }
 
         pub fn status(self: *const Self) Status {
-            return self.state.status();
+            return self.internal.state.status();
         }
 
         /// Whether an endpoint is a name, so that the caller must run `resolve`.
         pub fn has_names(self: *const Self) bool {
-            return self.state.has_names();
+            return self.internal.state.has_names();
         }
 
         /// Ends each request and each connection. `closed` says when the last socket is gone, and until then `turn`
         /// has work. The final events of the requests wait for `take`.
         pub fn close(self: *Self, now_ns: u64) void {
-            self.state.close(now_ns);
+            self.internal.state.close(now_ns);
         }
 
         pub fn closed(self: *const Self) bool {
-            return self.state.is_closed();
+            return self.internal.state.is_closed();
         }
 
         /// Writes the operations that the pool needs now, and returns their count. The caller starts each of them,
         /// and says how it ended with `complete`. With room for `operations_max`, none waits.
         pub fn turn(self: *Self, now: Now, operations: []Operation) usize {
-            return self.state.turn(now, operations);
+            return self.internal.state.turn(now, operations);
         }
 
         pub fn complete(self: *Self, id: OperationId, result: *const Result, now: Now) void {
-            self.state.complete(id, result, now.monotonic_ns);
+            self.internal.state.complete(id, result, now.monotonic_ns);
         }
 
         /// The time when `take` has an event or `turn` has work, if nothing completes before. Null for no such time.
         /// The caller asks after a `turn`, and waits only when the time is still to come.
         pub fn deadline(self: *const Self) ?u64 {
-            return self.state.deadline();
+            return self.internal.state.deadline();
         }
 
         fn set_part(slot: *RequestSlot, index: usize, comptime S: type, parameters: *const S.Parameters, writer: *core.Writer) SubmitError!void {

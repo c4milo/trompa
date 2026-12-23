@@ -5,6 +5,7 @@
 //! second try waits in the index for the first one to end. It then fails with `unique_violation`
 //! when the first one committed. So `unknown` is safe to try again with the same `request_id`.
 const std = @import("std");
+const rotor = @import("rotor");
 const trompa = @import("trompa");
 const trompa_rotor = @import("trompa_rotor");
 const common = @import("common.zig");
@@ -20,8 +21,7 @@ const Advance = trompa.Statement(
     struct { value: i64 },
 );
 
-const Pool = trompa.Pool(.{ .statements = &.{ Record, Advance }, .connections = 1, .requests = 4 });
-const Driver = trompa_rotor.Driver(Pool, .{});
+const Client = trompa_rotor.Client(.{ .statements = &.{ Record, Advance }, .connections = 1, .requests = 4 });
 
 const Answer = enum {
     advanced,
@@ -38,11 +38,10 @@ const Answer = enum {
 
 /// One try. The program gives it each event that carries its token.
 const Attempt = struct {
-    pool: *Pool,
+    client: *Client,
     request_id: trompa.Uuid,
     counter_id: trompa.Uuid,
     expected: i64,
-    options: trompa.RequestOptions,
     transaction: trompa.Transaction = .none,
     record: trompa.Handle = .none,
     advance: trompa.Handle = .none,
@@ -52,22 +51,21 @@ const Attempt = struct {
     answer: Answer = .failed,
 
     /// The BEGIN, the insert and the update go in one write.
-    fn start(attempt: *Attempt, now_ns: u64) trompa.SubmitError!void {
-        const deadline_ns = attempt.options.deadline_ns;
-        attempt.transaction = try attempt.pool.begin(&.{ .deadline_ns = deadline_ns }, now_ns);
-        errdefer attempt.pool.abandon(attempt.transaction, now_ns);
-        attempt.record = try attempt.pool.submit_in(attempt.transaction, Record, .{
+    fn start(attempt: *Attempt) trompa.SubmitError!void {
+        attempt.transaction = try attempt.client.begin(.{ .timeout = try_timeout });
+        errdefer attempt.client.abandon(attempt.transaction);
+        attempt.record = try attempt.client.submit_in(attempt.transaction, Record, .{
             .request_id = attempt.request_id,
             .counter_id = attempt.counter_id,
-        }, &attempt.options, now_ns);
-        attempt.advance = try attempt.pool.submit_in(attempt.transaction, Advance, .{
+        }, .{ .timeout = try_timeout });
+        attempt.advance = try attempt.client.submit_in(attempt.transaction, Advance, .{
             .id = attempt.counter_id,
             .expected = attempt.expected,
-        }, &attempt.options, now_ns);
+        }, .{ .timeout = try_timeout });
     }
 
     /// Takes one event, and returns the answer with the last one.
-    fn on_event(attempt: *Attempt, event: trompa.Event, now_ns: u64) !?Answer {
+    fn on_event(attempt: *Attempt, event: trompa.Event) !?Answer {
         if (event.handle == attempt.end) return attempt.on_end(event);
         switch (event.kind) {
             .rows => |rows| if (try rows.next(Advance)) |_| {
@@ -75,22 +73,22 @@ const Attempt = struct {
             },
             .done => if (event.handle == attempt.advance) {
                 attempt.answer = if (attempt.moved) .advanced else .conflict;
-                try attempt.finish(now_ns);
+                try attempt.finish();
             },
             // The first failure names the cause. The update after a failed insert fails too.
             .failed => |failure| if (attempt.end == .none) {
                 attempt.answer = answer_of(&failure);
-                try attempt.finish(now_ns);
+                try attempt.finish();
             },
         }
         return null;
     }
 
-    fn finish(attempt: *Attempt, now_ns: u64) trompa.SubmitError!void {
+    fn finish(attempt: *Attempt) !void {
         attempt.end = if (attempt.moved)
-            try attempt.pool.commit(attempt.transaction, &attempt.options, now_ns)
+            try attempt.client.commit(attempt.transaction, .{ .timeout = try_timeout })
         else
-            try attempt.pool.rollback(attempt.transaction, &attempt.options, now_ns);
+            try attempt.client.rollback(attempt.transaction, .{ .timeout = try_timeout });
     }
 
     fn on_end(attempt: *const Attempt, event: trompa.Event) ?Answer {
@@ -120,46 +118,39 @@ const Attempt = struct {
 };
 
 const tries_max = 5;
-const try_limit_ns = 5 * std.time.ns_per_s;
+const try_timeout: std.Io.Duration = .fromSeconds(5);
 
-var host: common.Host = undefined;
+var loop: rotor.Loop = undefined;
 var settings: common.Settings = undefined;
-var pool: Pool = undefined;
-var driver: Driver = undefined;
+var client: Client = undefined;
 
 /// Moves the counter of the nil UUID from 0 to 1.
 pub fn main(init: std.process.Init) !void {
-    try host.init(init);
+    try common.start_loop(&loop, init);
     try settings.read(init);
-    try pool.init(&settings.config, host.crypto);
-    try driver.init(&pool, &host.loop);
+    try client.init(.{ .io = init.io, .loop = &loop, .config = settings.config });
 
     // The caller chooses the id of its request, and gives the same one when it asks again.
     var request_id: trompa.Uuid = undefined;
-    host.crypto.random.bytes(&request_id.bytes);
+    init.io.random(&request_id.bytes);
     for (0..tries_max) |_| {
         const answer = try run_attempt(request_id);
         std.debug.print("{t}\n", .{answer});
         if (answer != .try_again and answer != .unknown) break;
     }
-    pool.close(host.now().monotonic_ns);
-    while (!pool.closed()) try host.tick(&driver);
+    try client.finish();
 }
 
 fn run_attempt(request_id: trompa.Uuid) !Answer {
-    const start_ns = host.now().monotonic_ns;
     var attempt: Attempt = .{
-        .pool = &pool,
+        .client = &client,
         .request_id = request_id,
         .counter_id = .{ .bytes = @splat(0) },
         .expected = 0,
-        .options = .{ .deadline_ns = start_ns + try_limit_ns },
     };
-    try attempt.start(start_ns);
-    while (true) {
-        try host.tick(&driver);
-        while (pool.take()) |event| {
-            if (try attempt.on_event(event, host.now().monotonic_ns)) |answer| return answer;
-        }
+    try attempt.start();
+    while (try client.wait()) |event| {
+        if (try attempt.on_event(event)) |answer| return answer;
     }
+    return error.NoAnswer;
 }

@@ -119,7 +119,7 @@ fn finish(link: *Link, finals: usize, rows_count: usize) void {
 /// Reads each row of an event, and returns their count.
 fn read(event_rows: *pool.Rows) usize {
     for (0..constants.rows_count + 1) |count| {
-        const statement = event_rows.statement orelse {
+        const statement = event_rows.internal.statement orelse {
             if (!event_rows.advance()) return count;
             std.mem.doNotOptimizeAway(event_rows.get(i64, 0) catch unreachable);
             continue;

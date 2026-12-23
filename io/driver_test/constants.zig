@@ -14,3 +14,10 @@ pub const item_ids = [_]i64{ 1, 2 };
 pub const address_bytes: usize = @typeInfo(@FieldType(trompa.Address, "bytes")).array.len;
 pub const loopback_ipv4: trompa.Address = .{ .family = .ipv4, .bytes = loopback.constants.loopback_ipv4 ++ .{0} ** (address_bytes - loopback.constants.loopback_ipv4.len) };
 pub const loopback_ipv6: trompa.Address = .{ .family = .ipv6, .bytes = loopback.constants.loopback_ipv6 };
+
+/// The tag of a second client on one loop.
+pub const other_tag: u16 = 0x7068;
+
+/// The sizes of a client. It has fewer places for requests than a test submits in all.
+pub const client_connections: usize = 2;
+pub const client_requests: usize = 4;

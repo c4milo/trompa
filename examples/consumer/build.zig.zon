@@ -6,17 +6,11 @@
     .dependencies = .{
         // This tree. A project of its own names a release, as `zig fetch --save` of the README writes it.
         .trompa = .{ .path = "../.." },
+        // Another version than trompa's, for `-Down-rotor`.
         .rotor = .{
             .url = "git+https://github.com/c4milo/rotor?ref=v0.12.0#0f236fdedc0ce32027853c896bb988de791bde2c",
             .hash = "rotor-0.12.0-YZkxRLRBJwBpUjRXz3PWKSUJmItbQQb5MpgTLnLMetBR",
-        },
-        .stdx = .{
-            .url = "git+https://github.com/c4milo/stdx?ref=v0.13.0#942d4fcbbbb03dd8978befae7ef25c055e6b5897",
-            .hash = "stdx-0.13.0-BD60tv6_aQBScV8n4AwO1bOnQQk6f4We0MQ5lOxi376g",
-        },
-        .cocuyo = .{
-            .url = "git+https://github.com/c4milo/cocuyo?ref=v0.10.0#1da6f094a025467f3fd59da917447ca9049ecfe6",
-            .hash = "cocuyo-0.10.0-WcaY4XkwMgCNwpPTKAq-IZtPTzFfShkQXJGFCMkhDsmk",
+            .lazy = true,
         },
     },
     .paths = .{ "build.zig", "build.zig.zon" },

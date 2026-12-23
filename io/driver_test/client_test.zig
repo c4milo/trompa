@@ -1,0 +1,188 @@
+//! What a client adds to the pool and its driver: the times, the names and the random bytes.
+const std = @import("std");
+const cocuyo = @import("cocuyo");
+const rotor = @import("rotor");
+const trompa = @import("trompa");
+const trompa_rotor = @import("trompa_rotor");
+const client_program = @import("client_program.zig");
+const constants = @import("constants.zig");
+const fixtures = @import("fixtures.zig");
+const limits = @import("limits.zig");
+const testing = std.testing;
+const Client = client_program.Client;
+
+/// They are large, and one test runs at a time.
+threadlocal var program: client_program.ClientProgram = undefined;
+threadlocal var client: Client = undefined;
+threadlocal var other: client_program.OtherClient = undefined;
+
+test "a client finds its server by its name, and other parts of the program use the loop too" {
+    try program.init();
+    try client.init(program.client_options());
+    _ = try client.submit(fixtures.Select, .{}, .{ .token = 7 });
+    try program.expect_items(.{&client}, &client, 7);
+    // One question for each family, for each connection.
+    try testing.expectEqual(0, program.name_server.questions % 2);
+    try testing.expect(program.name_server.questions > 0);
+    try program.deinit(.{&client});
+    try testing.expect(program.server.connections > 0);
+}
+
+test "two clients on one loop take their own events alone" {
+    try program.init();
+    try client.init(program.client_options());
+    try other.init(program.client_options());
+    const clients = .{ &client, &other };
+    _ = try client.submit(fixtures.Select, .{}, .{ .token = 1 });
+    _ = try other.submit(fixtures.Select, .{}, .{ .token = 2 });
+    try program.expect_items(clients, &client, 1);
+    try program.expect_items(clients, &other, 2);
+    // One client closes, and the other goes on.
+    client.close();
+    for (0..limits.ticks_max) |_| {
+        if (client.closed()) break;
+        try program.tick(clients);
+    } else return error.Stuck;
+    _ = try other.submit(fixtures.Select, .{}, .{ .token = 3 });
+    try program.expect_items(.{&other}, &other, 3);
+    try program.deinit(.{&other});
+}
+
+test "a server on this machine needs no name server" {
+    try program.init();
+    program.endpoints[0].host = .{ .name = "localhost" };
+    try client.init(program.client_options());
+    try testing.expectEqual(.none, client.internal.resolver_phase);
+    _ = try client.submit(fixtures.Select, .{}, .{});
+    try program.expect_items(.{&client}, &client, 0);
+    try program.deinit(.{&client});
+    try testing.expectEqual(0, program.name_server.questions);
+}
+
+test "each kind of request reaches the server" {
+    try program.init();
+    try client.init(program.client_options());
+    const clients = .{&client};
+    _ = try client.submit_dynamic("SELECT items", &.{}, .{ .token = 1, .flow = .manual });
+    const first = try program.next(clients, &client);
+    try testing.expect(first.kind == .rows and first.token == 1);
+    try testing.expect(client.more(first.handle));
+    try program.expect_done(clients, &client, .committed);
+    _ = try client.submit_batch(.{ .{ fixtures.Insert, .{ .text = "a" } }, .{ fixtures.Insert, .{ .text = "b" } } }, .{});
+    try program.expect_done(clients, &client, .committed);
+    _ = try client.submit_script("INSERT standby", .{});
+    try testing.expect((try program.next(clients, &client)).kind != .rows);
+
+    const kept = try client.begin(.{ .isolation = .serializable, .is_read_only = false });
+    _ = try client.submit_in(kept, fixtures.Insert, .{ .text = "c" }, .{});
+    _ = try client.commit(kept, .{});
+    try program.expect_done(clients, &client, .in_transaction);
+    try program.expect_done(clients, &client, .committed);
+    const dropped = try client.begin(.{});
+    _ = try client.rollback(dropped, .{});
+    try program.expect_done(clients, &client, .not_committed);
+    client.abandon(try client.begin(.{}));
+
+    const slow = try client.submit(fixtures.SelectSlow, .{}, .{});
+    try testing.expect(client.cancel(slow));
+    try testing.expectEqual(trompa.Cause.canceled, (try program.next(clients, &client)).kind.failed.cause);
+    try testing.expectError(error.PasswordNotAscii, client.set_password("\xff"));
+    try program.deinit(clients);
+    try testing.expectEqual(3, program.server.database.committed[fixtures.insert_place]);
+}
+
+const loop_options: rotor.Loop.Options = .{ .operations = Client.loop_operations + 1 };
+threadlocal var loop_memory: [rotor.Loop.memory_bytes(&loop_options)]u8 align(rotor.memory_alignment) = undefined;
+threadlocal var loop: rotor.Loop = undefined;
+threadlocal var endpoints: [1]trompa.Endpoint = undefined;
+
+/// Starts the client on a loop that has nothing else. Its server takes no connection.
+fn init_alone(name: []const u8) !void {
+    try @import("program.zig").require_backend();
+    try loop.init(&loop_memory, &loop_options);
+    // The port of a socket that is closed again, so nothing listens there.
+    const listener = try rotor.sync.listen(&.ipv4(constants.loopback_ipv4.bytes[0..rotor.Address.ipv4_bytes].*, 0), .{ .backlog = 1, .reuse_port = false });
+    endpoints = .{.{ .host = .{ .name = name }, .port = (try rotor.sync.local_address(listener)).port }};
+    rotor.sync.close_now(listener);
+    try client.init(options_alone());
+}
+
+fn options_alone() trompa_rotor.InitOptions {
+    return .{ .io = testing.io, .loop = &loop, .config = .{ .endpoints = &endpoints, .user = "app", .auth = .trust, .tls = .cleartext } };
+}
+
+fn finish_alone() !void {
+    try client.finish();
+    try testing.expect(client.closed());
+    try testing.expectEqual(0, loop.in_flight());
+    loop.deinit();
+}
+
+test "a wait gives each event, and then null until the next request" {
+    try init_alone("127.0.0.1");
+    try testing.expectEqual(null, try client.wait());
+    const transaction = try client.begin(.{ .timeout = .fromSeconds(5) });
+    for (0..2) |_| {
+        // Each slot for a request is free again.
+        const start_ns = client_program.now_ns();
+        for (0..3) |token| _ = try client.submit(fixtures.Select, .{}, .{ .token = token, .timeout = .fromMilliseconds(30) });
+        for (0..3) |_| try testing.expectEqual(trompa.Cause.deadline, (try client.wait()).?.kind.failed.cause);
+        const spent_ns = client_program.now_ns() - start_ns;
+        try testing.expect(spent_ns >= 30_000_000 and spent_ns < fixtures.second_ns);
+        try testing.expectEqual(null, try client.wait());
+    }
+    try testing.expectEqual(trompa.ConnectCause.connect, client.status().last_failure.?.cause);
+    client.abandon(transaction);
+    try finish_alone();
+}
+
+test "a transaction ends when its timeout has passed" {
+    try init_alone("127.0.0.1");
+    const transaction = try client.begin(.{ .timeout = .fromMilliseconds(1) });
+    _ = try client.submit_in(transaction, fixtures.Select, .{}, .{ .timeout = .fromSeconds(5) });
+    try testing.expectEqual(trompa.Cause.deadline, (try client.wait()).?.kind.failed.cause);
+    _ = try client.commit(transaction, .{});
+    try testing.expectEqual(trompa.Outcome.not_committed, (try client.wait()).?.kind.failed.outcome);
+    try finish_alone();
+}
+
+test "a wait on a loop that has something else fails, and the time is that of the tick" {
+    try init_alone("127.0.0.1");
+    const wait_ns = 2_000_000;
+    try testing.expectEqual(1, loop.submit(&.{.timer(constants.other_tag, wait_ns, 0)}, &.{}));
+    _ = try client.submit(fixtures.Select, .{}, .{ .timeout = .fromSeconds(5) });
+    try testing.expectError(error.EventOfAnotherPart, client.wait());
+
+    try testing.expectEqual(1, loop.submit(&.{.timer(constants.other_tag, wait_ns, 0)}, &.{}));
+    var events: [1]rotor.Event = undefined;
+    const before_ns = for (0..limits.ticks_max) |_| {
+        const tick_starts_ns = client_program.now_ns();
+        const count = try loop.tick(&events, limits.tick_ns_max);
+        if (count == 1 and !client.apply(events[0])) break tick_starts_ns;
+    } else return error.Stuck;
+    const ticked_ns = client.internal.now.monotonic_ns;
+    try testing.expect(ticked_ns >= before_ns);
+    // Another event of the same tick has the same time.
+    try testing.expect(!client.apply(events[0]));
+    try testing.expectEqual(ticked_ns, client.internal.now.monotonic_ns);
+    try finish_alone();
+}
+
+test "a client reads the machine's name servers when it has a name and the program gives none" {
+    try init_alone("db.invalid");
+    try testing.expect(client.internal.resolver.config.servers.len > 0);
+    // It closes before it asks, so nothing leaves the machine.
+    try finish_alone();
+}
+
+test "a client takes as many name servers as cocuyo" {
+    const name_servers: [cocuyo.limits.servers_max + 1]trompa_rotor.NameServer = @splat(.{ .address = constants.loopback_ipv4 });
+    try init_alone("127.0.0.1");
+    try client.finish();
+    var options = options_alone();
+    options.name_servers = &name_servers;
+    try testing.expectError(error.TooManyNameServers, client.init(options));
+    options.name_servers = name_servers[1..];
+    try client.init(options);
+    try finish_alone();
+}

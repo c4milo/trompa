@@ -274,6 +274,17 @@ pub const State = struct {
             .{ .done = .{ .outcome = end.outcome, .rows_affected = 0, .warning = null } } };
     }
 
+    /// Whether a request has no final event yet.
+    pub fn has_requests(self: *const State) bool {
+        for (self.memory.requests) |*slot| {
+            switch (slot.phase) {
+                .queued, .sent, .ending => return true,
+                .free, .open, .ended => {},
+            }
+        }
+        return false;
+    }
+
     pub fn free(self: *State, index: Index) void {
         assert(self.memory.requests[index].phase == .ended);
         self.memory.requests[index].reset();

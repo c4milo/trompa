@@ -51,7 +51,7 @@ fn Decode(comptime S: type, comptime sample: S.Parameters) type {
         }
 
         fn run(program: *Program) void {
-            var rows: Rows = .{ .part = 0, .statement = &S.description, .rows = rows_of(program, &.{}) };
+            var rows: Rows = .{ .part = 0, .internal = .{ .statement = &S.description, .rows = rows_of(program, &.{}) } };
             const row = (rows.next(S) catch unreachable).?;
             inline for (@typeInfo(S.Row).@"struct".fields) |field| read(@field(row, field.name));
         }
@@ -68,7 +68,7 @@ fn write_row(comptime S: type, writer: *core.Writer, sample: *const S.Parameters
 }
 
 /// The rows of an event. The optimizer does not know what they hold.
-fn rows_of(program: *const Program, column_type_ids: []const u32) @FieldType(Rows, "rows") {
+fn rows_of(program: *const Program, column_type_ids: []const u32) @FieldType(@FieldType(Rows, "internal"), "rows") {
     std.mem.doNotOptimizeAway(program);
     return .{ .part = 0, .column_type_ids = column_type_ids, .messages = program.row[0..program.row_len] };
 }
@@ -90,7 +90,7 @@ const pair_type_ids = [_]u32{ @intFromEnum(value.TypeId.int8), @intFromEnum(valu
 
 /// The two columns of a row of SQL that is known only at run time.
 fn run_dynamic(program: *Program) void {
-    var rows: Rows = .{ .part = 0, .statement = null, .rows = rows_of(program, &pair_type_ids) };
+    var rows: Rows = .{ .part = 0, .internal = .{ .statement = null, .rows = rows_of(program, &pair_type_ids) } };
     if (!rows.advance()) unreachable;
     std.mem.doNotOptimizeAway(rows.get(i64, 0) catch unreachable);
     std.mem.doNotOptimizeAway(rows.get([]const u8, 1) catch unreachable);

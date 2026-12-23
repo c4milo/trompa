@@ -16,34 +16,37 @@ pub const Error = value.ReadError || error{
 pub const Rows = struct {
     /// The statement of a batch that gives the rows. Zero for a request with one statement.
     part: u8,
-    /// Null for SQL that is known only at run time.
-    statement: ?*const value.Description,
-    rows: connection.Rows,
-    row: ?wire.row.Row = null,
+    /// For trompa alone.
+    internal: struct {
+        /// Null for SQL that is known only at run time.
+        statement: ?*const value.Description,
+        rows: connection.Rows,
+        row: ?wire.row.Row = null,
+    },
 
     /// The next row of the statement `S`, or null after the last one. Its slices are valid as long as the event.
     pub fn next(self: *Rows, comptime S: type) Error!?S.Row {
-        const statement = self.statement orelse return error.WrongStatement;
+        const statement = self.internal.statement orelse return error.WrongStatement;
         if (!is_same(statement, &S.description)) return error.WrongStatement;
-        const row = self.rows.next() orelse return null;
+        const row = self.internal.rows.next() orelse return null;
         return try S.read_row(row.values);
     }
 
     /// Goes to the next row, whose columns `get` then reads. False after the last one.
     pub fn advance(self: *Rows) bool {
-        self.row = self.rows.next();
-        return self.row != null;
+        self.internal.row = self.internal.rows.next();
+        return self.internal.row != null;
     }
 
     /// The value of a column of SQL that is known only at run time. The first column has the index 0. The rows of a
     /// `Statement` read with `next`.
     pub fn get(self: *const Rows, comptime T: type, column: usize) Error!T {
         const type_ids = comptime value.column_type_ids(T) orelse @compileError("trompa: no column reads as " ++ @typeName(T));
-        if (self.statement != null) return error.WrongStatement;
-        const row = &(self.row orelse return error.NoColumn);
-        if (column >= @min(row.column_count, self.rows.column_type_ids.len)) return error.NoColumn;
+        if (self.internal.statement != null) return error.WrongStatement;
+        const row = &(self.internal.row orelse return error.NoColumn);
+        if (column >= @min(row.column_count, self.internal.rows.column_type_ids.len)) return error.NoColumn;
         const field: value.Field = .{ .name = "", .type_ids = type_ids };
-        if (!field.accepts(self.rows.column_type_ids[column])) return error.WrongType;
+        if (!field.accepts(self.internal.rows.column_type_ids[column])) return error.WrongType;
         var columns = row.columns();
         for (0..column) |_| _ = columns.take();
         return value.read_column(T, columns.take());
@@ -70,7 +73,7 @@ const Bare = value.Statement("SELECT", struct {}, struct {});
 const Twin = value.Statement("SELECT 2", struct {}, struct { id: i64, name: ?[]const u8 });
 
 test "the rows of a statement read as its type, and as no other" {
-    var rows: Rows = .{ .part = 0, .statement = &Item.description, .rows = .{ .part = 0, .column_type_ids = &.{}, .messages = two_rows } };
+    var rows: Rows = .{ .part = 0, .internal = .{ .statement = &Item.description, .rows = .{ .part = 0, .column_type_ids = &.{}, .messages = two_rows } } };
     try testing.expectError(error.WrongStatement, rows.next(Twin));
     try testing.expectError(error.WrongStatement, rows.next(Renamed));
     try testing.expectEqualStrings("a", (try rows.next(Item)).?.name.?);
@@ -83,14 +86,14 @@ test "the rows of a statement read as its type, and as no other" {
 test "the rows of a statement with no column read as its type" {
     const bare_rows = "D\x00\x00\x00\x06\x00\x00" ** 2;
     const kept: value.Description = Bare.description;
-    var rows: Rows = .{ .part = 0, .statement = &kept, .rows = .{ .part = 0, .column_type_ids = &.{}, .messages = bare_rows } };
+    var rows: Rows = .{ .part = 0, .internal = .{ .statement = &kept, .rows = .{ .part = 0, .column_type_ids = &.{}, .messages = bare_rows } } };
     try testing.expectError(error.WrongStatement, rows.next(Item));
     for (0..2) |_| try testing.expect(try rows.next(Bare) != null);
     try testing.expectEqual(null, try rows.next(Bare));
 }
 
 test "a column of SQL that is known at run time is read by its index and its type" {
-    var rows: Rows = .{ .part = 0, .statement = null, .rows = .{ .part = 0, .column_type_ids = &.{ int8_id, text_id }, .messages = two_rows } };
+    var rows: Rows = .{ .part = 0, .internal = .{ .statement = null, .rows = .{ .part = 0, .column_type_ids = &.{ int8_id, text_id }, .messages = two_rows } } };
     try testing.expectError(error.WrongStatement, rows.next(Item));
     try testing.expectError(error.NoColumn, rows.get(i64, 0));
     try testing.expect(rows.advance());

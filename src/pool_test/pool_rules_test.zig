@@ -78,11 +78,11 @@ test "a request that the pool cannot take is refused at once" {
     try testing.expectError(error.RequestTooLarge, pool.submit_dynamic("SELECT items", values[0 .. parameters_max / 2], &options, now_ns));
     try testing.expectError(error.InvalidUtf8, pool.submit_dynamic("SELECT items", &.{.{ .text = "\xff" }}, &options, now_ns));
     // Each slot is still free.
-    for (0..pool.requests.len) |_| _ = try bench.submit(Select, .{}, second_ns);
+    for (0..pool.internal.requests.len) |_| _ = try bench.submit(Select, .{}, second_ns);
     try testing.expectError(error.QueueFull, bench.submit(Select, .{}, second_ns));
     try testing.expectError(error.QueueFull, bench.begin(second_ns));
     try bench.run_for(0);
-    try testing.expectEqual(pool.requests.len, bench.record.finals_count);
+    try testing.expectEqual(pool.internal.requests.len, bench.record.finals_count);
     try bench.finish(0);
     try testing.expectError(error.Closed, bench.submit(Select, .{}, second_ns));
     try testing.expectError(error.Closed, bench.begin(second_ns));
@@ -93,7 +93,10 @@ test "a transaction commits its statements, which the program can send without a
     try bench.start(&fixtures.config);
     const transaction = try bench.begin(second_ns);
     try testing.expectEqual(1, bench.pool.status().transactions);
+    // The program can wait for ever here, because no event comes.
+    try testing.expect(!bench.pool.has_requests());
     const first = try bench.submit_in(transaction, Insert, .{ .id = 1 }, second_ns);
+    try testing.expect(bench.pool.has_requests());
     const second = try bench.submit_in(transaction, Select, .{}, second_ns);
     // It waits behind the transaction, on the one connection.
     const outside = try bench.submit(InsertNext, .{ .id = 1 }, second_ns);
@@ -113,6 +116,7 @@ test "a transaction commits its statements, which the program can send without a
     });
     try bench.expect_committed(&.{ 1, 1, 1 });
     try testing.expectEqual(@intFromEnum(transaction), @intFromEnum(end));
+    try testing.expect(!bench.pool.has_requests());
     try bench.finish(0);
 }
 
@@ -124,6 +128,8 @@ test "a rollback drops the statements that wait, and an abandon gives no event" 
     try bench.run_for(0);
     const waited = try bench.submit_in(first, InsertNext, .{ .id = 1 }, second_ns);
     const end = try bench.rollback(first, second_ns);
+    // The statement that waited has ended, and the rollback goes on.
+    try testing.expect(bench.pool.has_requests());
     try bench.run_for(0);
     try bench.expect_finals(&.{
         .{ .handle = ran, .outcome = .in_transaction },
@@ -253,6 +259,7 @@ test "a program can ask for the next rows before it lets go of the last ones" {
     const handle = try bench.pool.submit(Select, .{}, &options, bench.network.now_ns);
     try bench.run_untaken(0);
     try testing.expect(bench.pool.take().?.kind == .rows);
+    try testing.expect(bench.pool.has_requests());
     try testing.expect(bench.pool.more(handle));
     try bench.run_for(0);
     try bench.expect_finals(&.{.{ .handle = handle, .outcome = .committed }});

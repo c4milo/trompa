@@ -10,15 +10,14 @@
             .url = "git+https://github.com/c4milo/stdx#942d4fcbbbb03dd8978befae7ef25c055e6b5897",
             .hash = "stdx-0.13.0-BD60tv6_aQBScV8n4AwO1bOnQQk6f4We0MQ5lOxi376g",
         },
-        // The event loop of `trompa_rotor`, for trompa's own tests and examples. A program that uses the
-        // module gives it its own rotor (docs/design.md §2), so it never fetches this one. Pinned at the
-        // commit that colibri pins.
+        // The event loop of `trompa_rotor`. A program finds it as the module `rotor`, or gives trompa its own
+        // with `use_rotor` (docs/design.md §4). Pinned at the commit that colibri pins.
         .rotor = .{
             .url = "git+https://github.com/c4milo/rotor#02004e537ecffca7073b785ecf014ce30043ff0a",
             .hash = "rotor-0.11.0-YZkxRLRBJwCfjjdmV2aj1tylQyxCUMW6VVFd4zEzcTsD",
             .lazy = true,
         },
-        // The resolver of an endpoint that is a name, for the same tests and examples alone.
+        // The resolver of `trompa_rotor`, for an endpoint that is a name.
         .cocuyo = .{
             .url = "git+https://github.com/c4milo/cocuyo#1695d416c9426a45ded83dd76a979ac940314d42",
             .hash = "cocuyo-0.10.0-WcaY4XowMgDjf6qCgtjwsfFrdXm-VQk6Ney6WIjlz0Nm",

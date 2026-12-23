@@ -13,21 +13,16 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     }) });
 
-    const release = optimize != .Debug;
-    const rotor = b.dependency("rotor", .{ .target = target, .release = release }).module("rotor");
-    const stdx = b.dependency("stdx", .{ .target = target, .release = release, .crypto = true }).module("stdx");
-    const trompa = b.dependency("trompa", .{ .target = target, .release = release });
-
-    // The driver runs on the rotor of this program, so the program links one rotor.
-    const trompa_rotor = trompa.module("trompa_rotor");
-    trompa_rotor.addImport("rotor", rotor);
-
-    exe.root_module.addImport("rotor", rotor);
-    exe.root_module.addImport("stdx", stdx);
+    const trompa = b.dependency("trompa", .{ .target = target, .release = optimize != .Debug });
+    exe.root_module.addImport("rotor", trompa.module("rotor"));
     exe.root_module.addImport("trompa", trompa.module("trompa"));
-    exe.root_module.addImport("trompa_rotor", trompa_rotor);
+    exe.root_module.addImport("trompa_rotor", trompa.module("trompa_rotor"));
 
-    // The examples read the address of a server with cocuyo. A program that has none of that needs no cocuyo.
-    exe.root_module.addImport("cocuyo", b.dependency("cocuyo", .{ .target = target, .release = release }).module("cocuyo"));
+    // A program that has a rotor of its own gives it to trompa.
+    if (b.option(bool, "own-rotor", "Use the rotor of this project") orelse false) {
+        const rotor = b.lazyDependency("rotor", .{ .target = target, .release = optimize != .Debug }) orelse return;
+        @import("trompa").use_rotor(trompa.module("trompa_rotor"), rotor.module("rotor"));
+        exe.root_module.addImport("rotor", rotor.module("rotor"));
+    }
     b.installArtifact(exe);
 }

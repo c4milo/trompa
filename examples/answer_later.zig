@@ -1,9 +1,8 @@
 //! Many callers wait on one loop, and each gets its answer when its query ends. The calls stand
 //! for the requests of an HTTP server: `on_request` and `on_gone` are what its handlers do. The
-//! server's name is resolved by cocuyo.
+//! server uses the same loop, so this program gives each event of the loop to its owner itself.
 const std = @import("std");
-const cocuyo = @import("cocuyo");
-const dns = @import("cocuyo_rotor");
+const rotor = @import("rotor");
 const trompa = @import("trompa");
 const trompa_rotor = @import("trompa_rotor");
 const common = @import("common.zig");
@@ -14,12 +13,9 @@ const ReadUser = trompa.Statement(
     struct { email: []const u8 },
 );
 
-const Pool = trompa.Pool(.{ .statements = &.{ReadUser}, .connections = 8, .requests = calls_max });
-const Resolver = dns.Resolver(.{ .lookups = 2 * Pool.sockets_max });
-const Driver = trompa_rotor.Driver(Pool, .{ .Resolver = Resolver });
+const Client = trompa_rotor.Client(.{ .statements = &.{ReadUser}, .connections = 8, .requests = calls_max });
 
 const calls_max = 64;
-const call_limit_ns = 2 * std.time.ns_per_s;
 
 /// A call that waits. Its token is its index and its generation, so an event that comes after the
 /// call ended finds no call.
@@ -47,32 +43,31 @@ const Call = struct {
 };
 
 var calls: [calls_max]Call = @splat(.{});
-var pool: Pool = undefined;
+var client: Client = undefined;
 
 /// The handler. It starts a query and returns, and the loop runs on.
-fn on_request(call: *Call, user_id: trompa.Uuid, now_ns: u64) void {
+fn on_request(call: *Call, user_id: trompa.Uuid) void {
     call.waits = true;
     call.status = 404;
-    const options: trompa.RequestOptions = .{
+    call.query = client.submit(ReadUser, .{ .id = user_id }, .{
         .token = call.token(),
-        .deadline_ns = now_ns + call_limit_ns,
-    };
-    call.query = pool.submit(ReadUser, .{ .id = user_id }, &options, now_ns) catch {
+        .timeout = .fromSeconds(2),
+    }) catch {
         // Every request slot is in use: the caller hears so at once, and nothing queues.
         return respond(call, 503, "");
     };
 }
 
 /// The caller went away. The query's final event still arrives, and `Call.of` finds no call.
-fn on_gone(call: *Call, now_ns: u64) void {
-    _ = pool.cancel(call.query, now_ns);
+fn on_gone(call: *Call) void {
+    _ = client.cancel(call.query);
     call.end();
 }
 
 fn on_event(event: trompa.Event) !void {
     const call = Call.of(event.token) orelse return;
     switch (event.kind) {
-        // The row lies in the pool's memory until the next `take`, so the response is written here.
+        // The row lies in the client's memory until the next `take`, so the response is written here.
         .rows => |rows| if (try rows.next(ReadUser)) |row| {
             call.status = 200;
             write_body(call, row.email);
@@ -80,11 +75,6 @@ fn on_event(event: trompa.Event) !void {
         .done => respond(call, call.status, ""),
         .failed => respond(call, 503, ""),
     }
-}
-
-/// The program's loop calls this after each tick.
-pub fn deliver_all() !void {
-    while (pool.take()) |event| try on_event(event);
 }
 
 fn write_body(_: *Call, body: []const u8) void {
@@ -96,34 +86,46 @@ fn respond(call: *Call, status: u16, body: []const u8) void {
     call.end();
 }
 
-var host: common.Host = undefined;
+var loop: rotor.Loop = undefined;
+var events: [64]rotor.Event = undefined;
 var settings: common.Settings = undefined;
-var resolver: Resolver = undefined;
-var driver: Driver = undefined;
+
+/// One round of the program's loop.
+fn tick() !void {
+    // `WaitLimit.least` joins the limits of more parts.
+    loop.wait_until(client.drive());
+    const count = try loop.tick(&events, rotor.constants.wait_ns_max);
+    for (events[0..count]) |event| {
+        if (client.apply(event)) continue;
+        // The server takes its own events here.
+        return error.UnexpectedEvent;
+    }
+    while (client.take()) |event| try on_event(event);
+}
 
 pub fn main(init: std.process.Init) !void {
-    try host.init(init);
+    try common.start_loop(&loop, init);
     try settings.read(init);
-    // A program reads its name servers from /etc/resolv.conf, with `cocuyo.resolv_conf`.
-    const environment = init.environ_map;
-    const address = cocuyo.Address.parse(environment.get("NAME_SERVER") orelse "127.0.0.53") orelse return error.BadAddress;
-    const port = try std.fmt.parseInt(u16, environment.get("NAME_SERVER_PORT") orelse "53", 10);
-    const servers = [_]cocuyo.Server{.{ .endpoint = .{ .address = address, .port = port } }};
-    const names: cocuyo.Config = .{ .servers = &servers, .search = &.{} };
-    const seed = host.crypto.random.int(u64);
-    try resolver.init(&host.loop, &names, null, seed, host.now().monotonic_ns);
+    // Without `name_servers`, the client reads /etc/resolv.conf. A test gives its own here.
+    const name_servers = try read_name_server(init.environ_map);
+    try client.init(.{
+        .io = init.io,
+        .loop = &loop,
+        .config = settings.config,
+        .name_servers = if (name_servers) |*found| found else &.{},
+    });
 
-    try pool.init(&settings.config, host.crypto);
-    driver.init_with_resolver(&pool, &host.loop, &resolver);
+    for (calls[0..3], 0..) |*call, index| on_request(call, .{ .bytes = @splat(@intCast(index)) });
+    on_gone(&calls[2]);
+    while (calls[0].waits or calls[1].waits) try tick();
 
-    for (calls[0..3], 0..) |*call, index| {
-        on_request(call, .{ .bytes = @splat(@intCast(index)) }, host.now().monotonic_ns);
-    }
-    on_gone(&calls[2], host.now().monotonic_ns);
-    while (calls[0].waits or calls[1].waits) {
-        try host.tick(&driver);
-        try deliver_all();
-    }
-    pool.close(host.now().monotonic_ns);
-    while (!pool.closed()) try host.tick(&driver);
+    client.close();
+    while (!client.closed()) try tick();
+}
+
+/// A name server on this machine, at the port that `NAME_SERVER_PORT` says.
+fn read_name_server(environment: *const std.process.Environ.Map) !?[1]trompa_rotor.NameServer {
+    const port = try std.fmt.parseInt(u16, environment.get("NAME_SERVER_PORT") orelse return null, 10);
+    const loopback: trompa.Address = .{ .family = .ipv4, .bytes = .{ 127, 0, 0, 1 } ++ .{0} ** 12 };
+    return .{.{ .address = loopback, .port = port }};
 }
