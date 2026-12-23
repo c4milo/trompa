@@ -10,11 +10,13 @@ pub const script = @import("script.zig");
 pub const server_message = @import("server_message.zig");
 pub const server = @import("server.zig");
 pub const server_login = @import("server_login.zig");
+pub const session = @import("session.zig");
 pub const stream = @import("stream.zig");
 pub const tls_server = @import("tls_server.zig");
 pub const Answer = script.Answer;
 pub const Database = script.Database;
 pub const Server = server.Server;
+pub const Session = session.Session;
 pub const Stream = stream.Stream;
 pub const TlsServer = tls_server.TlsServer;
 

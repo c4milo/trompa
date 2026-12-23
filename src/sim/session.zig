@@ -1,15 +1,17 @@
 //! One session of a simulated server, behind TLS or not. It can outlive the connection to it.
 const std = @import("std");
-const sim = @import("sim");
+const script_module = @import("script.zig");
+const server_module = @import("server.zig");
 const stdx = @import("stdx");
+const tls_server = @import("tls_server.zig");
 
 pub const never: u64 = std.math.maxInt(u64);
 
-pub const Tls = struct { crypto: stdx.crypto.Context, options: sim.tls_server.Options };
+pub const Tls = struct { crypto: stdx.crypto.Context, options: tls_server.Options };
 
 pub const Session = struct {
-    server: sim.Server = undefined,
-    tls_server: sim.TlsServer = undefined,
+    server: server_module.Server = undefined,
+    tls_server: tls_server.TlsServer = undefined,
     is_used: bool = false,
     has_tls: bool = false,
     process_id: u32 = 0,
@@ -20,7 +22,7 @@ pub const Session = struct {
     cancel_at_ns: u64 = never,
 
     /// Starts where it lies, and does not move after this.
-    pub fn init(self: *Session, script: []const sim.Answer, database: *sim.Database, options: sim.server.Options, tls: ?*const Tls) !void {
+    pub fn init(self: *Session, script: []const script_module.Answer, database: *script_module.Database, options: server_module.Options, tls: ?*const Tls) !void {
         self.server.init(script, database, options);
         self.is_used = true;
         self.has_tls = tls != null;

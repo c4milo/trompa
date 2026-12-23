@@ -5,7 +5,7 @@ const std = @import("std");
 const connection = @import("connection");
 const core = @import("core");
 const pool = @import("pool");
-const tls = @import("tls");
+const tls_module = @import("tls");
 const value = @import("value");
 
 pub const Cause = core.Cause;
@@ -29,10 +29,14 @@ pub const Address = pool.Address;
 pub const Auth = pool.Auth;
 pub const Tls = pool.Tls;
 pub const InitError = pool.InitError;
-pub const Anchor = tls.Anchor;
-pub const AnchorProfile = tls.Profile;
-pub const Pin = tls.Pin;
-pub const read_anchors = tls.read_anchors;
+
+/// What a program needs to name the servers that it trusts (docs/design.md §10).
+pub const tls = struct {
+    pub const Anchor = tls_module.Anchor;
+    pub const Pin = tls_module.Pin;
+    pub const Profile = tls_module.Profile;
+    pub const read_anchors = tls_module.read_anchors;
+};
 
 pub const RequestOptions = pool.RequestOptions;
 pub const BeginOptions = pool.BeginOptions;
@@ -56,13 +60,14 @@ pub const OperationId = pool.OperationId;
 pub const Result = pool.Result;
 
 comptime {
-    // This runs the comptime block of `value`, whatever the program uses.
+    // This runs the comptime block of each, whatever the program uses.
+    _ = tls_module;
     _ = value;
 }
 
 test "the root exports each name of docs/design.md §4 that a step has built, and nothing else" {
     const expected = [_][]const u8{
-        "Cause", "Outcome", "ServerError", "SqlState", "Statement", "Value", "Array", "Bytes", "Jsonb", "Timestamp", "Uuid", "Pool", "PoolOptions", "Config", "Endpoint", "Address", "Auth", "Tls", "InitError", "Anchor", "AnchorProfile", "Pin", "read_anchors", "RequestOptions", "BeginOptions", "Flow", "SubmitError", "Handle", "Transaction", "Event", "Done", "Failure", "Rows", "RowsError", "Status", "ConnectCause", "ConnectFailure", "Now", "Operation", "OperationId", "Result",
+        "Cause", "Outcome", "ServerError", "SqlState", "Statement", "Value", "Array", "Bytes", "Jsonb", "Timestamp", "Uuid", "Pool", "PoolOptions", "Config", "Endpoint", "Address", "Auth", "Tls", "InitError", "tls", "RequestOptions", "BeginOptions", "Flow", "SubmitError", "Handle", "Transaction", "Event", "Done", "Failure", "Rows", "RowsError", "Status", "ConnectCause", "ConnectFailure", "Now", "Operation", "OperationId", "Result",
     };
     const declarations = @typeInfo(@This()).@"struct".decls;
     try std.testing.expectEqual(expected.len, declarations.len);

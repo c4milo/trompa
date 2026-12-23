@@ -58,7 +58,7 @@ pub const Options = struct {
     message_bytes: usize = 65_536,
     /// What one connection keeps for its socket. It holds the longest statement with its parameters.
     output_bytes: usize = 32_768,
-    /// The connections that log in at one time.
+    /// The connections that log in at one time. A pool with fewer connections has no more than those.
     handshakes: usize = 2,
     /// The connections that carry a cancel at one time. Another cancel waits.
     cancels: usize = 1,
@@ -67,7 +67,7 @@ pub const Options = struct {
         if (self.connections == 0 or self.connections > limits.connections_max) @compileError("trompa: a pool has from 1 to `connections_max` connections");
         if (self.requests == 0 or self.requests > limits.requests_max) @compileError("trompa: a pool has from 1 to `requests_max` requests");
         if (self.cancels == 0 or self.cancels > limits.cancels_max) @compileError("trompa: a pool has from 1 to `cancels_max` cancels");
-        if (self.handshakes == 0 or self.handshakes > self.connections) @compileError("trompa: a pool has a handshake for each connection at most");
+        if (self.handshakes == 0) @compileError("trompa: a pool has a handshake at least");
         if (self.statements.len > connection.limits.statements_max) @compileError("trompa: a pool has `statements_max` statements at most");
         if (self.request_bytes < limits.begin_bytes_max) @compileError("trompa: `request_bytes` must hold a BEGIN");
         if (self.message_bytes < connection.limits.error_field_bytes_max) @compileError("trompa: `message_bytes` must hold an error of the server");
@@ -84,6 +84,7 @@ pub const Options = struct {
 pub fn Pool(comptime options: Options) type {
     options.check();
     const connections = options.connections + options.cancels;
+    const rooms_count = @min(options.handshakes, options.connections) + options.cancels;
     const input_bytes = options.message_bytes + tls.limits.record_bytes_max;
     const cancel_input_bytes = tls.limits.record_bytes_max + limits.cancel_message_bytes_max;
     const cancel_output_bytes = tls.limits.flight_bytes_max + limits.cancel_message_bytes_max;
@@ -96,8 +97,8 @@ pub fn Pool(comptime options: Options) type {
         outputs: [options.connections][options.output_bytes]u8,
         cancel_inputs: [options.cancels][cancel_input_bytes]u8,
         cancel_outputs: [options.cancels][cancel_output_bytes]u8,
-        rooms: [options.handshakes + options.cancels]tls.Room,
-        is_room_used: [options.handshakes + options.cancels]bool,
+        rooms: [rooms_count]tls.Room,
+        is_room_used: [rooms_count]bool,
         requests: [options.requests]RequestSlot,
         request_memory: [options.requests][request_bytes]u8 align(@alignOf(u32)),
 
@@ -110,6 +111,10 @@ pub fn Pool(comptime options: Options) type {
 
         /// The most operations that one `turn` asks for.
         pub const operations_max: usize = connections * limits.operations_per_connection_max;
+        /// The sockets that the pool has at one time, one for each value of `OperationId.connection`.
+        pub const sockets_max: usize = connections;
+        /// The addresses that it takes from one name.
+        pub const addresses_max: usize = limits.addresses_max;
 
         pub fn init(self: *Self, config: *const Config, crypto: stdx.crypto.Context) InitError!void {
             for (self.connections[0..options.connections], &self.inputs, &self.outputs) |*slot, *input, *output| slot.* = .init(input, output);
@@ -214,6 +219,11 @@ pub fn Pool(comptime options: Options) type {
 
         pub fn status(self: *const Self) Status {
             return self.state.status();
+        }
+
+        /// Whether an endpoint is a name, so that the caller must run `resolve`.
+        pub fn has_names(self: *const Self) bool {
+            return self.state.has_names();
         }
 
         /// Ends each request and each connection. `closed` says when the last socket is gone, and until then `turn`

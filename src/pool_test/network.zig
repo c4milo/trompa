@@ -8,12 +8,11 @@ const sim = @import("sim");
 const constants = @import("constants.zig");
 const limits = @import("limits.zig");
 const Draw = @import("draw.zig").Draw;
-const session_module = @import("session.zig");
 const Now = pool_module.Now;
 const Operation = pool_module.Operation;
 const Result = pool_module.Result;
-const Session = session_module.Session;
-const never = session_module.never;
+const Session = sim.Session;
+const never = sim.session.never;
 
 /// One server of the network, which more than one session can reach.
 pub const Host = struct {
@@ -98,7 +97,7 @@ pub const Network = struct {
     hosts: [limits.servers_max]Host = @splat(.{}),
     /// The addresses of each name, by their hosts. A name leads to its own host alone when this is empty.
     addresses: []const u8 = &.{},
-    tls: ?session_module.Tls = null,
+    tls: ?sim.session.Tls = null,
     faults: Faults = .{},
     draw: Draw = .init(0),
     now_ns: u64 = 1,

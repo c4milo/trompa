@@ -306,6 +306,11 @@ pub const State = struct {
         return true;
     }
 
+    pub fn has_names(self: *const State) bool {
+        for (self.config.endpoints) |*endpoint| if (endpoint.host == .name) return true;
+        return false;
+    }
+
     pub fn status(self: *const State) Status {
         var found: Status = .{ .idle = 0, .busy = 0, .starting = 0, .queued = 0, .transactions = 0, .last_failure = self.failure() };
         for (self.sessions()) |*slot| {
