@@ -1,0 +1,125 @@
+diff --git a/io/driver.zig b/io/driver.zig
+index 0a3b4c0..e069174 100644
+--- a/io/driver.zig
++++ b/io/driver.zig
+@@ -55,6 +55,8 @@ pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
+             /// What the loop has not taken yet, in order.
+             waiting: [Pool.operations_max]rotor.Operation = undefined,
+             waiting_count: usize = 0,
++            group: rotor.BufferGroup = undefined,
++            group_memory: [rotor.buffers.group_bytes(group_count, group_buffer_bytes)]u8 align(rotor.buffers.group_alignment) = undefined,
+             /// The time of the last `drive`, on the program's clock and on the loop's.
+             seen_ns: u64 = 0,
+             seen_loop_ns: u64 = 0,
+@@ -76,6 +78,8 @@ pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
+         /// For the client, which knows some names itself. Without a resolver, it knows each name of the endpoints.
+         pub fn start(self: *Self, pool: *Pool, loop: *rotor.Loop, resolver: ?*Resolver, known: ?*const KnownNames) void {
+             self.internal = .{ .pool = pool, .loop = loop, .resolver = resolver, .known = known };
++            self.internal.group = loop.reserve_buffer_group() catch unreachable;
++            loop.provide_buffers(self.internal.group, &self.internal.group_memory, group_count, group_buffer_bytes) catch unreachable;
+         }
+ 
+         /// Starts what the pool needs now.
+@@ -97,8 +101,19 @@ pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
+     };
+ }
+ 
++const group_count = 16;
++const group_buffer_bytes = 8192;
++const Kept = struct { id: u16, start: u32, end: u32 };
++
+ /// The socket of one connection.
+ const Socket = struct {
++    is_armed: bool = false,
++    /// The pool's receive that waits.
++    wanted: ?[]u8 = null,
++    kept: [group_count]Kept = undefined,
++    kept_count: u32 = 0,
++    /// How the stream ended, after what is kept.
++    end: ?trompa.Result = null,
+     descriptor: ?rotor.Descriptor = null,
+     /// The loop reads it until the connect ends.
+     address: rotor.Address = undefined,
+@@ -155,7 +170,7 @@ fn start_operation(self: anytype, operation: *const trompa.Operation, now: tromp
+             socket.descriptor = open(socket.address.family) catch return complete(self, id, .failed, now);
+             submit(self, .connect(user_data, socket.descriptor.?, &socket.address));
+         },
+-        .receive => |bytes| submit(self, .receive(user_data, socket.descriptor.?, bytes)),
++        .receive => |bytes| receive(self, id, socket, bytes, now),
+         .send => |bytes| submit(self, .send(user_data, socket.descriptor.?, bytes)),
+         .close => {
+             // The pool closes a connection without a socket only while it waits for a name.
+@@ -167,6 +182,53 @@ fn start_operation(self: anytype, operation: *const trompa.Operation, now: tromp
+     }
+ }
+ 
++fn receive(self: anytype, id: trompa.OperationId, socket: *Socket, bytes: []u8, now: trompa.Now) void {
++    socket.wanted = bytes;
++    if (give(self, id, socket, now)) return;
++    if (!socket.is_armed) arm(self, id, socket);
++}
++
++fn arm(self: anytype, id: trompa.OperationId, socket: *Socket) void {
++    socket.is_armed = true;
++    submit(self, .receive_group(user_data_of(@TypeOf(self.*).tag, id), socket.descriptor.?, self.group));
++}
++
++/// Gives the pool what is kept, or the end.
++fn give(self: anytype, id: trompa.OperationId, socket: *Socket, now: trompa.Now) bool {
++    const wanted = socket.wanted orelse return false;
++    var written: usize = 0;
++    var done: usize = 0;
++    for (socket.kept[0..socket.kept_count]) |*kept| {
++        const count = @min(kept.end - kept.start, wanted.len - written);
++        @memcpy(wanted[written..][0..count], self.loop.provided_buffer(self.group, kept.id)[kept.start..][0..count]);
++        written += count;
++        kept.start += @intCast(count);
++        if (kept.start < kept.end) break;
++        self.loop.give_back_buffer(self.group, kept.id);
++        done += 1;
++    }
++    std.mem.copyForwards(Kept, socket.kept[0 .. socket.kept_count - done], socket.kept[done..socket.kept_count]);
++    socket.kept_count -= @intCast(done);
++    if (written == 0 and socket.end == null) return false;
++    socket.wanted = null;
++    complete(self, id, if (written > 0) .{ .received = written } else socket.end.?, now);
++    return true;
++}
++
++fn on_received(self: anytype, id: trompa.OperationId, socket: *Socket, event: rotor.Event, now: trompa.Now) void {
++    if (!event.flags.more) socket.is_armed = false;
++    if (event.outcome()) |count| {
++        if (event.flags.buffer) {
++            socket.kept[socket.kept_count] = .{ .id = event.flags.buffer_id, .start = 0, .end = @intCast(count) };
++            socket.kept_count += 1;
++        } else socket.end = .{ .received = 0 };
++    } else |err| if (err != error.BuffersExhausted) {
++        socket.end = .failed;
++    }
++    if (give(self, id, socket, now)) return;
++    if (socket.wanted != null and !socket.is_armed and !socket.is_closing) arm(self, id, socket);
++}
++
+ fn address_of(address: *const trompa.Address, port: u16) rotor.Address {
+     return switch (address.family) {
+         .ipv4 => .ipv4(address.bytes[0..rotor.Address.ipv4_bytes].*, port),
+@@ -202,7 +264,6 @@ fn submit_waiting(self: anytype) void {
+ }
+ 
+ fn end_operation(self: anytype, id: trompa.OperationId, event: rotor.Event, now: trompa.Now) void {
+-    assert(event.is_final());
+     const socket = &self.sockets[id.connection];
+     const count: ?usize = if (event.outcome()) |found| found else |_| null;
+     switch (id.kind) {
+@@ -217,9 +278,10 @@ fn end_operation(self: anytype, id: trompa.OperationId, event: rotor.Event, now:
+             }
+             complete(self, id, .failed, now);
+         },
+-        .receive => complete(self, id, if (count) |bytes| .{ .received = bytes } else .failed, now),
++        .receive => on_received(self, id, socket, event, now),
+         .send => complete(self, id, if (count) |bytes| .{ .sent = bytes } else .failed, now),
+         .close => {
++            for (socket.kept[0..socket.kept_count]) |kept| self.loop.give_back_buffer(self.group, kept.id);
+             socket.* = .{};
+             complete(self, id, .closed, now);
+         },

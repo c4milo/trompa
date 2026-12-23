@@ -392,7 +392,8 @@ pub const State = struct {
     pub fn free(self: *State, index: Index) void {
         assert(self.memory.requests[index].phase == .ended);
         self.memory.requests[index].reset();
-        self.unused.push(self.memory.requests, index);
+        // The next request takes this slot, because the processor still has it in its cache.
+        self.unused.push_first(self.memory.requests, index);
     }
 
     /// Ends a request that no connection has, or that its connection gives no event for.

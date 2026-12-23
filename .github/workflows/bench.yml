@@ -50,4 +50,4 @@ jobs:
           names=()
           for directory in out/*/; do names+=("$(basename "$directory")=$directory/bin/trompa_client"); done
           # shellcheck disable=SC2086 # Each word is a work.
-          python3 bench/receive_cost/clients.py /usr/lib/postgresql/18/bin 11 2 $WORKS -- "${names[@]}" libpq=out/libpq_client
+          python3 bench/receive_cost/clients.py /usr/lib/postgresql/18/bin 13 1 $WORKS -- "${names[@]}" libpq=out/libpq_client

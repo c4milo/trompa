@@ -24,3 +24,7 @@ pub const unix_seconds_unread: u64 = 1;
 
 /// A connection lives up to a tenth less than its age, so that all of them do not end together.
 pub const age_jitter_divisor: u64 = 10;
+
+/// The bytes between two buffers of a kind. Without them, buffers whose size is a power of two begin at the same place of the
+/// processor's cache, and push each other out of it. The first lines of a buffer are the ones that each request uses.
+pub const buffer_gap_bytes: usize = 192;
