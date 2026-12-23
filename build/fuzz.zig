@@ -1,5 +1,6 @@
 //! `zig build fuzz`: the fuzzer of `wire` and `value` (tools/fuzz.zig). `zig build fuzz-connection`: that of
-//! `connection` (tools/fuzz_connection.zig). `zig build test` runs the first seeds of both.
+//! `connection` (tools/fuzz_connection.zig). `zig build fuzz-pool`: that of `pool` (tools/fuzz_pool.zig). `zig build
+//! test` runs the first seeds of each.
 const std = @import("std");
 const modules = @import("modules.zig");
 
@@ -24,14 +25,15 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Buil
     if (b.args) |arguments| run.addArgs(arguments);
     b.step("fuzz", "Give the decoder broken messages: -- [<count> [<first seed>]]").dependOn(&run.step);
 
-    const connection = b.createModule(.{
-        .root_source_file = b.path("tools/fuzz_connection.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "connection_test", .module = graph.connection_test }},
-    });
-    const run_connection = b.addRunArtifact(b.addExecutable(.{ .name = "fuzz_connection", .root_module = connection }));
-    run_connection.has_side_effects = true;
-    if (b.args) |arguments| run_connection.addArgs(arguments);
-    b.step("fuzz-connection", "Run connections whose streams break: -- [<count> [<first seed>]]").dependOn(&run_connection.step);
+    add_streams(b, target, optimize, "fuzz-connection", "tools/fuzz_connection.zig", .{ .name = "connection_test", .module = graph.connection_test }, "Run connections whose streams break: -- [<count> [<first seed>]]");
+    add_streams(b, target, optimize, "fuzz-pool", "tools/fuzz_pool.zig", .{ .name = "pool_test", .module = graph.pool_test }, "Run programs on a pool whose network breaks: -- [<count> [<first seed>]]");
+}
+
+/// A step that runs the seeds of one module of tests.
+fn add_streams(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, name: []const u8, path: []const u8, tests: std.Build.Module.Import, description: []const u8) void {
+    const module = b.createModule(.{ .root_source_file = b.path(path), .target = target, .optimize = optimize, .imports = &.{tests} });
+    const run = b.addRunArtifact(b.addExecutable(.{ .name = name, .root_module = module }));
+    run.has_side_effects = true;
+    if (b.args) |arguments| run.addArgs(arguments);
+    b.step(name, description).dependOn(&run.step);
 }

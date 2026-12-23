@@ -4,6 +4,8 @@
 const std = @import("std");
 const connection = @import("connection");
 const core = @import("core");
+const pool = @import("pool");
+const tls = @import("tls");
 const value = @import("value");
 
 pub const Cause = core.Cause;
@@ -19,13 +21,49 @@ pub const Jsonb = value.Jsonb;
 pub const Timestamp = value.Timestamp;
 pub const Uuid = value.Uuid;
 
+pub const Pool = pool.Pool;
+pub const PoolOptions = pool.Options;
+pub const Config = pool.Config;
+pub const Endpoint = pool.Endpoint;
+pub const Address = pool.Address;
+pub const Auth = pool.Auth;
+pub const Tls = pool.Tls;
+pub const InitError = pool.InitError;
+pub const Anchor = tls.Anchor;
+pub const AnchorProfile = tls.Profile;
+pub const Pin = tls.Pin;
+pub const read_anchors = tls.read_anchors;
+
+pub const RequestOptions = pool.RequestOptions;
+pub const BeginOptions = pool.BeginOptions;
+pub const Flow = pool.Flow;
+pub const SubmitError = pool.SubmitError;
+pub const Handle = pool.Handle;
+pub const Transaction = pool.Transaction;
+pub const Event = pool.Event;
+pub const Done = pool.Done;
+pub const Failure = pool.Failure;
+pub const Rows = pool.Rows;
+pub const RowsError = pool.RowsError;
+pub const Status = pool.Status;
+pub const ConnectCause = pool.ConnectCause;
+pub const ConnectFailure = pool.ConnectFailure;
+
+// What a driver needs. A program that uses `trompa_rotor` needs none of it.
+pub const Now = pool.Now;
+pub const Operation = pool.Operation;
+pub const OperationId = pool.OperationId;
+pub const Result = pool.Result;
+
 comptime {
     // This runs the comptime block of `value`, whatever the program uses.
     _ = value;
 }
 
 test "the root exports each name of docs/design.md §4 that a step has built, and nothing else" {
-    const expected = [_][]const u8{ "Cause", "Outcome", "ServerError", "SqlState", "Statement", "Value", "Array", "Bytes", "Jsonb", "Timestamp", "Uuid" };
+    const expected = [_][]const u8{
+        "Cause", "Outcome", "ServerError", "SqlState", "Statement", "Value", "Array", "Bytes", "Jsonb", "Timestamp", "Uuid", "Pool", "PoolOptions", "Config", "Endpoint", "Address", "Auth", "Tls", "InitError", "Anchor", "AnchorProfile", "Pin", "read_anchors", "RequestOptions", "BeginOptions", "Flow", "SubmitError", "Handle", "Transaction", "Event", "Done", "Failure", "Rows", "RowsError", "Status", "ConnectCause", "ConnectFailure", "Now", "Operation", "OperationId", "Result",
+    };
     const declarations = @typeInfo(@This()).@"struct".decls;
     try std.testing.expectEqual(expected.len, declarations.len);
     inline for (declarations, expected) |declaration, name| {

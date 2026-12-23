@@ -1,0 +1,106 @@
+//! What a program gives a pool and gets from it (docs/design.md §4).
+const connection = @import("connection");
+const core = @import("core");
+const Rows = @import("rows.zig").Rows;
+const ServerError = connection.ServerError;
+
+/// Names one request, and no other one later.
+pub const Handle = enum(u64) { none = 0, _ };
+
+/// Names one transaction, from `begin` to the call that ends it: `commit`, `rollback` or `abandon`.
+pub const Transaction = enum(u64) { none = 0, _ };
+
+/// When the pool reads the next rows of a request.
+pub const Flow = enum {
+    /// As soon as the program has taken the event with those before.
+    automatic,
+    /// After the program calls `more`.
+    manual,
+};
+
+pub const RequestOptions = struct {
+    /// The caller's own value, which each event of the request carries.
+    token: u64 = 0,
+    /// On the clock of `Now.monotonic_ns`. It covers the queue, the connection and the server.
+    deadline_ns: u64,
+    flow: Flow = .automatic,
+};
+
+pub const BeginOptions = struct {
+    /// When it passes, the pool rolls the transaction back.
+    deadline_ns: u64,
+    isolation: enum { default, read_committed, repeatable_read, serializable } = .default,
+    is_read_only: bool = false,
+    /// With `serializable` and `is_read_only`, the transaction waits for a snapshot that cannot fail.
+    is_deferrable: bool = false,
+
+    /// Writes the BEGIN that the server gets.
+    pub fn write(self: *const BeginOptions, writer: *core.Writer) core.Writer.Error!void {
+        try writer.put("BEGIN");
+        try writer.put(switch (self.isolation) {
+            .default => "",
+            .read_committed => " ISOLATION LEVEL READ COMMITTED",
+            .repeatable_read => " ISOLATION LEVEL REPEATABLE READ",
+            .serializable => " ISOLATION LEVEL SERIALIZABLE",
+        });
+        if (self.is_read_only) try writer.put(" READ ONLY");
+        if (self.is_deferrable) try writer.put(" DEFERRABLE");
+    }
+};
+
+/// The time that the caller read last. `unix_seconds` is for the dates of certificates alone.
+pub const Now = struct { monotonic_ns: u64, unix_seconds: u64 };
+
+/// Each slice in an event is valid until the next `take`.
+pub const Event = struct {
+    handle: Handle,
+    token: u64,
+    kind: Kind,
+
+    pub const Kind = union(enum) { rows: *Rows, done: Done, failed: Failure };
+};
+
+pub const Done = struct {
+    outcome: core.Outcome,
+    rows_affected: u64,
+    /// The last warning of the server. It can say that a commit is on no standby.
+    warning: ?ServerError,
+};
+
+pub const Failure = struct {
+    cause: core.Cause,
+    outcome: core.Outcome,
+    /// What the server said, when `cause` is `server` or `transaction_aborted`.
+    server: ?ServerError,
+};
+
+pub const SubmitError = error{
+    /// Each slot for a request is in use.
+    QueueFull,
+    /// The parameters, or the text of a script, do not fit in `request_bytes`.
+    RequestTooLarge,
+    InvalidUtf8,
+    TimestampOutOfRange,
+    /// The SQL holds a zero byte.
+    ZeroByteInText,
+    /// The SQL starts or ends a transaction. The pool has calls for that.
+    TransactionControl,
+    TooManyParameters,
+    /// The program has ended the transaction before.
+    TransactionEnded,
+    /// The pool is closed.
+    Closed,
+};
+
+const testing = @import("std").testing;
+
+test "each BEGIN fits in its limit" {
+    const limits = @import("limits.zig");
+    var buffer: [limits.begin_bytes_max]u8 = undefined;
+    var writer: core.Writer = .init(&buffer);
+    try (BeginOptions{ .deadline_ns = 0 }).write(&writer);
+    try testing.expectEqualStrings("BEGIN", writer.written());
+    writer.index = 0;
+    try (BeginOptions{ .deadline_ns = 0, .isolation = .repeatable_read, .is_read_only = true, .is_deferrable = true }).write(&writer);
+    try testing.expectEqualStrings("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY DEFERRABLE", writer.written());
+}

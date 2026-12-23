@@ -174,7 +174,10 @@ pub fn execute(server: *Server, command: Command, place: Place, now_ns: u64) voi
             if (place == .last) commit(server, .{ .tag = null, .is_ready = true }, now_ns);
         },
         .begin => {
-            if (server.work.transaction == .block) server.send(server_message.report, .{&already_in_transaction});
+            if (server.work.transaction == .block) {
+                server.nested_begins += 1;
+                server.send(server_message.report, .{&already_in_transaction});
+            }
             server.work.transaction = .block;
             complete(server, "BEGIN", place, now_ns);
         },

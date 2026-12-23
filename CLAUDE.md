@@ -108,6 +108,9 @@ consumer alone.
 - `zig build fuzz-connection -- [<count> [<first seed>]]`: joins a connection with the simulated server,
   cuts both streams at random, and checks each outcome against the server's own changes. Run a million
   seeds after a change to `connection`. `zig build test` runs the first 2,000.
+- `zig build fuzz-pool -- [<count> [<first seed>]]`: runs random programs on a pool, over a simulated network
+  whose servers crash and go silent, and checks each outcome against the servers' own changes. Run 10,000
+  seeds after a change to `pool`. `zig build test` runs the first 1,000.
 - `python3 tools/record_messages.py <PostgreSQL's bin directory> > src/wire/fixtures.zig`: records one of
   each message from a real server. Run it as a user that is not root.
 - `python3 tools/record_conversations.py <PostgreSQL's bin directory> <directory>`: records the

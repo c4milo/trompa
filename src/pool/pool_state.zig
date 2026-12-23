@@ -1,0 +1,333 @@
+//! The pool, without the types of a program's statements (docs/design.md §9). `pool.zig` gives it its memory.
+//!
+//! - `pool_submit.zig` takes requests and transactions, and `pool_work.zig` gives them to the connections.
+//! - `pool_connect.zig` starts and ends connections, and `pool_stop.zig` ends requests before their time.
+//! - `complete` notes what the socket did. `turn` and `take` do the work that follows.
+const std = @import("std");
+const assert = std.debug.assert;
+const connection = @import("connection");
+const core = @import("core");
+const scram = @import("scram");
+const stdx = @import("stdx");
+const tls = @import("tls");
+const value = @import("value");
+const config_module = @import("config.zig");
+const connect = @import("pool_connect.zig");
+const connection_slot = @import("connection_slot.zig");
+const event_module = @import("event.zig");
+const request_slot = @import("request_slot.zig");
+const stop = @import("pool_stop.zig");
+const work = @import("pool_work.zig");
+const Config = config_module.Config;
+const ConnectionSlot = connection_slot.ConnectionSlot;
+const Event = event_module.Event;
+const Index = request_slot.Index;
+const List = request_slot.List;
+const Now = event_module.Now;
+const Operation = connection_slot.Operation;
+const Reconnect = @import("reconnect.zig").Reconnect;
+const RequestSlot = request_slot.RequestSlot;
+const never = request_slot.never;
+
+/// The last connection that did not start.
+pub const ConnectFailure = struct {
+    /// The place of the endpoint in `Config.endpoints`.
+    endpoint: u8,
+    cause: connection_slot.ConnectCause,
+    server: ?connection.ServerError,
+    tls: ?tls.Failure,
+};
+
+pub const Status = struct {
+    /// The connections that can take a request, that run one, and that start.
+    idle: usize,
+    busy: usize,
+    starting: usize,
+    /// The requests and the transactions that wait for a connection.
+    queued: usize,
+    /// The transactions that the program has not ended.
+    transactions: usize,
+    /// Null once a connection has started. Its slices are valid until the next `turn` or `take`.
+    last_failure: ?ConnectFailure,
+};
+
+pub const Memory = struct {
+    statements: []const value.Description,
+    /// The connections that run requests, and then those that carry a cancel.
+    connections: []ConnectionSlot,
+    cancels: usize,
+    /// One for each connection that can start at one time, and then one for each that carries a cancel.
+    rooms: []tls.Room,
+    is_room_used: []bool,
+    requests: []RequestSlot,
+};
+
+pub const State = struct {
+    memory: Memory,
+    config: Config,
+    crypto: stdx.crypto.Context,
+    password: [scram.limits.password_bytes_max]u8 = undefined,
+    password_bytes: usize = 0,
+    keys: scram.KeyCache = .{},
+    reconnect: Reconnect,
+    now: Now = .{ .monotonic_ns = 0, .unix_seconds = 0 },
+    is_closing: bool = false,
+
+    /// The slots that no request uses, those that wait for a connection, and those that ended without one.
+    unused: List = .{},
+    queue: List = .{},
+    ended: List = .{},
+    /// No deadline of a request comes before this time.
+    deadline_ns: u64 = never,
+    /// What the last event holds until the next `take`.
+    taken: union(enum) { nothing, connection: u8, request: Index } = .nothing,
+    /// How many events the pool has made. The program gets them in that order.
+    events_made: u64 = 0,
+
+    last_failure: ?struct { endpoint: u8, cause: connection_slot.ConnectCause, has_error: bool, tls: ?tls.Failure } = null,
+    last_error: connection.StoredError = .{},
+
+    /// Starts where it lies, and does not move after this. The first `turn` starts the connections.
+    pub fn init(self: *State, memory: *const Memory, config: *const Config, crypto: stdx.crypto.Context) config_module.InitError!void {
+        try config.check();
+        self.* = .{
+            .memory = memory.*,
+            .config = config.*,
+            .crypto = crypto,
+            .reconnect = .{ .endpoint_count = @intCast(config.endpoints.len), .wait_ns_min = config.backoff_ns_min, .wait_ns_max = config.backoff_ns_max },
+        };
+        @memset(memory.is_room_used, false);
+        for (memory.requests, 0..) |_, index| self.unused.push(memory.requests, @intCast(index));
+        switch (config.auth) {
+            .trust => {},
+            .scram => |*login| self.keep_password(login.password),
+        }
+        try connect.check_start(self);
+    }
+
+    /// Changes the password of the logins that start from now on. The caller has checked it.
+    pub fn keep_password(self: *State, password: []const u8) void {
+        assert(self.config.auth == .scram);
+        self.wipe();
+        @memcpy(self.password[0..password.len], password);
+        self.password_bytes = password.len;
+    }
+
+    fn wipe(self: *State) void {
+        self.keys.wipe();
+        std.crypto.secureZero(u8, &self.password);
+        self.password_bytes = 0;
+    }
+
+    pub fn see(self: *State, now_ns: u64) void {
+        self.now.monotonic_ns = @max(self.now.monotonic_ns, now_ns);
+    }
+
+    pub fn sessions(self: *const State) []ConnectionSlot {
+        return self.memory.connections[0 .. self.memory.connections.len - self.memory.cancels];
+    }
+
+    /// Does what is due, and writes the operations that the pool needs. The caller starts each of them.
+    pub fn turn(self: *State, now: Now, operations: []Operation) usize {
+        self.see(now.monotonic_ns);
+        self.now.unix_seconds = now.unix_seconds;
+        stop.expire(self);
+        for (0..self.memory.connections.len) |index| work.advance(self, @intCast(index));
+        self.derive();
+        connect.run_cancels(self);
+        work.dispatch(self);
+        connect.start_connections(self);
+        return self.write_operations(operations);
+    }
+
+    fn write_operations(self: *State, operations: []Operation) usize {
+        var count: usize = 0;
+        for (self.memory.connections, 0..) |*slot, index| {
+            for (0..connection_limit) |_| {
+                if (count == operations.len) return count;
+                const endpoint = &self.config.endpoints[slot.endpoint];
+                operations[count] = slot.next_operation(@intCast(index), endpoint, self.now.monotonic_ns, self.config.connect_ns) orelse break;
+                count += 1;
+            }
+        }
+        return count;
+    }
+
+    const connection_limit = @import("limits.zig").operations_per_connection_max;
+
+    /// Runs one step of one login's keys, so that a login does not hold up the loop.
+    fn derive(self: *State) void {
+        for (self.sessions()) |*slot| {
+            if (!slot.has_session or !slot.connection.is_deriving()) continue;
+            slot.connection.derive();
+            return;
+        }
+    }
+
+    /// Notes how an operation ended. `turn` then has work.
+    pub fn complete(self: *State, id: connection_slot.OperationId, result: *const connection_slot.Result, now_ns: u64) void {
+        self.see(now_ns);
+        const slot = &self.memory.connections[id.connection];
+        switch (id.kind) {
+            .resolve, .connect => connect.complete_opening(self, id.connection, result),
+            .receive, .send, .close => slot.complete(id.kind, result),
+        }
+    }
+
+    /// When `take` or `turn` has something next, or null. The time has passed when one of them has it now.
+    pub fn deadline(self: *const State) ?u64 {
+        if (self.has_event()) return self.now.monotonic_ns;
+        var least = self.deadline_ns;
+        var can_start = false;
+        for (self.memory.connections, 0..) |*slot, index| {
+            if (slot.has_session and slot.connection.is_deriving()) return self.now.monotonic_ns;
+            least = @min(least, slot.limit_ns, slot.stop_at_ns, self.idle_limit(slot));
+            can_start = can_start or (index < self.sessions().len and slot.is_free());
+        }
+        const is_waiting = self.reconnect.retry_at_ns > self.now.monotonic_ns;
+        if (can_start and is_waiting and !self.is_closing) least = @min(least, self.reconnect.retry_at_ns);
+        return if (least == never) null else least;
+    }
+
+    /// Whether an event waits that the program does not have.
+    fn has_event(self: *const State) bool {
+        if (!self.ended.is_empty()) return true;
+        for (self.memory.connections, 0..) |*slot, index| {
+            const is_taken = self.taken == .connection and self.taken.connection == index;
+            if (slot.stash != null and !is_taken) return true;
+        }
+        return false;
+    }
+
+    /// When an idle connection needs a probe, or has come to its age.
+    fn idle_limit(self: *const State, slot: *const ConnectionSlot) u64 {
+        if (!slot.is_ready or !work.is_available(slot)) return never;
+        return @min(slot.idle_since_ns +| self.config.idle_probe_ns, slot.retire_at_ns);
+    }
+
+    /// The next event, or null. What the last one held is not valid after this.
+    pub fn take(self: *State) ?Event {
+        self.release_taken();
+        var first: ?u8 = null;
+        for (self.memory.connections, 0..) |*slot, index| {
+            work.advance(self, @intCast(index));
+            const stash = if (slot.stash) |*stash| stash else continue;
+            if (first == null or stash.order < self.memory.connections[first.?].stash.?.order) first = @intCast(index);
+        }
+        const stash = if (first) |index| &self.memory.connections[index].stash.? else return self.take_ended();
+        if (self.ended.first) |index| if (self.memory.requests[index].end.order < stash.order) return self.take_ended();
+        self.taken = .{ .connection = first.? };
+        return stash.event;
+    }
+
+    fn take_ended(self: *State) ?Event {
+        const index = self.ended.pop(self.memory.requests) orelse return null;
+        self.taken = .{ .request = index };
+        return event_of(&self.memory.requests[index]);
+    }
+
+    /// The place of a new event among all of them.
+    pub fn next_order(self: *State) u64 {
+        self.events_made += 1;
+        return self.events_made;
+    }
+
+    fn release_taken(self: *State) void {
+        switch (self.taken) {
+            .nothing => {},
+            .request => |index| return self.free_taken(index),
+            .connection => |index| {
+                const slot = &self.memory.connections[index];
+                const stash = slot.stash.?;
+                slot.stash = null;
+                if (stash.is_final) return self.free_taken(stash.request);
+                const request = &self.memory.requests[stash.request];
+                if (request.flow == .manual and request.stop == null and !slot.wants_more and !self.is_closing) slot.paused_by = stash.request;
+                slot.wants_more = false;
+            },
+        }
+        self.taken = .nothing;
+    }
+
+    fn free_taken(self: *State, index: Index) void {
+        self.taken = .nothing;
+        self.free(index);
+    }
+
+    /// The final event of a request that ended without the word of a connection.
+    fn event_of(slot: *const RequestSlot) Event {
+        const end = &slot.end;
+        return .{ .handle = @enumFromInt(slot.id), .token = slot.token, .kind = if (end.cause) |cause|
+            .{ .failed = .{ .cause = cause, .outcome = end.outcome, .server = null } }
+        else
+            .{ .done = .{ .outcome = end.outcome, .rows_affected = 0, .warning = null } } };
+    }
+
+    pub fn free(self: *State, index: Index) void {
+        assert(self.memory.requests[index].phase == .ended);
+        self.memory.requests[index].reset();
+        self.unused.push(self.memory.requests, index);
+    }
+
+    /// Ends a request that no connection has, or that its connection gives no event for.
+    pub fn end_request(self: *State, index: Index, cause: ?core.Cause, outcome: core.Outcome) void {
+        const slot = &self.memory.requests[index];
+        assert(slot.phase != .free and slot.phase != .ended);
+        slot.phase = .ended;
+        slot.end = .{ .cause = cause, .outcome = outcome, .order = self.next_order() };
+        if (slot.transaction.is_silent) return self.free(index);
+        self.ended.push(self.memory.requests, index);
+    }
+
+    /// The slot that the program's handle names, when its request or its transaction goes on.
+    pub fn find(self: *const State, id: u64) ?*RequestSlot {
+        const index = RequestSlot.index_of(id);
+        if (index >= self.memory.requests.len) return null;
+        const slot = &self.memory.requests[index];
+        return if (slot.id == id and slot.phase != .free and slot.phase != .ended) slot else null;
+    }
+
+    /// Ends each request and each connection. Only `take` and `turn` have work after this, until `is_closed`.
+    pub fn close(self: *State, now_ns: u64) void {
+        self.see(now_ns);
+        if (self.is_closing) return;
+        self.is_closing = true;
+        stop.end_all(self);
+        connect.close_all(self);
+        self.deadline_ns = never;
+        self.wipe();
+    }
+
+    pub fn is_closed(self: *const State) bool {
+        if (!self.is_closing) return false;
+        for (self.memory.connections) |*slot| {
+            if (slot.phase != .closed) return false;
+        }
+        return true;
+    }
+
+    pub fn status(self: *const State) Status {
+        var found: Status = .{ .idle = 0, .busy = 0, .starting = 0, .queued = 0, .transactions = 0, .last_failure = self.failure() };
+        for (self.sessions()) |*slot| {
+            const is_idle = work.is_available(slot);
+            found.idle += @intFromBool(is_idle);
+            found.busy += @intFromBool(slot.is_ready and slot.phase == .open and !is_idle);
+            found.starting += @intFromBool(slot.is_starting());
+        }
+        for (self.memory.requests) |*slot| {
+            found.queued += @intFromBool(slot.is_in_queue());
+            found.transactions += @intFromBool(slot.phase == .open);
+        }
+        return found;
+    }
+
+    fn failure(self: *const State) ?ConnectFailure {
+        const last = if (self.last_failure) |*last| last else return null;
+        return .{
+            .endpoint = last.endpoint,
+            .cause = last.cause,
+            .server = if (last.has_error) self.last_error.view() else null,
+            .tls = last.tls,
+        };
+    }
+};

@@ -1,0 +1,186 @@
+//! How a pool takes requests and transactions from the program (docs/design.md §4 and §9).
+const std = @import("std");
+const assert = std.debug.assert;
+const core = @import("core");
+const value = @import("value");
+const event = @import("event.zig");
+const request_slot = @import("request_slot.zig");
+const stop = @import("pool_stop.zig");
+const Handle = event.Handle;
+const Index = request_slot.Index;
+const RequestOptions = event.RequestOptions;
+const RequestSlot = request_slot.RequestSlot;
+const State = @import("pool_state.zig").State;
+const SubmitError = event.SubmitError;
+const Transaction = event.Transaction;
+
+/// A slot that the caller fills. `add` or `add_in` gives it to the pool, and `drop` gives it back.
+pub fn claim(state: *State, now_ns: u64) SubmitError!*RequestSlot {
+    state.see(now_ns);
+    if (state.is_closing) return error.Closed;
+    const index = state.unused.first orelse return error.QueueFull;
+    return &state.memory.requests[index];
+}
+
+fn use(state: *State, slot: *RequestSlot, options: *const RequestOptions) Index {
+    const index = RequestSlot.index_of(slot.id);
+    state.unused.remove(state.memory.requests, index);
+    slot.token = options.token;
+    slot.deadline_ns = options.deadline_ns;
+    slot.flow = options.flow;
+    state.deadline_ns = @min(state.deadline_ns, options.deadline_ns);
+    return index;
+}
+
+/// Puts the request into the queue. The slot has its request.
+pub fn add(state: *State, slot: *RequestSlot, options: *const RequestOptions) Handle {
+    slot.request.check();
+    const index = use(state, slot, options);
+    slot.phase = .queued;
+    state.queue.push(state.memory.requests, index);
+    return @enumFromInt(slot.id);
+}
+
+/// The slot of a transaction that the program has not ended.
+pub fn find_open(state: *State, transaction: Transaction) error{TransactionEnded}!*RequestSlot {
+    const slot = state.find(@intFromEnum(transaction)) orelse return error.TransactionEnded;
+    return if (slot.phase == .open) slot else error.TransactionEnded;
+}
+
+/// Puts a statement behind those of its transaction.
+pub fn add_in(state: *State, owner: *RequestSlot, slot: *RequestSlot, options: *const RequestOptions) Handle {
+    assert(owner.phase == .open and slot.request.parts.len == 1);
+    const index = use(state, slot, options);
+    const owner_index = RequestSlot.index_of(owner.id);
+    slot.phase = .queued;
+    const transaction = &owner.transaction;
+    if (transaction.loss orelse if (transaction.is_spoiled) core.Cause.transaction_aborted else null) |cause| {
+        state.end_request(index, cause, .not_committed);
+        return @enumFromInt(slot.id);
+    }
+    slot.waits_in = owner_index;
+    transaction.waiting.push(state.memory.requests, index);
+    if (owner.connection == null and !transaction.is_queued) {
+        transaction.is_queued = true;
+        state.queue.push(state.memory.requests, owner_index);
+    }
+    return @enumFromInt(slot.id);
+}
+
+/// Makes the request of a slot, whose parts and parameters are in place.
+pub fn set_statements(slot: *RequestSlot, count: usize) void {
+    assert(count > 0 and count <= slot.parts.len);
+    slot.request = .{ .kind = .statements, .parts = slot.parts[0..count] };
+}
+
+/// Copies SQL that is known only at run time, with its values.
+pub fn set_dynamic(slot: *RequestSlot, sql: []const u8, values: []const value.Value) SubmitError!void {
+    if (value.controls_transaction(sql)) return error.TransactionControl;
+    if (values.len > value.limits.parameters_max) return error.TooManyParameters;
+    const type_bytes = values.len * @sizeOf(u32);
+    if (type_bytes > slot.memory.len) return error.RequestTooLarge;
+    const type_ids = std.mem.bytesAsSlice(u32, slot.memory[0..type_bytes]);
+    for (type_ids, values) |*type_id, *item| type_id.* = @intFromEnum(item.type_id());
+    var writer: core.Writer = .init(slot.memory[type_bytes..]);
+    const text = try copy_sql(&writer, sql);
+    const start = writer.index;
+    for (values) |*item| item.write(&writer) catch |err| return submit_error(err);
+    slot.parts[0] = .{
+        .statement = .{ .dynamic = .{ .sql = text, .type_ids = type_ids } },
+        .parameters = .{ .count = @intCast(values.len), .bytes = writer.written()[start..] },
+    };
+    set_statements(slot, 1);
+}
+
+pub fn set_script(slot: *RequestSlot, sql: []const u8) SubmitError!void {
+    var writer: core.Writer = .init(slot.memory);
+    slot.request = .{ .kind = .script, .script = try copy_sql(&writer, sql) };
+}
+
+fn copy_sql(writer: *core.Writer, sql: []const u8) SubmitError![]const u8 {
+    if (std.mem.indexOfScalar(u8, sql, 0) != null) return error.ZeroByteInText;
+    const start = writer.index;
+    writer.put(sql) catch return error.RequestTooLarge;
+    return writer.written()[start..];
+}
+
+pub fn submit_error(err: value.WriteError) SubmitError {
+    return switch (err) {
+        error.NoSpaceLeft => error.RequestTooLarge,
+        error.InvalidUtf8 => error.InvalidUtf8,
+        error.TimestampOutOfRange => error.TimestampOutOfRange,
+    };
+}
+
+/// Reserves the slot of a transaction, which is also the one of its end. The server hears of it with the first
+/// statement.
+pub fn begin(state: *State, options: *const event.BeginOptions, now_ns: u64) SubmitError!Transaction {
+    const slot = try claim(state, now_ns);
+    var writer: core.Writer = .init(slot.memory);
+    options.write(&writer) catch return error.RequestTooLarge;
+    slot.transaction = .{ .begin = writer.written(), .is_read_only = options.is_read_only };
+    _ = use(state, slot, &.{ .deadline_ns = options.deadline_ns });
+    slot.phase = .open;
+    return @enumFromInt(slot.id);
+}
+
+pub const TransactionEnd = enum { commit, rollback };
+
+/// Ends the transaction. The end goes out behind the statements that the program gave before, but a rollback
+/// ends those that no connection has.
+pub fn end(state: *State, id: Transaction, kind: TransactionEnd, options: *const RequestOptions, now_ns: u64) error{TransactionEnded}!Handle {
+    state.see(now_ns);
+    const slot = try find_open(state, id);
+    const index = RequestSlot.index_of(slot.id);
+    slot.token = options.token;
+    slot.deadline_ns = options.deadline_ns;
+    slot.request = .{ .kind = if (kind == .commit) .commit else .rollback, .is_in_transaction = true };
+    slot.phase = .ending;
+    const transaction = &slot.transaction;
+    if (kind == .rollback) stop.end_waiting(state, slot, .transaction_aborted);
+    if (transaction.loss) |cause| {
+        state.end_request(index, if (kind == .commit) cause else null, .not_committed);
+    } else if (slot.connection == null and transaction.waiting.is_empty()) {
+        end_unheard(state, slot, kind);
+    } else {
+        state.deadline_ns = @min(state.deadline_ns, slot.deadline_ns);
+    }
+    return @enumFromInt(@intFromEnum(id));
+}
+
+/// Ends a transaction that the server never heard of. Nothing can be wrong but a statement that did not run.
+fn end_unheard(state: *State, slot: *RequestSlot, kind: TransactionEnd) void {
+    const index = RequestSlot.index_of(slot.id);
+    if (slot.transaction.is_queued) stop.leave_queue(state, slot);
+    if (kind == .rollback) return state.end_request(index, null, .not_committed);
+    if (slot.transaction.is_spoiled) return state.end_request(index, .transaction_aborted, .not_committed);
+    state.end_request(index, null, .committed);
+}
+
+/// A rollback whose end the program does not hear.
+pub fn abandon(state: *State, id: Transaction, now_ns: u64) void {
+    const slot = find_open(state, id) catch return;
+    slot.transaction.is_silent = true;
+    _ = end(state, id, .rollback, &.{ .deadline_ns = slot.deadline_ns }, now_ns) catch unreachable;
+}
+
+/// Ends a request early. False when it has ended.
+pub fn cancel(state: *State, handle: Handle, now_ns: u64) bool {
+    state.see(now_ns);
+    const slot = state.find(@intFromEnum(handle)) orelse return false;
+    if (slot.phase == .open) return false;
+    stop.stop_request(state, RequestSlot.index_of(slot.id), .canceled);
+    return true;
+}
+
+/// Lets the pool read the next rows of a request with a manual flow. False when the request has ended.
+pub fn more(state: *State, handle: Handle) bool {
+    const slot = state.find(@intFromEnum(handle)) orelse return false;
+    if (slot.phase != .sent) return slot.phase == .queued;
+    const index = RequestSlot.index_of(slot.id);
+    const connection = &state.memory.connections[slot.connection.?];
+    if (connection.paused_by == index) connection.paused_by = null;
+    const stash = connection.stash orelse return true;
+    if (stash.request == index) connection.wants_more = true;
+    return true;
+}

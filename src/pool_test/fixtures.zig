@@ -1,0 +1,170 @@
+//! What the tests of a pool run: the statements of a program, and what the simulated servers answer.
+const std = @import("std");
+const pool = @import("pool");
+const sim = @import("sim");
+const value = @import("value");
+const Answer = sim.Answer;
+const Statement = value.Statement;
+
+const int8_id: u32 = 20;
+const int4_id: u32 = 23;
+pub const second_ns: u64 = 1_000_000_000;
+const id_columns: []const sim.script.Column = &.{.{ .name = "id", .type_id = int8_id }};
+
+/// The time that a slow statement and the wait for a standby take.
+pub const slow_ns: u64 = 60 * second_ns;
+
+/// The statements that write. A test runs each of them once, so the database says whether it committed.
+pub const writes_count: usize = 32;
+
+/// What the server makes of a write.
+pub const Write = enum {
+    plain,
+    /// It runs for `slow_ns`.
+    slow,
+    /// Its commit waits for `slow_ns`.
+    standby,
+    /// It fails.
+    twice,
+    /// Its commit fails.
+    later,
+    /// It has other columns than the program declares.
+    mismatched,
+
+    pub fn of(index: usize) Write {
+        return switch (index % 16) {
+            0...7 => .plain,
+            8...10 => .slow,
+            11...12 => .standby,
+            13 => .twice,
+            14 => .later,
+            else => .mismatched,
+        };
+    }
+};
+
+fn write_sql(comptime index: usize) []const u8 {
+    return std.fmt.comptimePrint("INSERT {d}", .{index});
+}
+
+pub fn WriteStatement(comptime index: usize) type {
+    return Statement(write_sql(index), struct { id: i64 }, struct {});
+}
+
+pub const Insert = WriteStatement(0);
+pub const InsertNext = WriteStatement(1);
+pub const InsertThird = WriteStatement(2);
+pub const slow: usize = 8;
+pub const InsertSlow = WriteStatement(slow);
+pub const standby: usize = 11;
+pub const InsertStandby = WriteStatement(standby);
+pub const InsertTwice = WriteStatement(13);
+pub const InsertLater = WriteStatement(14);
+pub const InsertMismatched = WriteStatement(15);
+
+/// It fails, because the server or the transaction only reads.
+pub const InsertReadOnly = Statement("INSERT read only", struct {}, struct {});
+
+pub const Select = Statement("SELECT items", struct {}, struct { id: i64 });
+pub const SelectSlow = Statement("SELECT slow", struct {}, struct { id: i64 });
+
+/// The place of each write is its index.
+pub const statements: []const type = list: {
+    var found: [writes_count + 3]type = undefined;
+    for (found[0..writes_count], 0..) |*S, index| S.* = WriteStatement(index);
+    found[writes_count] = Select;
+    found[writes_count + 1] = SelectSlow;
+    found[writes_count + 2] = InsertReadOnly;
+    const list = found;
+    break :list &list;
+};
+
+const rows = [_][]const ?[]const u8{
+    &.{"\x00\x00\x00\x00\x00\x00\x00\x01"},
+    &.{"\x00\x00\x00\x00\x00\x00\x00\x02"},
+    &.{"\x00\x00\x00\x00\x00\x00\x00\x03"},
+};
+pub const rows_count: usize = rows.len;
+
+const violation: sim.script.Report = .{ .code = "23505", .message = "duplicate key", .constraint = "items_pkey" };
+
+fn write_answer(comptime index: usize) Answer {
+    var answer: Answer = .{ .sql = write_sql(index), .parameter_type_ids = &.{int8_id}, .tag = "INSERT 0 1", .writes = true };
+    switch (Write.of(index)) {
+        .plain => {},
+        .slow => answer.delay_ns = slow_ns,
+        .standby => answer.standby_ns = slow_ns,
+        .twice => answer.failure = .{ .stage = .execute, .report = violation },
+        .later => answer.failure = .{ .stage = .commit, .report = violation },
+        .mismatched => answer.columns = &.{.{ .name = "id", .type_id = int4_id }},
+    }
+    return answer;
+}
+
+/// The answer to each write has the place of the write.
+pub const answers: []const Answer = list: {
+    var found: [writes_count]Answer = undefined;
+    for (&found, 0..) |*answer, index| answer.* = write_answer(index);
+    const list = found ++ [_]Answer{
+        .{ .sql = "SELECT items", .columns = id_columns, .rows = &rows, .tag = "SELECT 3" },
+        .{ .sql = "SELECT slow", .columns = id_columns, .rows = &rows, .tag = "SELECT 3", .delay_ns = slow_ns },
+        .{ .sql = "BEGIN ISOLATION LEVEL SERIALIZABLE", .failure = .{ .stage = .execute, .report = .{ .code = "0A000", .message = "cannot use serializable mode in a hot standby" } } },
+        .{ .sql = "INSERT read only", .failure = .{ .stage = .execute, .report = .{ .code = "25006", .message = "cannot execute INSERT in a read-only transaction" } } },
+    };
+    break :list &list;
+};
+
+pub const endpoints = [_]pool.Endpoint{ .{ .host = .{ .name = "db0" } }, .{ .host = .{ .name = "db1" } }, .{ .host = .{ .name = "db2" } } };
+
+/// One connection, so that the order of what waits for it is seen.
+pub const small: pool.Options = .{
+    .statements = statements,
+    .connections = 1,
+    .requests = 6,
+    .request_bytes = 256,
+    .message_bytes = 1024,
+    .output_bytes = 8192,
+    .handshakes = 1,
+};
+
+/// More connections than handshakes, so they take turns.
+pub const wide: pool.Options = .{
+    .statements = statements,
+    .connections = 3,
+    .requests = 6,
+    .request_bytes = 256,
+    .message_bytes = 1024,
+    .output_bytes = 8192,
+    .handshakes = 1,
+};
+
+/// What the random programs use. It is small, so its queue is often full.
+pub const random: pool.Options = .{
+    .statements = statements,
+    .connections = 3,
+    .requests = 12,
+    .request_bytes = 256,
+    .message_bytes = 1024,
+    .output_bytes = 8192,
+    .handshakes = 2,
+};
+
+/// An age that a random program reaches.
+pub const short_age_ns: u64 = 10 * second_ns;
+
+/// A pool with no TLS and no login. Its waits are short, so a test comes to each of them.
+pub const config: pool.Config = .{
+    .endpoints = endpoints[0..1],
+    .user = "app",
+    .auth = .trust,
+    .tls = .cleartext,
+    .connect_ns = second_ns,
+    .startup_ns = 2 * second_ns,
+    .cancel_wait_ns = second_ns,
+    .idle_probe_ns = 5 * second_ns,
+    .probe_wait_ns = second_ns,
+    .connection_age_ns = 1000 * second_ns,
+    .backoff_ns_min = second_ns / 10,
+    .backoff_ns_max = second_ns,
+    .statement_timeout_ms = 0,
+};

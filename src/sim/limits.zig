@@ -7,7 +7,7 @@ pub const stream_bytes_max: usize = 65_536;
 pub const steps_max: usize = 2 * stream_bytes_max;
 
 /// The most prepared statements of a session, and the longest name of one.
-pub const statements_max: usize = 32;
+pub const statements_max: usize = 64;
 pub const statement_name_bytes_max: usize = 63;
 
 /// The longest text of a login that the server builds, the digits of its count, and the shortest nonce that

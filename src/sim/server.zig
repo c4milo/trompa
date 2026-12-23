@@ -80,6 +80,8 @@ pub const Server = struct {
     is_client_gone: bool = false,
     /// Whether the client said that it goes.
     has_terminate: bool = false,
+    /// The transactions that the client started inside another one. PostgreSQL only warns of that.
+    nested_begins: usize = 0,
     /// The key of a cancel that this connection carried. The caller gives it to the session it names.
     cancel_request: ?u32 = null,
 

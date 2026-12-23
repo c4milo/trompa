@@ -1,0 +1,286 @@
+//! One connection of the pool: its stream, its session and what it runs (docs/design.md §6 and §9). It asks for
+//! each operation with a value, and it hears of each end. It is used again once every operation has ended.
+const std = @import("std");
+const assert = std.debug.assert;
+const connection = @import("connection");
+const scram = @import("scram");
+const tls = @import("tls");
+const config = @import("config.zig");
+const event = @import("event.zig");
+const limits = @import("limits.zig");
+const request_slot = @import("request_slot.zig");
+const Connection = connection.Connection;
+const Index = request_slot.Index;
+const Rows = @import("rows.zig").Rows;
+const never = request_slot.never;
+
+/// Names an operation until it ends.
+pub const OperationId = packed struct(u16) {
+    connection: u8,
+    kind: enum(u8) { resolve, connect, receive, send, close },
+};
+
+pub const Operation = struct {
+    id: OperationId,
+    kind: union(enum) {
+        /// Asks for the addresses of a DNS name.
+        resolve: []const u8,
+        connect: struct { address: config.Address, port: u16 },
+        receive: []u8,
+        send: []const u8,
+        /// Ends each other operation of the connection, and closes its socket when it has one. The others say
+        /// how they ended before this one does.
+        close,
+    },
+};
+
+/// How an operation ended.
+pub const Result = union(enum) {
+    /// The addresses of the name. No address is a failure.
+    resolved: []const config.Address,
+    connected,
+    /// Zero says that the server ended the stream.
+    received: usize,
+    sent: usize,
+    closed,
+    failed,
+};
+
+/// Why a connection could not start.
+pub const ConnectCause = enum {
+    /// The name has no address.
+    resolve,
+    /// No address took the connection.
+    connect,
+    /// The server did not start a session in time.
+    timeout,
+    /// The server takes no TLS.
+    tls_refused,
+    /// The TLS session failed. The alert says why.
+    tls,
+    /// The server refused the login, or did not prove itself.
+    authentication,
+    /// The server speaks only an older version of the protocol.
+    version,
+    protocol,
+    /// The server sent an error.
+    server,
+    /// The server ended the stream.
+    ended,
+    /// The server is a standby, or its sessions only read.
+    not_primary,
+};
+
+/// An event that waits for the program. `order` is its place among all events of the pool.
+pub const Stash = struct { event: event.Event, request: Index, is_final: bool, order: u64 };
+
+pub const ConnectionSlot = struct {
+    phase: enum { closed, resolving, connecting, open, closing } = .closed,
+    connection: Connection = undefined,
+    session: tls.Session = undefined,
+    exchange: scram.Exchange = undefined,
+    input: []u8,
+    output: []u8,
+    /// The memory of a handshake, by its place in the pool.
+    room: ?u8 = null,
+
+    // The stream.
+    has_socket: bool = false,
+    opening_in_flight: bool = false,
+    receive_in_flight: bool = false,
+    send_in_flight: bool = false,
+    close_in_flight: bool = false,
+    /// The socket takes nothing more. What the server sent before can still arrive.
+    is_send_broken: bool = false,
+    /// Whether the next address gets a try after the close.
+    tries_next_address: bool = false,
+    endpoint: u8 = 0,
+    addresses: [limits.addresses_max]config.Address = undefined,
+    address_count: u8 = 0,
+    address: u8 = 0,
+    /// The round of `Reconnect` in which it started.
+    round: u32 = 0,
+
+    // The session.
+    /// Whether `connection` has events to give.
+    has_session: bool = false,
+    is_ready: bool = false,
+    /// It takes no more work, and closes when it has none.
+    is_retired: bool = false,
+    /// The end of the phase, of a probe, or of a rollback of the pool.
+    limit_ns: u64 = never,
+    idle_since_ns: u64 = 0,
+    retire_at_ns: u64 = never,
+
+    // The work.
+    /// The requests that the connection runs, and how many of them have ended.
+    running: [connection.limits.batch_statements_max]Index = undefined,
+    running_count: u8 = 0,
+    ended_count: u8 = 0,
+    /// Whether each of them is one statement of `bundle`. If not, one request has each part.
+    is_bundle: bool = false,
+    bundle: connection.Request = undefined,
+    bundle_parts: [connection.limits.batch_statements_max]connection.Part = undefined,
+    transaction: ?Index = null,
+    /// Whether the connection has the COMMIT or the ROLLBACK of its transaction.
+    is_end_sent: bool = false,
+    owes_rollback: bool = false,
+    /// A request that is no program's.
+    own: enum { none, probe, rollback } = .none,
+    stash: ?Stash = null,
+    rows: Rows = undefined,
+    /// The request whose rows wait for `more`.
+    paused_by: ?Index = null,
+    /// Whether the program called `more` before it let go of the rows.
+    wants_more: bool = false,
+
+    // The cancel.
+    /// When the connection closes, because a request that was stopped has not ended.
+    stop_at_ns: u64 = never,
+    cancel: union(enum) { none, wanted, carried_by: u8 } = .none,
+    /// Whether this connection only carries a cancel.
+    is_canceler: bool = false,
+    /// The connection whose request this one cancels. Null once that one is gone.
+    cancels: ?u8 = null,
+    /// Whether the server took the cancel, or never got it. If not, it can still act.
+    is_cancel_over: bool = true,
+    /// Whether the stream ended with an error, and not with the server's end.
+    has_failed: bool = false,
+
+    pub fn init(input: []u8, output: []u8) ConnectionSlot {
+        return .{ .input = input, .output = output };
+    }
+
+    /// Whether the slot can start a new connection.
+    pub fn is_free(self: *const ConnectionSlot) bool {
+        return self.phase == .closed and !self.has_session and self.stash == null and self.cancel == .none;
+    }
+
+    pub fn is_starting(self: *const ConnectionSlot) bool {
+        return self.phase != .closed and !self.is_ready;
+    }
+
+    /// Makes the slot ready for its next connection.
+    pub fn reset(self: *ConnectionSlot) void {
+        assert(self.is_free() and self.room == null and self.running_count == 0 and self.transaction == null);
+        self.* = .init(self.input, self.output);
+    }
+
+    pub fn current_address(self: *const ConnectionSlot) config.Address {
+        assert(self.address < self.address_count);
+        return self.addresses[self.address];
+    }
+
+    /// Ends the session and then its stream.
+    pub fn close(self: *ConnectionSlot, cause: connection.CloseCause, now_ns: u64) void {
+        assert(self.phase == .open and self.has_session);
+        self.connection.close(cause);
+        self.start_closing(now_ns);
+    }
+
+    /// Ends the stream after the last words of the session.
+    pub fn start_closing(self: *ConnectionSlot, now_ns: u64) void {
+        if (self.phase == .closing or self.phase == .closed) return;
+        self.phase = .closing;
+        self.limit_ns = now_ns +| limits.farewell_ns_max;
+        self.finish_closing();
+    }
+
+    fn has_operation(self: *const ConnectionSlot) bool {
+        return self.opening_in_flight or self.receive_in_flight or self.send_in_flight or self.close_in_flight;
+    }
+
+    /// The slot is closed once nothing of its stream is left.
+    pub fn finish_closing(self: *ConnectionSlot) void {
+        assert(self.phase == .closing);
+        if (self.has_socket or self.has_operation()) return;
+        self.phase = if (self.tries_next_address) .connecting else .closed;
+        self.tries_next_address = false;
+        self.limit_ns = never;
+    }
+
+    /// The next operation that the slot needs, or null. The caller starts it.
+    pub fn next_operation(self: *ConnectionSlot, index: u8, endpoint: *const config.Endpoint, now_ns: u64, connect_ns: u64) ?Operation {
+        switch (self.phase) {
+            .closed => return null,
+            .resolving => {
+                if (!self.start_opening(now_ns, connect_ns)) return null;
+                return .{ .id = .{ .connection = index, .kind = .resolve }, .kind = .{ .resolve = endpoint.host.name } };
+            },
+            .connecting => {
+                if (!self.start_opening(now_ns, connect_ns)) return null;
+                return .{ .id = .{ .connection = index, .kind = .connect }, .kind = .{ .connect = .{ .address = self.current_address(), .port = endpoint.port } } };
+            },
+            .open => return self.next_send(index) orelse self.next_receive(index),
+            .closing => return self.next_farewell(index, now_ns),
+        }
+    }
+
+    /// The last words of the session, and then the close.
+    fn next_farewell(self: *ConnectionSlot, index: u8, now_ns: u64) ?Operation {
+        if (self.close_in_flight) return null;
+        if (now_ns < self.limit_ns and self.has_socket) {
+            if (self.next_send(index)) |operation| return operation;
+            if (self.is_saying_farewell()) return null;
+        }
+        self.close_in_flight = true;
+        self.limit_ns = never;
+        return .{ .id = .{ .connection = index, .kind = .close }, .kind = .close };
+    }
+
+    fn start_opening(self: *ConnectionSlot, now_ns: u64, connect_ns: u64) bool {
+        if (self.opening_in_flight) return false;
+        self.opening_in_flight = true;
+        self.limit_ns = now_ns +| connect_ns;
+        return true;
+    }
+
+    /// Whether the last words are on their way. A send of a request that did not go out waits for nothing.
+    fn is_saying_farewell(self: *ConnectionSlot) bool {
+        return self.send_in_flight and self.connection.send_buffer().len > 0;
+    }
+
+    fn next_send(self: *ConnectionSlot, index: u8) ?Operation {
+        if (self.send_in_flight or self.is_send_broken) return null;
+        const bytes = self.connection.send_buffer();
+        if (bytes.len == 0) return null;
+        self.send_in_flight = true;
+        return .{ .id = .{ .connection = index, .kind = .send }, .kind = .{ .send = bytes } };
+    }
+
+    fn next_receive(self: *ConnectionSlot, index: u8) ?Operation {
+        if (self.receive_in_flight) return null;
+        // The connection gives no room while the program can have rows of it. This also moves what is in the input,
+        // so it comes only when no receive writes there.
+        const room = self.connection.receive_buffer();
+        if (room.len == 0) return null;
+        self.receive_in_flight = true;
+        return .{ .id = .{ .connection = index, .kind = .receive }, .kind = .{ .receive = room } };
+    }
+
+    /// The end of a receive, a send or a close.
+    pub fn complete(self: *ConnectionSlot, kind: @FieldType(OperationId, "kind"), result: *const Result) void {
+        switch (kind) {
+            .resolve, .connect => unreachable,
+            .receive => {
+                assert(self.receive_in_flight);
+                self.receive_in_flight = false;
+                if (result.* != .received) self.has_failed = true;
+                const count = if (result.* == .received) result.received else 0;
+                if (count > 0) self.connection.received(count) else self.connection.end_of_stream();
+            },
+            .send => {
+                assert(self.send_in_flight);
+                self.send_in_flight = false;
+                if (result.* == .sent) self.connection.sent(result.sent) else self.is_send_broken = true;
+            },
+            .close => {
+                assert(self.close_in_flight);
+                assert(!self.opening_in_flight and !self.receive_in_flight and !self.send_in_flight);
+                self.close_in_flight = false;
+                self.has_socket = false;
+            },
+        }
+        if (self.phase == .closing) self.finish_closing();
+    }
+};

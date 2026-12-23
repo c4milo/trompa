@@ -1,0 +1,327 @@
+//! How the connections of a pool start and end, and how one carries the cancel of another (docs/design.md §8, §9
+//! and §10).
+const std = @import("std");
+const assert = std.debug.assert;
+const connection = @import("connection");
+const scram = @import("scram");
+const tls = @import("tls");
+const config_module = @import("config.zig");
+const connection_slot = @import("connection_slot.zig");
+const constants = @import("constants.zig");
+const request_slot = @import("request_slot.zig");
+const stop = @import("pool_stop.zig");
+const ConnectCause = connection_slot.ConnectCause;
+const ConnectionSlot = connection_slot.ConnectionSlot;
+const State = @import("pool_state.zig").State;
+const never = request_slot.never;
+
+/// Starts the connections that the pool lacks. While no server works, one connection tries at a time.
+pub fn start_connections(state: *State) void {
+    if (state.is_closing or state.now.monotonic_ns < state.reconnect.retry_at_ns) return;
+    const starting_max = if (state.reconnect.failures > 0) 1 else state.memory.rooms.len - state.memory.cancels;
+    var starting: usize = 0;
+    for (state.sessions()) |*slot| starting += @intFromBool(slot.is_starting());
+    for (state.sessions()) |*slot| {
+        if (starting >= starting_max) return;
+        if (!slot.is_free()) continue;
+        free_room(state, slot);
+        slot.reset();
+        slot.room = claim_room(state) orelse return;
+        slot.round = state.reconnect.round;
+        start(state, slot, state.reconnect.endpoint);
+        starting += 1;
+    }
+}
+
+fn claim_room(state: *State) ?u8 {
+    for (state.memory.is_room_used[0 .. state.memory.rooms.len - state.memory.cancels], 0..) |*is_used, index| {
+        if (is_used.*) continue;
+        is_used.* = true;
+        return @intCast(index);
+    }
+    return null;
+}
+
+/// The handshake is over, so another connection can have its memory.
+pub fn free_room(state: *State, slot: *ConnectionSlot) void {
+    const room = slot.room orelse return;
+    slot.room = null;
+    state.memory.is_room_used[room] = false;
+}
+
+fn start(state: *State, slot: *ConnectionSlot, endpoint: u8) void {
+    assert(slot.phase == .closed);
+    slot.endpoint = endpoint;
+    slot.connection = .init(&.{ .input = slot.input, .output = slot.output, .statements = state.memory.statements });
+    switch (state.config.endpoints[endpoint].host) {
+        .name => slot.phase = .resolving,
+        .address => |address| {
+            slot.addresses[0] = address;
+            slot.address_count = 1;
+            slot.phase = .connecting;
+        },
+    }
+}
+
+/// The end of a resolve or of a connect.
+pub fn complete_opening(state: *State, index: u8, result: *const connection_slot.Result) void {
+    const slot = &state.memory.connections[index];
+    assert(slot.opening_in_flight);
+    slot.opening_in_flight = false;
+    switch (slot.phase) {
+        .closed, .open => unreachable,
+        .closing => {
+            if (result.* == .connected) slot.has_socket = true;
+            slot.finish_closing();
+        },
+        .resolving => {
+            const addresses = if (result.* == .resolved) result.resolved else &.{};
+            if (addresses.len == 0) return fail_start(state, slot, .resolve);
+            slot.address_count = @intCast(@min(addresses.len, slot.addresses.len));
+            @memcpy(slot.addresses[0..slot.address_count], addresses[0..slot.address_count]);
+            slot.phase = .connecting;
+        },
+        .connecting => {
+            if (result.* != .connected) {
+                if (slot.address + 1 == slot.address_count) return fail_start(state, slot, .connect);
+                slot.address += 1;
+                return;
+            }
+            slot.has_socket = true;
+            slot.phase = .open;
+            slot.limit_ns = state.now.monotonic_ns +| state.config.startup_ns;
+            open_session(state, slot) catch return fail_start(state, slot, .tls);
+        },
+    }
+}
+
+const OpenError = error{ Invalid, NoSpaceLeft, ZeroByteInText };
+
+/// Starts the session, or the message that cancels another one.
+fn open_session(state: *State, slot: *ConnectionSlot) OpenError!void {
+    const security = try secure(state, slot);
+    if (slot.cancels) |target| {
+        try slot.connection.open_cancel(security, &state.memory.connections[target].connection.cancel_key().?);
+    } else {
+        try slot.connection.open(&.{
+            .security = security,
+            .login = log_in(state, slot),
+            .user = state.config.user,
+            .database = state.config.database,
+            .application_name = state.config.application_name,
+            .statement_timeout_ms = state.config.statement_timeout_ms,
+            .protocol_min = @intFromEnum(state.config.protocol_min),
+        });
+    }
+    slot.has_session = true;
+}
+
+fn secure(state: *State, slot: *ConnectionSlot) error{Invalid}!connection.Security {
+    const trust = state.config.trust(&state.config.endpoints[slot.endpoint]) orelse return .cleartext;
+    try slot.session.init(&.{
+        .crypto = state.crypto,
+        .trust = trust,
+        .start = state.config.tls_start,
+        .unix_seconds = state.now.unix_seconds,
+        .room = &state.memory.rooms[slot.room.?],
+    });
+    return .{ .tls = &slot.session };
+}
+
+fn log_in(state: *State, slot: *ConnectionSlot) connection.Login {
+    const login = switch (state.config.auth) {
+        .trust => return .trust,
+        .scram => |*login| login,
+    };
+    var entropy: [scram.constants.entropy_bytes]u8 = undefined;
+    state.crypto.random.bytes(&entropy);
+    slot.exchange = .init(&.{
+        .crypto = state.crypto,
+        .password = state.password[0..state.password_bytes],
+        .cache = &state.keys,
+        .is_binding_required = login.is_binding_required,
+        .iterations_min = login.iterations_min,
+        .iterations_max = login.iterations_max,
+        .entropy = entropy,
+    });
+    return .{ .scram = &slot.exchange };
+}
+
+/// Starts a session with each endpoint in memory, and drops it. So a configuration that can never work fails now.
+pub fn check_start(state: *State) config_module.InitError!void {
+    state.now.unix_seconds = constants.unix_seconds_unread;
+    const slot = &state.sessions()[0];
+    for (0..state.config.endpoints.len) |endpoint| {
+        slot.room = 0;
+        slot.endpoint = @intCast(endpoint);
+        slot.connection = .init(&.{ .input = slot.input, .output = slot.output, .statements = state.memory.statements });
+        open_session(state, slot) catch |err| return switch (err) {
+            error.Invalid => error.InvalidTls,
+            error.NoSpaceLeft => error.TextsTooLong,
+            error.ZeroByteInText => error.InvalidText,
+        };
+        slot.connection.close(.closed);
+        slot.* = .init(slot.input, slot.output);
+    }
+}
+
+/// The connection did not start a session, or could not carry its cancel.
+fn fail_start(state: *State, slot: *ConnectionSlot, cause: ConnectCause) void {
+    if (!slot.is_canceler and !state.is_closing) {
+        state.last_failure = .{ .endpoint = slot.endpoint, .cause = cause, .has_error = false, .tls = null };
+        state.reconnect.fail(slot.round, state.crypto.random.int(u64), state.now.monotonic_ns);
+    }
+    slot.start_closing(state.now.monotonic_ns);
+}
+
+/// The session takes requests from now on, when its server is the right one.
+pub fn on_started(state: *State, index: u8) void {
+    const slot = &state.memory.connections[index];
+    assert(!slot.is_canceler);
+    const settings = &slot.connection.settings;
+    if (state.config.require == .primary and (settings.is_standby or settings.is_read_only)) {
+        fail_start(state, slot, .not_primary);
+        return slot.connection.close(.closed);
+    }
+    free_room(state, slot);
+    slot.is_ready = true;
+    slot.limit_ns = never;
+    slot.idle_since_ns = state.now.monotonic_ns;
+    const age_ns = state.config.connection_age_ns;
+    const jitter_ns = state.crypto.random.int(u64) % (age_ns / constants.age_jitter_divisor + 1);
+    slot.retire_at_ns = state.now.monotonic_ns +| (age_ns - jitter_ns);
+    state.last_failure = null;
+    state.reconnect.succeed();
+}
+
+/// The session is over, and each of its requests has its end.
+pub fn on_closed(state: *State, index: u8, closed: *const connection.Closed) void {
+    const slot = &state.memory.connections[index];
+    slot.has_session = false;
+    slot.stop_at_ns = never;
+    slot.own = .none;
+    slot.owes_rollback = false;
+    slot.is_cancel_over = !slot.connection.has_asked or (closed.cause == .ended and !slot.has_failed);
+    assert(slot.cancel != .wanted);
+    // A cancel names one session, so it can not hit the next one. This slot does not wait for it.
+    if (slot.cancel == .carried_by) state.memory.connections[slot.cancel.carried_by].cancels = null;
+    slot.cancel = .none;
+    if (slot.transaction) |owner| {
+        slot.transaction = null;
+        const transaction = &state.memory.requests[owner];
+        transaction.connection = null;
+        stop.lose_transaction(state, transaction, .connection);
+    }
+    if (slot.is_ready) {
+        slot.is_ready = false;
+        if (closed.cause != .closed) state.reconnect.lose(state.crypto.random.int(u64), state.now.monotonic_ns);
+    } else if (closed.cause != .closed) {
+        fail_start(state, slot, cause_of(closed.cause));
+        if (!slot.is_canceler) keep_reason(state, slot, closed);
+    }
+    slot.start_closing(state.now.monotonic_ns);
+}
+
+fn keep_reason(state: *State, slot: *const ConnectionSlot, closed: *const connection.Closed) void {
+    const last = if (state.last_failure) |*last| last else return;
+    last.tls = closed.tls;
+    last.has_error = closed.server != null;
+    if (last.has_error) state.last_error = slot.connection.server_error;
+}
+
+fn cause_of(cause: connection.CloseCause) ConnectCause {
+    return switch (cause) {
+        .ended => .ended,
+        .server => .server,
+        .protocol, .encoding, .unusable => .protocol,
+        .authentication => .authentication,
+        .version => .version,
+        .tls_refused => .tls_refused,
+        .tls => .tls,
+        .deadline => .timeout,
+        .closed => unreachable,
+    };
+}
+
+/// What the connection waits for did not come in time.
+pub fn on_limit(state: *State, index: u8) void {
+    const slot = &state.memory.connections[index];
+    switch (slot.phase) {
+        .closed => unreachable,
+        .resolving => fail_start(state, slot, .resolve),
+        .connecting => {
+            if (slot.address + 1 == slot.address_count) return fail_start(state, slot, .connect);
+            slot.address += 1;
+            slot.tries_next_address = true;
+            slot.start_closing(state.now.monotonic_ns);
+        },
+        .open => {
+            slot.limit_ns = never;
+            slot.close(.deadline, state.now.monotonic_ns);
+        },
+        // The close goes out with the next operations.
+        .closing => {},
+    }
+}
+
+/// Starts the cancels that connections want, and ends those that nobody needs any more.
+pub fn run_cancels(state: *State) void {
+    const connections = state.memory.connections;
+    const sessions = state.sessions().len;
+    for (connections[sessions..], sessions..) |*slot, index| {
+        follow_cancel(state, slot);
+        if (slot.is_free()) start_cancel(state, @intCast(index));
+    }
+}
+
+fn start_cancel(state: *State, index: u8) void {
+    const slot = &state.memory.connections[index];
+    assert(slot.is_free() and slot.cancels == null);
+    if (state.is_closing) return;
+    const target = for (state.sessions(), 0..) |*target, target_index| {
+        if (target.cancel == .wanted) break target_index;
+    } else return;
+    const canceled = &state.memory.connections[target];
+    slot.reset();
+    const handshakes = state.memory.rooms.len - state.memory.cancels;
+    slot.room = @intCast(handshakes + index - state.sessions().len);
+    slot.is_canceler = true;
+    slot.cancels = @intCast(target);
+    canceled.cancel = .{ .carried_by = index };
+    start(state, slot, canceled.endpoint);
+    // The server of this name can have more than one address, and only one of them has the session.
+    slot.addresses[0] = canceled.current_address();
+    slot.address_count = 1;
+    slot.phase = .connecting;
+}
+
+fn follow_cancel(state: *State, slot: *ConnectionSlot) void {
+    const target: ?*ConnectionSlot = if (slot.cancels) |index| &state.memory.connections[index] else null;
+    if (slot.is_free()) {
+        const canceled = target orelse return;
+        // A cancel that can still act could hit what the session runs next.
+        if (!slot.is_cancel_over) canceled.is_retired = true;
+        canceled.cancel = .none;
+        slot.cancels = null;
+        return;
+    }
+    const is_needed = if (target) |canceled| canceled.running_count > 0 else false;
+    if (!is_needed and !slot.connection.has_asked) end_connection(state, slot);
+}
+
+fn end_connection(state: *State, slot: *ConnectionSlot) void {
+    switch (slot.phase) {
+        .closed, .closing => {},
+        .resolving, .connecting => slot.start_closing(state.now.monotonic_ns),
+        .open => slot.close(.closed, state.now.monotonic_ns),
+    }
+}
+
+/// Ends each connection of a pool that closes.
+pub fn close_all(state: *State) void {
+    for (state.memory.connections) |*slot| {
+        slot.paused_by = null;
+        slot.tries_next_address = false;
+        end_connection(state, slot);
+    }
+}

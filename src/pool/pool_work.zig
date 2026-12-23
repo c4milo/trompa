@@ -1,0 +1,284 @@
+//! How a pool gives requests to its connections, and what it makes of their events (docs/design.md §6, §7 and §9).
+const std = @import("std");
+const assert = std.debug.assert;
+const connection_module = @import("connection");
+const core = @import("core");
+const connect = @import("pool_connect.zig");
+const connection_slot = @import("connection_slot.zig");
+const event_module = @import("event.zig");
+const limits = @import("limits.zig");
+const request_slot = @import("request_slot.zig");
+const stop = @import("pool_stop.zig");
+const ConnectionSlot = connection_slot.ConnectionSlot;
+const Event = event_module.Event;
+const Index = request_slot.Index;
+const RequestSlot = request_slot.RequestSlot;
+const State = @import("pool_state.zig").State;
+const never = request_slot.never;
+
+const probe: connection_module.Request = .{ .kind = .probe };
+const rollback: connection_module.Request = .{ .kind = .rollback, .is_in_transaction = true };
+
+/// Whether nothing runs on the connection, and nothing can still hit what runs next. So it can take a request from
+/// the queue.
+pub fn is_available(slot: *const ConnectionSlot) bool {
+    return can_work(slot) and slot.transaction == null and slot.own == .none and slot.running_count == 0;
+}
+
+/// Whether the connection can take one more request of its own transaction. A cancel that is on its way could
+/// hit it.
+fn can_work(slot: *const ConnectionSlot) bool {
+    return slot.phase == .open and slot.is_ready and slot.connection.phase == .ready and slot.cancel == .none and slot.stop_at_ns == never;
+}
+
+/// Gives each connection what it can take.
+pub fn dispatch(state: *State) void {
+    if (state.is_closing) return;
+    for (state.sessions(), 0..) |*slot, index| {
+        if (!can_work(slot)) continue;
+        if (slot.owes_rollback) {
+            if (slot.connection.is_idle()) submit_own(state, slot, .rollback, &rollback, state.config.cancel_wait_ns);
+        } else if (slot.transaction) |owner| {
+            serve_transaction(state, @intCast(index), owner);
+        } else if (is_available(slot)) {
+            give_work(state, @intCast(index));
+        }
+    }
+}
+
+fn give_work(state: *State, index: u8) void {
+    const slot = &state.memory.connections[index];
+    assert(!slot.owes_rollback and slot.connection.is_idle());
+    const now_ns = state.now.monotonic_ns;
+    if (slot.is_retired or now_ns >= slot.retire_at_ns) return slot.close(.closed, now_ns);
+    const request = state.queue.pop(state.memory.requests) orelse {
+        if (now_ns >= slot.idle_since_ns +| state.config.idle_probe_ns) submit_own(state, slot, .probe, &probe, state.config.probe_wait_ns);
+        return;
+    };
+    const next = &state.memory.requests[request];
+    next.connection = index;
+    if (next.is_transaction()) {
+        next.transaction.is_queued = false;
+        slot.transaction = request;
+        return serve_transaction(state, index, request);
+    }
+    next.phase = .sent;
+    start_running(slot, &.{request}, false);
+    slot.connection.submit(&next.request);
+}
+
+fn start_running(slot: *ConnectionSlot, requests: []const Index, is_bundle: bool) void {
+    assert(slot.running_count == 0);
+    @memcpy(slot.running[0..requests.len], requests);
+    slot.running_count = @intCast(requests.len);
+    slot.ended_count = 0;
+    slot.is_bundle = is_bundle;
+}
+
+/// Submits a request of the pool, which must end in `wait_ns`.
+fn submit_own(state: *State, slot: *ConnectionSlot, own: @FieldType(ConnectionSlot, "own"), request: *const connection_module.Request, wait_ns: u64) void {
+    slot.own = own;
+    slot.limit_ns = state.now.monotonic_ns +| wait_ns;
+    slot.connection.submit(request);
+}
+
+/// Sends the statements that wait, and then the end of the transaction. Statements that arrive while others run
+/// wait for those, because the server must run none after one that fails.
+fn serve_transaction(state: *State, index: u8, owner: Index) void {
+    const slot = &state.memory.connections[index];
+    const transaction = &state.memory.requests[owner].transaction;
+    if (slot.running_count == 0 and !transaction.waiting.is_empty()) submit_bundle(state, index, owner);
+    const is_end_due = state.memory.requests[owner].phase == .ending and transaction.waiting.is_empty();
+    if (!is_end_due or slot.is_end_sent) return;
+    slot.is_end_sent = true;
+    state.memory.requests[owner].phase = .sent;
+    if (transaction.is_spoiled) slot.connection.spoil();
+    slot.connection.submit(&state.memory.requests[owner].request);
+}
+
+/// The statements share one Sync. So when BEGIN or one of them fails, the server runs none of those behind it.
+fn submit_bundle(state: *State, index: u8, owner: Index) void {
+    const slot = &state.memory.connections[index];
+    const transaction = &state.memory.requests[owner].transaction;
+    var requests: [connection_module.limits.batch_statements_max]Index = undefined;
+    var count: usize = 0;
+    for (&requests, &slot.bundle_parts) |*request, *part| {
+        request.* = transaction.waiting.first orelse break;
+        const statement = &state.memory.requests[request.*];
+        stop.leave_queue(state, statement);
+        statement.phase = .sent;
+        statement.connection = index;
+        part.* = statement.parts[0];
+        count += 1;
+    }
+    start_running(slot, requests[0..count], true);
+    slot.bundle = .{
+        .kind = .statements,
+        .is_in_transaction = true,
+        .is_bundle = true,
+        .begin = if (transaction.is_begun) null else transaction.begin,
+        .parts = slot.bundle_parts[0..count],
+    };
+    transaction.is_begun = true;
+    slot.connection.submit(&slot.bundle);
+}
+
+/// Reads what the server sent, up to the next event for the program.
+pub fn advance(state: *State, index: u8) void {
+    const slot = &state.memory.connections[index];
+    if (can_read(slot)) read_events(state, index);
+    if (slot.phase == .open and (!slot.has_session or slot.connection.is_closing())) slot.start_closing(state.now.monotonic_ns);
+    if (slot.phase == .closed) connect.free_room(state, slot);
+}
+
+/// The program takes each event before the next one, and it asks for the rows of a manual flow. A receive can be on its
+/// way: it writes behind what the connection reads.
+fn can_read(slot: *const ConnectionSlot) bool {
+    return slot.has_session and slot.stash == null and slot.paused_by == null;
+}
+
+fn read_events(state: *State, index: u8) void {
+    const slot = &state.memory.connections[index];
+    // Each event takes a message at least, or it ends a request, a part of one or the connection.
+    for (0..slot.input.len + limits.connection_requests_max + 1) |_| {
+        const event = slot.connection.next() orelse return;
+        on_event(state, index, &event);
+        if (slot.stash != null or !slot.has_session) return;
+    }
+    unreachable;
+}
+
+fn on_event(state: *State, index: u8, event: *const connection_module.Event) void {
+    switch (event.*) {
+        .started => connect.on_started(state, index),
+        .rows => |*rows| on_rows(state, index, rows),
+        .part_ended => |*ended| on_part_ended(state, index, ended),
+        .ended => |*ended| on_ended(state, index, ended),
+        .closed => |*closed| connect.on_closed(state, index, closed),
+    }
+}
+
+fn on_rows(state: *State, index: u8, rows: *const connection_module.Rows) void {
+    const slot = &state.memory.connections[index];
+    const request = slot.running[if (slot.is_bundle) rows.part else 0];
+    const running = &state.memory.requests[request];
+    if (running.stop != null) {
+        running.has_lost_rows = true;
+        return;
+    }
+    const part = if (slot.is_bundle) 0 else rows.part;
+    slot.rows = .{
+        .part = part,
+        .statement = switch (running.parts[part].statement) {
+            .declared => |statement| &state.memory.statements[statement],
+            .dynamic => null,
+        },
+        .rows = rows.*,
+    };
+    slot.stash = .{ .request = request, .is_final = false, .order = state.next_order(), .event = .{ .handle = @enumFromInt(running.id), .token = running.token, .kind = .{ .rows = &slot.rows } } };
+}
+
+fn on_part_ended(state: *State, index: u8, ended: *const connection_module.PartEnded) void {
+    const slot = &state.memory.connections[index];
+    assert(ended.part == slot.ended_count and ended.part < slot.running_count);
+    const request = slot.running[ended.part];
+    slot.ended_count += 1;
+    give_end(state, index, request, if (ended.cause orelse cause_of_lost_rows(&state.memory.requests[request])) |cause|
+        .{ .failed = .{ .cause = cause, .outcome = .in_transaction, .server = null } }
+    else
+        .{ .done = .{ .outcome = .in_transaction, .rows_affected = ended.rows, .warning = ended.warning } });
+}
+
+/// Keeps the final event of a request until the program takes it.
+fn give_end(state: *State, index: u8, request: Index, kind: Event.Kind) void {
+    const ended = &state.memory.requests[request];
+    const slot = &state.memory.connections[index];
+    assert(ended.phase == .sent and slot.stash == null);
+    ended.phase = .ended;
+    slot.stash = .{ .request = request, .is_final = true, .order = state.next_order(), .event = .{ .handle = @enumFromInt(ended.id), .token = ended.token, .kind = kind } };
+}
+
+fn on_ended(state: *State, index: u8, ended: *const connection_module.Ended) void {
+    const slot = &state.memory.connections[index];
+    if (slot.own != .none) {
+        if (slot.own == .rollback) slot.owes_rollback = false;
+        slot.own = .none;
+        slot.limit_ns = never;
+    } else if (slot.running_count > 0) {
+        end_running(state, index, ended);
+    } else {
+        end_transaction(state, index, ended);
+    }
+    if (slot.running_count > 0) return;
+    if (slot.cancel == .wanted) slot.cancel = .none;
+    // The end of a transaction can still run, and it can be late itself.
+    if (slot.is_end_sent and state.memory.requests[slot.transaction.?].stop != null) return;
+    slot.stop_at_ns = never;
+    slot.idle_since_ns = state.now.monotonic_ns;
+}
+
+/// The end of one request, or of the statements of a transaction that have none of their own.
+fn end_running(state: *State, index: u8, ended: *const connection_module.Ended) void {
+    const slot = &state.memory.connections[index];
+    const running = slot.running[slot.ended_count..slot.running_count];
+    const failed = if (slot.is_bundle) @max(ended.part, slot.ended_count) - slot.ended_count else 0;
+    slot.running_count = 0;
+    slot.ended_count = 0;
+    retire_standby(state, slot, ended);
+    if (failed < running.len) give_end(state, index, running[failed], kind_of(&state.memory.requests[running[failed]], ended));
+    if (slot.is_bundle) if (ended.cause) |cause| end_bundle(state, slot, running, failed, cause, ended.outcome);
+}
+
+/// The other statements of a bundle end when one of them fails, or the connection.
+fn end_bundle(state: *State, slot: *ConnectionSlot, running: []const Index, failed: usize, cause: core.Cause, outcome: core.Outcome) void {
+    const is_lost = slot.connection.is_closing();
+    const other: core.Cause = if (!is_lost) .transaction_aborted else if (cause == .closed) .closed else .connection;
+    for (running, 0..) |request, offset| {
+        if (offset != failed) state.end_request(request, state.memory.requests[request].stop orelse other, outcome);
+    }
+    // The end of the connection says more of those that wait.
+    const owner = slot.transaction orelse return;
+    if (!is_lost) stop.spoil(state, &state.memory.requests[owner]);
+}
+
+fn end_transaction(state: *State, index: u8, ended: *const connection_module.Ended) void {
+    const slot = &state.memory.connections[index];
+    assert(slot.is_end_sent);
+    const owner = slot.transaction.?;
+    const transaction = &state.memory.requests[owner];
+    slot.is_end_sent = false;
+    slot.transaction = null;
+    transaction.connection = null;
+    if (!transaction.transaction.is_silent) return give_end(state, index, owner, kind_of(transaction, ended));
+    transaction.phase = .ended;
+    state.free(owner);
+}
+
+fn kind_of(request: *const RequestSlot, ended: *const connection_module.Ended) Event.Kind {
+    const cause = ended.cause orelse cause_of_lost_rows(request) orelse
+        return .{ .done = .{ .outcome = ended.outcome, .rows_affected = ended.rows, .warning = ended.warning } };
+    return .{ .failed = .{ .cause = cause_of(request, cause, ended), .outcome = ended.outcome, .server = if (ended.server) |server| server else null } };
+}
+
+/// The server ended the request before the pool could stop it, but the program does not have all rows.
+fn cause_of_lost_rows(request: *const RequestSlot) ?core.Cause {
+    return if (request.has_lost_rows) request.stop.? else null;
+}
+
+/// A request that the pool stopped fails for that reason, unless the server had another one.
+fn cause_of(request: *const RequestSlot, cause: core.Cause, ended: *const connection_module.Ended) core.Cause {
+    const reason = request.stop orelse return if (cause == .deadline) .connection else cause;
+    return switch (cause) {
+        .server => if (ended.server.?.sqlstate == .query_canceled) reason else cause,
+        .connection, .deadline, .transaction_aborted => reason,
+        .canceled, .type_mismatch, .row_too_large, .transaction_left_open, .copy, .protocol, .closed => cause,
+    };
+}
+
+/// A primary that became a standby refuses each write. The pool then looks for the new primary.
+fn retire_standby(state: *State, slot: *ConnectionSlot, ended: *const connection_module.Ended) void {
+    const server = if (ended.server) |*server| server else return;
+    if (server.sqlstate != .read_only_sql_transaction or state.config.require != .primary) return;
+    if (slot.transaction) |owner| if (state.memory.requests[owner].transaction.is_read_only) return;
+    slot.is_retired = true;
+}

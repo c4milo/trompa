@@ -1,0 +1,17 @@
+//! pool_test: the tests of `pool` against simulated servers on a simulated network (docs/design.md §13).
+const std = @import("std");
+const pool = @import("pool");
+
+pub const random = @import("pool_random_test.zig");
+
+test "each call of a pool compiles" {
+    std.testing.refAllDecls(pool.Pool(.{}));
+}
+
+test {
+    _ = random;
+    _ = @import("pool_rules_test.zig");
+    _ = @import("pool_connect_test.zig");
+    _ = @import("pool_stop_test.zig");
+    _ = @import("pool_close_test.zig");
+}

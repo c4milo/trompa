@@ -10,10 +10,13 @@ pub const Graph = struct {
     scram: *std.Build.Module,
     tls: *std.Build.Module,
     connection: *std.Build.Module,
+    pool: *std.Build.Module,
     /// The simulated server, for tests alone. No other module imports it.
     sim: *std.Build.Module,
     /// The tests of `connection` against the simulated server.
     connection_test: *std.Build.Module,
+    /// The tests of `pool` against simulated servers on a simulated network.
+    pool_test: *std.Build.Module,
     trompa: *std.Build.Module,
 };
 
@@ -43,6 +46,10 @@ pub fn create(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     connection.addImport("value", value);
     connection.addImport("scram", scram);
     connection.addImport("tls", tls);
+    const pool = create_module(b, target, optimize, "src/pool/pool.zig");
+    inline for (.{ .{ "core", core }, .{ "wire", wire }, .{ "value", value }, .{ "scram", scram }, .{ "tls", tls }, .{ "stdx", stdx(b, target, optimize) }, .{ "connection", connection } }) |import| {
+        pool.addImport(import[0], import[1]);
+    }
     const sim = create_module(b, target, optimize, "src/sim/sim.zig");
     sim.addImport("core", core);
     sim.addImport("wire", wire);
@@ -51,11 +58,17 @@ pub fn create(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     inline for (.{ .{ "core", core }, .{ "wire", wire }, .{ "value", value }, .{ "scram", scram }, .{ "tls", tls }, .{ "stdx", stdx(b, target, optimize) }, .{ "connection", connection }, .{ "sim", sim } }) |import| {
         connection_test.addImport(import[0], import[1]);
     }
+    const pool_test = create_module(b, target, optimize, "src/pool_test/pool_test.zig");
+    inline for (.{ .{ "core", core }, .{ "value", value }, .{ "tls", tls }, .{ "stdx", stdx(b, target, optimize) }, .{ "pool", pool }, .{ "sim", sim } }) |import| {
+        pool_test.addImport(import[0], import[1]);
+    }
     const trompa = create_module(b, target, optimize, "src/trompa.zig");
     trompa.addImport("connection", connection);
     trompa.addImport("core", core);
+    trompa.addImport("pool", pool);
+    trompa.addImport("tls", tls);
     trompa.addImport("value", value);
-    return .{ .core = core, .wire = wire, .value = value, .scram = scram, .tls = tls, .connection = connection, .sim = sim, .connection_test = connection_test, .trompa = trompa };
+    return .{ .core = core, .wire = wire, .value = value, .scram = scram, .tls = tls, .connection = connection, .pool = pool, .sim = sim, .connection_test = connection_test, .pool_test = pool_test, .trompa = trompa };
 }
 
 /// The one module of stdx. The options are those that colibri passes. Zig then builds one stdx for a

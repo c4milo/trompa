@@ -5,6 +5,7 @@
 //! - `zig build test-<module>` runs the tests of one module alone. A mutation is measured against it.
 //! - `zig build lint` scores each function's cognitive complexity and runs the rules of tools/lint.
 //! - `zig build fuzz` gives the decoder broken messages.
+//! - `zig build fuzz-connection` and `zig build fuzz-pool` run random sessions and random programs.
 //! - `zig build verify` proves the sapo proofs of spec/sapo.
 //! - `zig build lint-commits` checks the commit messages that this branch adds, and `zig build hooks`
 //!   makes git run that check before each push.

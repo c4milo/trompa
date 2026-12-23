@@ -5,6 +5,7 @@ pub const limits = @import("limits.zig");
 
 const stdx = @import("stdx");
 const array = @import("array.zig");
+const field = @import("field.zig");
 const scalar = @import("scalar.zig");
 const statement = @import("statement.zig");
 
@@ -16,7 +17,9 @@ pub const Uuid = @import("uuid.zig").Uuid;
 
 pub const Statement = statement.Statement;
 pub const Description = statement.Description;
-pub const Field = @import("field.zig").Field;
+pub const Field = field.Field;
+pub const column_type_ids = field.column_type_ids;
+pub const read_column = field.read_column;
 pub const TypeId = @import("type_id.zig").TypeId;
 pub const controls_transaction = @import("transaction_control.zig").controls_transaction;
 pub const Value = @import("dynamic_value.zig").Value;

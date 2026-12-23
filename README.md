@@ -4,8 +4,8 @@ trompa is a PostgreSQL client library for Zig 0.16. It is for a program that run
 query never blocks the loop, and its result arrives as an event.
 
 **Status: under construction.** The design is complete, and the code follows its build plan. The
-codec, the types, and one connection with TLS and SCRAM are done. The pool comes next. There is no client to
-use yet, and no release.
+codec, the types, one connection with TLS and SCRAM, and the pool are done. The layer that opens the sockets
+comes next. There is no client to use yet, and no release.
 
 What the design holds:
 

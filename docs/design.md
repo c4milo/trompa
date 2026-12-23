@@ -168,8 +168,20 @@ const Advance = trompa.Statement(
 `submit_script` sends several statements, separated by semicolons, through the simple query protocol. It
 takes no parameters and gives no rows. It is for schema migrations.
 
-SQL that is known only at run time goes through `submit_dynamic`, with a slice of `trompa.Value`. The
-reader then takes a column by its index, as `rows.get(i64, 0)`. It is never prepared by name.
+SQL that is known only at run time goes through `submit_dynamic`, with a slice of `trompa.Value`. It is
+never prepared by name.
+
+A `rows` event is read with `rows.next(Advance)`, which gives the next row of that statement, or null after
+the last one. For SQL that is known only at run time, `rows.advance()` goes to the next row, and
+`rows.get(i64, 0)` reads a column by its index. `rows.part` says which statement of a batch gave the rows. A
+batch is a tuple of pairs:
+
+```zig
+const handle = try pool.submit_batch(.{
+    .{ Advance, .{ .id = id, .expected = 4 } },
+    .{ AddEntry, .{ .counter = id } },
+}, &.{ .deadline_ns = deadline_ns }, now_ns);
+```
 
 ### The pool
 
@@ -203,6 +215,13 @@ pub const RequestOptions = struct {
     token: u64 = 0,            // the caller's own value, which every event of the request carries
     deadline_ns: u64,          // absolute and monotonic; there is no default
     flow: Flow = .automatic,
+};
+
+pub const BeginOptions = struct {
+    deadline_ns: u64,          // of the whole transaction
+    isolation: enum { default, read_committed, repeatable_read, serializable } = .default,
+    is_read_only: bool = false,
+    is_deferrable: bool = false,
 };
 ```
 
@@ -245,6 +264,9 @@ pub const Cause = enum {
    until `more`. Other connections run on. The query's deadline still counts.
 6. The caller finds the end of a statement in the final event alone. A row count is not proof of a
    commit (§7).
+7. Events come in the order in which they happened, over all connections.
+8. A handle from `commit` or `rollback` has one event, its final one. `abandon` gives no handle and no
+   event. Each transaction needs one of the three calls, also after it was lost.
 
 An HTTP handler fits these rules: it submits with its call's token and returns. The program's loop
 takes each event and gives it to the waiting call by that token.
@@ -266,13 +288,31 @@ The pool asks for I/O with values, so another loop, or a test, can run it:
 
 ```zig
 pub fn turn(pool, now: Now, operations: []Operation) usize; // what the pool needs done now
-pub fn complete(pool, id: OperationId, result: Result, now: Now) void;
-pub fn deadline(pool) ?u64;                                 // when the next `turn` has work
+pub fn complete(pool, id: OperationId, result: *const Result, now: Now) void;
+pub fn deadline(pool) ?u64;                                 // when `take` or `turn` has something next
 
 pub const Operation = struct { id: OperationId, kind: union(enum) {
-    resolve: []const u8, connect: Address, receive: []u8, send: []const u8, close,
+    resolve: []const u8,
+    connect: struct { address: Address, port: u16 },
+    receive: []u8,
+    send: []const u8,
+    close,
 } };
+pub const Result = union(enum) {
+    resolved: []const Address, connected, received: usize, sent: usize, closed, failed,
+};
 ```
+
+The caller keeps these rules:
+
+1. It takes events until `take` gives null. Then it calls `turn` and starts each operation.
+2. It then waits for the end of an operation, up to the time of `deadline`. When that time has passed, it
+   goes on at once. A null says that nothing comes by itself.
+3. It calls `complete` once for each operation, with how it ended. A `send` can end with a part of its bytes.
+4. A `close` ends each other operation of its connection. Their results come first, and that of the `close`
+   comes last.
+5. The memory of a `receive` or a `send` stays where it is until its `complete`.
+6. After `close`, it goes on until `closed` is true.
 
 `Now` holds the monotonic time, and the wall clock for the certificate's dates. `trompa_rotor.Driver`
 maps each operation to rotor and each event back. It has five calls: `init`, `apply`, `drive`,
@@ -753,7 +793,8 @@ Rules:
    fails, the server then skips the statements. A BEGIN in a query of its own could fail, and each
    statement after it would commit by itself.
 10. The requests of one transaction can go out together. A request that waits for its types holds back
-    those behind it. No request goes out behind one that belongs to another transaction.
+    those behind it. No request goes out behind one that belongs to another transaction. Statements that
+    wait together, up to `batch_statements_max` of them, share one Sync, and each has its own end.
 11. A COPY from the client makes the server drop each Sync until the refusal. So a refusal carries a Sync of
     its own when that of the request is out. When another message of the request reaches the server before
     the refusal, the server ends the session.
@@ -761,6 +802,10 @@ Rules:
 13. A connection that closes says so when it can: `Terminate` from an idle session, then the end of the TLS
     session, or the alert that says why TLS failed. When a part of a request waits for the socket, nothing
     more goes out. The rest of that request could commit it.
+
+14. When a statement of a transaction does not run, no other one of it can commit. Its statements that wait
+    end with `transaction_aborted` and no round trip, and its commit goes out as a ROLLBACK. The server knows
+    nothing of a statement with a wrong type, so it would commit the others.
 
 One request: `queued`, then `sent`, then `ending`, then `ended` when `take` hands over its final event.
 Its slot is free at the `take` after that one.
@@ -789,6 +834,10 @@ A script is one request too. It ends as a statement does, with three differences
 | It left a transaction open | `not_committed`, cause `transaction_left_open`, and the connection closes |
 
 ROLLBACK and a probe change nothing, so they are `not_committed` at each end.
+
+`failed` and `committed` can come together. A deadline or a cancel makes the pool drop the rows that the
+program has not taken. When the statement commits all the same, its final event is `failed` with the cause of
+the stop, because rows are missing, and its outcome is `committed`.
 
 The facts behind the table, each from PostgreSQL's source or its documentation:
 
@@ -845,21 +894,28 @@ Rules:
 - **A COMMIT is never canceled on the server.** After COMMIT is sent, the pool sends no
   `CancelRequest`. It waits until `cancel_wait_ns` and then reports `unknown`. A cancel there could
   only end the wait for a standby.
-- A cancel of one statement of a transaction ends the transaction, because PostgreSQL aborts it.
+- A cancel of one statement of a transaction ends the transaction, because PostgreSQL aborts it. The
+  statements that went out with it end with the same cause.
+- A `CancelRequest` goes to the address that has the session, and not to another address of the same name.
+- **A cancel that can still act is a danger.** When its connection fails, nobody knows whether the server has
+  it. The pool then closes the connection that it names, after the requests there have ended.
 - A cancel of a single statement can meet its commit. The event then says `committed`.
-- A transaction has a deadline of its own, from `begin`. When it passes, the pool rolls back.
+- A transaction has a deadline of its own, from `begin`. When it passes, the pool rolls back. The program
+  still ends the transaction: `commit` then fails with the cause, and `rollback` is done.
 
 ## 9. The pool
 
 - **Size.** `connections` and `requests` are fixed. A request waits in one queue, in order of arrival,
-  and `submit` returns `error.QueueFull` when no slot is free.
+  and `submit` returns `error.QueueFull` when no slot is free. The pool opens each connection at the start,
+  and keeps it open. `handshakes` bounds how many log in at one time.
 - **One request at a time.** A connection runs one request, one batch or one transaction. §15
   decision 6 says why independent requests do not share one.
 - **Batches.** `submit_batch` sends several statements with one Sync, in one round trip. They commit
   together or not at all, and one handle covers them. Each `rows` event says which statement it is of.
 - **Transactions.** `begin` takes no round trip: BEGIN goes out with the first statement. Statements
   that are submitted together go out together. `begin` also reserves the slot of the commit or the
-  rollback, so neither can fail for want of a slot.
+  rollback, so neither can fail for want of a slot. A transaction joins the queue at its first statement. One
+  with no statement ends without a round trip.
 - **Health.** The receive of §6 rule 1 sees a connection that the server ended. For a network that
   drops packets in silence, an idle connection sends a Sync every `idle_probe_ns` and must get
   `ReadyForQuery` in `probe_wait_ns`. A probe runs no SQL.
@@ -867,16 +923,21 @@ Rules:
   do not reconnect together.
 - **Reconnect.** After a failure the pool waits a random time up to a bound that doubles from
   `backoff_ns_min` to `backoff_ns_max`. It resolves the name again each time. A request that waits
-  keeps its place until its deadline.
-- **Failover.** `Config.endpoints` holds up to `endpoints_max`, tried in order. With
+  keeps its place until its deadline. While no server takes a session, one connection tries at a time. A
+  session that is lost waits up to `backoff_ns_min`, so that all of them do not return together.
+- **Failover.** `Config.endpoints` holds up to `endpoints_max`, tried in order. The pool stays with the one
+  that worked last, and it tries each of them before it waits. With
   `require = .primary`, the default, the pool refuses a server that reports `in_hot_standby` or
   `default_transaction_read_only` as on. Both are in the greeting, so the check costs no round trip. A
-  SQLSTATE of `read_only_sql_transaction` closes that connection too.
+  SQLSTATE of `read_only_sql_transaction` closes that connection too, unless the transaction asked for
+  read only.
 - **Stale statements.** After "cached plan must not change result type" (`0A000`) or an unknown
   statement (`26000`), the connection forgets that statement. The request still fails, and the next
   use prepares it again.
 - **Session state.** The pool does not reset a session. A program uses `SET LOCAL` in a transaction,
   and not `SET`.
+- **The end.** `close` ends each request at once, with the cause `closed` and the outcome of §7. An idle
+  session says goodbye, for `farewell_ns_max` at most.
 - **A deadlock that the pool cannot see.** A caller that holds a transaction and waits for a request
   outside it can wait for its own connection. The deadline ends it.
 
@@ -930,7 +991,7 @@ trust, and libpq takes it. Such a server needs a new certificate.
 - The key is derived in steps of `step_iterations_max` iterations, about 0.25 ms each on the machine
   of §2. The loop serves other work between two steps.
 - The pool keeps the client's and the server's key for one salt and count, not the password's own
-  derived key. A reconnect then costs no PBKDF2. `set_password` and `deinit` wipe them.
+  derived key. A reconnect then costs no PBKDF2. `set_password` and `close` wipe them.
 - A password must be ASCII without control characters (§16 ruling 4).
 
 ## 11. Types
@@ -985,8 +1046,10 @@ measured, unless the reason says otherwise.
 | `flight_bytes_max` | 2,421 | the client's first message with the longest name; the output has this room |
 | `output_bytes` | 32,768, option | one sealed write; a longer request takes several, but it holds the longest statement, sealed |
 | `statement_overhead_bytes_max` | 512 | what a statement needs in the output beside its SQL and its parameters |
-| `handshakes` | 2, option | TLS handshakes at one time, which share 40 KiB of room each |
-| `cancels` | 1, option | `CancelRequest` connections at one time; others wait |
+| `handshakes` | 2, option | logins at one time, with 40 KiB of room each |
+| `cancels` | 1, option | `CancelRequest` connections at one time, at most 8; others wait |
+| `cancel_message_bytes_max` | 1,024 | what such a connection sends and receives beside its handshake |
+| `begin_bytes_max` | 80 | the longest BEGIN |
 | `endpoints_max` | 8 | |
 | `addresses_max` | 16 | cocuyo's own limit for one name |
 | `host_bytes_max` | 253 | the longest DNS name in text |
@@ -1003,12 +1066,21 @@ measured, unless the reason says otherwise.
 | `idle_probe_ns`, `probe_wait_ns` | 30 s and 5 s, options | |
 | `connection_age_ns` | 30 min, option | less up to a tenth, at random |
 | `backoff_ns_min`, `_max` | 100 ms and 10 s, options | |
-| `operations_per_turn_max` | 3 for each connection | a receive, a send and a close |
+| `farewell_ns_max` | 1 s | how long the last words of a connection wait for the socket |
+| `backoff_doublings_max` | 32 | `backoff_ns_max` stops the wait earlier |
+| `operations_per_connection_max` | 3 | a receive, a send and a close |
 
-**Memory at the defaults, computed.** One connection takes 24,208 bytes for the TLS session (measured),
-82,181 for input and 32,768 for output: about 136 KiB. Eight take 1.07 MiB. The request slots take
-512 KiB, the handshake rooms 80 KiB, and the cancel connection about 50 KiB. The pool is about
-1.7 MiB.
+**Memory at the defaults, measured.** `Pool(.{})` takes 2,039,168 bytes, which is 1.94 MiB:
+
+| Part | Bytes for each | Count | Bytes |
+| --- | --- | --- | --- |
+| A connection's input, for a message and a record | 82,181 | 8 | 657,448 |
+| A connection's output | 32,768 | 8 | 262,144 |
+| A connection's state, with 24,208 for its TLS session | 40,992 | 9 | 368,928 |
+| The room of a handshake | 40,960 | 3 | 122,880 |
+| A request and its parameters | 9,384 | 64 | 600,576 |
+| The input and the output of the connection for a cancel | 21,114 | 1 | 21,114 |
+| The rest of the pool | | | 6,078 |
 
 TLS opens a record where it lies in the input buffer. The plaintext then moves down to join the part
 of the message before it. That is one copy for each byte, and rows are read in place after it.
@@ -1026,6 +1098,11 @@ of the message before it. That is one copy for each byte, and rows are read in p
 - **Every byte.** Each script runs once for each position in the stream, cut there into two reads. It
   runs again with the stream ended there. The simulated server knows whether it committed, and the
   test compares that with the outcome of §7. `unknown` is allowed, and a false claim is not.
+- **Random programs.** A simulated network joins a pool to three simulated servers, over TLS or not. It
+  gives each piece of the stream a time of its own. Connections are refused, streams go silent, servers
+  crash and come back, and a cancel can act late. From each seed, a program submits, cancels, pauses and
+  ends transactions at random. A ledger holds each claim of an event against what the servers committed.
+  The network also refuses work that a driver would start late, because `deadline` did not say so.
 - **Fuzz.** The decoder of `wire` takes any bytes, and so do the array and SCRAM parsers. Nothing may
   halt, and nothing may read past its input. A seed corpus holds one of each message.
 - **Mutations.** Each check has a mutation that breaks it and a test that fails, in
@@ -1106,7 +1183,8 @@ Each step ends when its gate passes. `zig build test` runs the lint first in eve
    certificate of a table is refused. Done on 2026-12-23. It also logged in to a PostgreSQL 16 server, with
    the login bound to certificates of each kind. That server has no direct TLS, so step 10 checks it.
 8. **`pool`.** The queue, transactions, deadlines, cancel, probes, backoff and endpoints. Gate: random
-   scripts from 10,000 seeds keep the rules of §4 and §7.
+   scripts from 10,000 seeds keep the rules of §4 and §7. Done on 2026-12-23. The pool has no driver yet, so
+   a program cannot use it before step 9.
 9. **`trompa_rotor`.** The driver, with cocuyo for names. Gate: the three examples run against a
    simulated server on the loopback, with io_uring, epoll and kqueue.
 10. **PostgreSQL 15 to 19.** Gate: the real servers' checks of §13, over TLS, on each version.

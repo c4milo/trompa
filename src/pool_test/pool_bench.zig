@@ -1,0 +1,208 @@
+//! A pool on a network, for the tests of one rule each. It keeps what each request came to.
+const std = @import("std");
+const testing = std.testing;
+const core = @import("core");
+const pool_module = @import("pool");
+const sim = @import("sim");
+const fixtures = @import("fixtures.zig");
+const constants = @import("constants.zig");
+const limits = @import("limits.zig");
+const Network = @import("network.zig").Network;
+const Event = pool_module.Event;
+const Handle = pool_module.Handle;
+const RequestOptions = pool_module.RequestOptions;
+
+pub const second_ns = fixtures.second_ns;
+
+/// What one request came to.
+pub const Final = struct { handle: Handle, cause: ?core.Cause = null, outcome: core.Outcome };
+
+/// What a program got from its pool since the last look.
+pub const Record = struct {
+    finals: [limits.program_requests_max]Final = undefined,
+    finals_count: usize = 0,
+    /// When the last request ended.
+    ended_at_ns: u64 = 0,
+    rows_count: usize = 0,
+    constraint: [limits.name_bytes_max]u8 = undefined,
+    constraint_len: usize = 0,
+    warnings: usize = 0,
+
+    fn keep(self: *Record, event: *const Event, now_ns: u64) !void {
+        const final = &self.finals[self.finals_count];
+        switch (event.kind) {
+            .rows => |rows| return self.count_rows(rows),
+            .done => |*done| {
+                final.* = .{ .handle = event.handle, .outcome = done.outcome };
+                self.warnings += @intFromBool(done.warning != null);
+            },
+            .failed => |*failed| {
+                final.* = .{ .handle = event.handle, .cause = failed.cause, .outcome = failed.outcome };
+                if (failed.server) |*server| self.keep_constraint(server.constraint orelse "");
+            },
+        }
+        self.ended_at_ns = now_ns;
+        self.finals_count += 1;
+    }
+
+    fn count_rows(self: *Record, rows: *pool_module.Rows) !void {
+        for (0..limits.event_rows_max) |_| {
+            const row = if (rows.statement == null)
+                if (rows.advance()) fixtures.Select.Row{ .id = try rows.get(i64, 0) } else null
+            else
+                try rows.next(fixtures.Select);
+            try testing.expect((row orelse return).id > 0);
+            self.rows_count += 1;
+        }
+        return error.TooManyRows;
+    }
+
+    fn keep_constraint(self: *Record, name: []const u8) void {
+        self.constraint_len = name.len;
+        @memcpy(self.constraint[0..name.len], name);
+    }
+
+    fn print(self: *const Record) void {
+        for (self.finals[0..self.finals_count]) |*final| {
+            std.debug.print("{d}: {?t}, {t}\n", .{ @intFromEnum(final.handle), final.cause, final.outcome });
+        }
+    }
+
+    /// These requests ended in this order since the last call, and no other one did.
+    fn expect_finals(self: *Record, expected: []const Final) !void {
+        errdefer self.print();
+        try testing.expectEqual(expected.len, self.finals_count);
+        for (expected, self.finals[0..self.finals_count]) |*wanted, *final| try testing.expectEqual(wanted.*, final.*);
+        self.finals_count = 0;
+    }
+};
+
+/// A pool with its network. The functions below do the work, whatever the options are.
+pub fn Bench(comptime options: pool_module.Options) type {
+    return struct {
+        const Self = @This();
+        const Pool = pool_module.Pool(options);
+        const Transaction = pool_module.Transaction;
+
+        pool: Pool,
+        network: Network,
+        counter: sim.random.Counter,
+        record: Record,
+
+        /// Makes the pool and its network. No connection starts before `run_for`.
+        pub fn init(self: *Self, config: *const pool_module.Config) !void {
+            self.record = .{};
+            self.counter = .{};
+            self.network.init(.of(Pool, &self.pool), fixtures.answers);
+            try self.pool.init(config, self.counter.context());
+        }
+
+        /// Starts the pool, and waits until each connection is idle.
+        pub fn start(self: *Self, config: *const pool_module.Config) !void {
+            try self.init(config);
+            try self.run_for(0);
+            try testing.expectEqual(options.connections, self.pool.status().idle);
+        }
+
+        /// Runs until nothing more happens in the next `ns`.
+        pub fn run_for(self: *Self, ns: u64) !void {
+            return run_bench(self, ns);
+        }
+
+        /// Runs the network and the pool, but the program takes no event.
+        pub fn run_untaken(self: *Self, ns: u64) !void {
+            const until_ns = self.network.now_ns + ns;
+            self.network.is_quiet = false;
+            for (0..constants.untaken_rounds) |_| _ = try self.network.step(until_ns);
+        }
+
+        /// Returns whether there was one.
+        pub fn take_events(self: *Self) !bool {
+            return take_all(self);
+        }
+
+        pub fn within(self: *const Self, ns: u64) RequestOptions {
+            return .{ .deadline_ns = self.network.now_ns + ns };
+        }
+
+        /// A statement with its deadline in `ns`.
+        pub fn submit(self: *Self, comptime S: type, parameters: S.Parameters, ns: u64) !Handle {
+            return self.pool.submit(S, parameters, &self.within(ns), self.network.now_ns);
+        }
+
+        pub fn begin(self: *Self, ns: u64) !Transaction {
+            return self.pool.begin(&.{ .deadline_ns = self.network.now_ns + ns }, self.network.now_ns);
+        }
+
+        pub fn submit_in(self: *Self, transaction: Transaction, comptime S: type, parameters: S.Parameters, ns: u64) !Handle {
+            return self.pool.submit_in(transaction, S, parameters, &self.within(ns), self.network.now_ns);
+        }
+
+        pub fn commit(self: *Self, transaction: Transaction, ns: u64) !Handle {
+            return self.pool.commit(transaction, &self.within(ns), self.network.now_ns);
+        }
+
+        pub fn rollback(self: *Self, transaction: Transaction, ns: u64) !Handle {
+            return self.pool.rollback(transaction, &self.within(ns), self.network.now_ns);
+        }
+
+        pub fn expect_finals(self: *Self, expected: []const Final) !void {
+            return self.record.expect_finals(expected);
+        }
+
+        pub fn expect_committed(self: *const Self, expected: []const u32) !void {
+            try testing.expectEqualSlices(u32, expected, self.network.database.committed[0..expected.len]);
+        }
+
+        /// The connections that the servers saw since the start, those with a cancel too.
+        pub fn sessions_started(self: *const Self) u32 {
+            return self.network.last_process_id;
+        }
+
+        /// The pool closes. Each slot of a request is free then, but for those of `open` transactions, which the
+        /// program never ended.
+        pub fn finish(self: *Self, open: usize) !void {
+            return finish_bench(self, open);
+        }
+    };
+}
+
+fn run_bench(bench: anytype, ns: u64) !void {
+    const network = &bench.network;
+    const until_ns = network.now_ns + ns;
+    for (0..limits.rounds_max) |round| {
+        const steps = network.steps;
+        const had_event = try take_all(bench);
+        if (had_event or round == 0) network.is_quiet = false;
+        _ = try network.step(until_ns);
+        const is_done = network.now_ns == until_ns and (bench.pool.deadline() orelse std.math.maxInt(u64)) > until_ns;
+        if (is_done and !had_event and network.steps == steps) return;
+    }
+    return error.Stuck;
+}
+
+fn take_all(bench: anytype) !bool {
+    var had_event = false;
+    for (0..limits.rounds_max) |_| {
+        const event = bench.pool.take() orelse return had_event;
+        had_event = true;
+        try bench.record.keep(&event, bench.network.now_ns);
+    }
+    return error.TooManyEvents;
+}
+
+fn finish_bench(bench: anytype, open: usize) !void {
+    const pool = &bench.pool;
+    pool.close(bench.network.now_ns);
+    for (0..limits.rounds_max) |_| {
+        const had_event = try take_all(bench);
+        if (pool.closed() and !had_event) break;
+        bench.network.is_quiet = false;
+        _ = try bench.network.step(bench.network.now_ns + second_ns);
+    } else return error.Stuck;
+    try bench.network.end_servers();
+    var held: usize = 0;
+    for (&pool.requests) |*slot| held += @intFromBool(slot.phase != .free);
+    try testing.expectEqual(open, held);
+    for (&pool.is_room_used) |is_used| try testing.expect(!is_used);
+}

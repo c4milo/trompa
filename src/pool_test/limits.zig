@@ -1,0 +1,50 @@
+//! The bounds of the tests of a pool.
+
+/// The sessions of the simulated servers at one time: those of the pool, and those that it left and that still run.
+pub const sessions_max: usize = 12;
+
+/// The connections of the largest pool of a test, those with a cancel too.
+pub const sockets_max: usize = 8;
+pub const operations_max: usize = sockets_max * @import("pool").limits.operations_per_connection_max;
+
+/// The rounds of one test. Each one moves the time, or ends an operation.
+pub const rounds_max: usize = 200_000;
+
+/// The requests and the transactions that one program starts.
+pub const program_requests_max: usize = 48;
+pub const program_transactions_max: usize = 12;
+
+/// The rows that one event can have in a test.
+pub const event_rows_max: usize = 64;
+
+/// The most bytes that the network of a test gives with one receive or takes with one send.
+pub const piece_bytes_max: usize = 512;
+
+/// The longest delay of an operation, and the longest time before the server acts on a cancel. That can be after the
+/// pool gave up.
+pub const delay_ns_max: u64 = 20_000_000;
+pub const cancel_ns_max: u64 = 5_000_000_000;
+
+pub const servers_max: usize = 3;
+
+/// The longest name that a test keeps.
+pub const name_bytes_max: usize = 64;
+
+/// The rounds in which a connection starts, on a network that works.
+pub const opening_steps_max: usize = 12;
+
+/// The things that a random program does at most.
+pub const program_steps_max: usize = 150;
+
+/// The longest deadline of a random program, and the longest time between two of its calls.
+pub const wait_ns_max: u64 = 90_000_000_000;
+pub const think_ns_max: u64 = 10_000_000_000;
+
+/// Each request has ended after this, and each connection is idle again.
+pub const settle_ns_max: u64 = 2 * wait_ns_max;
+
+/// A pool that closes has closed after this: the wait for its last words, and the longest delays.
+pub const close_ns_max: u64 = 2_000_000_000;
+
+/// The writes of one request.
+pub const request_writes_max: usize = 2;
