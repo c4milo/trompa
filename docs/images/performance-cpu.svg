@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 716" width="840" height="716" role="img" aria-labelledby="title">
+<title id="title">CPU time of a statement in each library</title>
+<style>
+svg { --surface:#fcfcfb; --ink:#0b0b0b; --ink2:#52514e; --muted:#73726c; --grid:#e4e3df; --other:#a3a29c; --own:#2a78d6; }
+@media (prefers-color-scheme: dark) {
+  svg { --surface:#1a1a19; --ink:#f0efec; --ink2:#c3c2b7; --muted:#9a998f; --grid:#33332f; --other:#6b6a64; --own:#3987e5; }
+}
+text { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: var(--ink); }
+.title { font-size: 16px; font-weight: 600; }
+.line, .row { font-size: 12.5px; fill: var(--ink2); }
+.panel { font-size: 14px; font-weight: 600; }
+.value { font-size: 11px; font-weight: 600; }
+.tick { font-size: 11px; fill: var(--muted); }
+</style>
+<rect width="840" height="716" rx="8" fill="var(--surface)"/>
+<text class="title" x="24.0" y="34.0" text-anchor="start">CPU time of a statement in each library</text>
+<text class="line" x="24.0" y="56.0" text-anchor="start">Less is better. It is the time of the library&#x27;s process, in user space and in the kernel.</text>
+<text class="line" x="24.0" y="74.0" text-anchor="start">The number behind each other library says how many times better trompa is. Below 1, the other library is better.</text>
+<text class="line" x="24.0" y="92.0" text-anchor="start">trompa 0.1.0, commit 7f0b93e0 on io_uring. GitHub Actions run 51261495138.</text>
+<text class="line" x="24.0" y="110.0" text-anchor="start">Neoverse-V3, Linux 7.0.0-1020-azure, PostgreSQL 18.7 on the same machine.</text>
+<text class="line" x="24.0" y="128.0" text-anchor="start">16 connections. The median of 5 runs of 3 s, in turns.</text>
+<text class="panel" x="24.0" y="174.0" text-anchor="start">A statement with one row</text>
+<path d="M124.0 184V400" stroke="var(--grid)"/>
+<text class="tick" x="124.0" y="414.0" text-anchor="middle">0</text>
+<path d="M177.5 184V400" stroke="var(--grid)"/>
+<text class="tick" x="177.5" y="414.0" text-anchor="middle">5</text>
+<path d="M230.9 184V400" stroke="var(--grid)"/>
+<text class="tick" x="230.9" y="414.0" text-anchor="middle">10</text>
+<text class="row" x="116.0" y="201.0" text-anchor="end">trompa</text>
+<path d="M124.0 188h68.7a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-68.7z" fill="var(--own)"/>
+<text class="value" x="202.7" y="201.0" text-anchor="start">6.80 µs</text>
+<text class="row" x="116.0" y="228.0" text-anchor="end">libpq</text>
+<path d="M124.0 215h56.5a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-56.5z" fill="var(--other)"/>
+<text class="value" x="190.5" y="228.0" text-anchor="start">5.66 µs, trompa 0.83×</text>
+<text class="row" x="116.0" y="255.0" text-anchor="end">pg.zig</text>
+<path d="M124.0 242h61.4a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-61.4z" fill="var(--other)"/>
+<text class="value" x="195.4" y="255.0" text-anchor="start">6.12 µs, trompa 0.90×</text>
+<text class="row" x="116.0" y="282.0" text-anchor="end">tokio-postgres</text>
+<path d="M124.0 269h64.1a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-64.1z" fill="var(--other)"/>
+<text class="value" x="198.1" y="282.0" text-anchor="start">6.37 µs, trompa 0.94×</text>
+<text class="row" x="116.0" y="309.0" text-anchor="end">pgx</text>
+<path d="M124.0 296h73.8a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-73.8z" fill="var(--other)"/>
+<text class="value" x="207.8" y="309.0" text-anchor="start">7.28 µs, trompa 1.07×</text>
+<text class="row" x="116.0" y="336.0" text-anchor="end">Postgres.js</text>
+<path d="M124.0 323h94.4a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-94.4z" fill="var(--other)"/>
+<text class="value" x="228.4" y="336.0" text-anchor="start">9.21 µs, trompa 1.35×</text>
+<text class="row" x="116.0" y="363.0" text-anchor="end">asyncpg</text>
+<path d="M124.0 350h132.3a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-132.3z" fill="var(--other)"/>
+<text class="value" x="266.3" y="363.0" text-anchor="start">12.7 µs, trompa 1.87×</text>
+<text class="row" x="116.0" y="390.0" text-anchor="end">node-postgres</text>
+<path d="M124.0 377h156.0a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-156.0z" fill="var(--other)"/>
+<text class="value" x="290.0" y="390.0" text-anchor="start">15.0 µs, trompa 2.20×</text>
+<text class="panel" x="432.0" y="174.0" text-anchor="start">A batch of 16 statements, for each statement</text>
+<path d="M532.0 184V346" stroke="var(--grid)"/>
+<text class="tick" x="532.0" y="360.0" text-anchor="middle">0</text>
+<path d="M614.8 184V346" stroke="var(--grid)"/>
+<text class="tick" x="614.8" y="360.0" text-anchor="middle">5</text>
+<text class="row" x="524.0" y="201.0" text-anchor="end">trompa</text>
+<path d="M532.0 188h7.0a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-7.0z" fill="var(--own)"/>
+<text class="value" x="549.0" y="201.0" text-anchor="start">0.66 µs</text>
+<text class="row" x="524.0" y="228.0" text-anchor="end">libpq</text>
+<path d="M532.0 215h7.4a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-7.4z" fill="var(--other)"/>
+<text class="value" x="549.4" y="228.0" text-anchor="start">0.69 µs, trompa 1.04×</text>
+<text class="row" x="524.0" y="255.0" text-anchor="end">pgx</text>
+<path d="M532.0 242h25.5a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-25.5z" fill="var(--other)"/>
+<text class="value" x="567.5" y="255.0" text-anchor="start">1.78 µs, trompa 2.69×</text>
+<text class="row" x="524.0" y="282.0" text-anchor="end">Postgres.js</text>
+<path d="M532.0 269h25.6a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-25.6z" fill="var(--other)"/>
+<text class="value" x="567.6" y="282.0" text-anchor="start">1.78 µs, trompa 2.70×</text>
+<text class="row" x="524.0" y="309.0" text-anchor="end">tokio-postgres</text>
+<path d="M532.0 296h46.4a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-46.4z" fill="var(--other)"/>
+<text class="value" x="588.4" y="309.0" text-anchor="start">3.04 µs, trompa 4.60×</text>
+<text class="row" x="524.0" y="336.0" text-anchor="end">node-postgres</text>
+<path d="M532.0 323h156.0a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-156.0z" fill="var(--other)"/>
+<text class="value" x="698.0" y="336.0" text-anchor="start">9.66 µs, trompa 14.60×</text>
+<text class="panel" x="24.0" y="452.0" text-anchor="start">A statement with 100 rows</text>
+<path d="M124.0 462V678" stroke="var(--grid)"/>
+<text class="tick" x="124.0" y="692.0" text-anchor="middle">0</text>
+<path d="M183.0 462V678" stroke="var(--grid)"/>
+<text class="tick" x="183.0" y="692.0" text-anchor="middle">50</text>
+<path d="M242.1 462V678" stroke="var(--grid)"/>
+<text class="tick" x="242.1" y="692.0" text-anchor="middle">100</text>
+<text class="row" x="116.0" y="479.0" text-anchor="end">trompa</text>
+<path d="M124.0 466h9.6a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-9.6z" fill="var(--own)"/>
+<text class="value" x="143.6" y="479.0" text-anchor="start">11.5 µs</text>
+<text class="row" x="116.0" y="506.0" text-anchor="end">pg.zig</text>
+<path d="M124.0 493h5.1a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-5.1z" fill="var(--other)"/>
+<text class="value" x="139.1" y="506.0" text-anchor="start">7.69 µs, trompa 0.67×</text>
+<text class="row" x="116.0" y="533.0" text-anchor="end">libpq</text>
+<path d="M124.0 520h9.5a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-9.5z" fill="var(--other)"/>
+<text class="value" x="143.5" y="533.0" text-anchor="start">11.4 µs, trompa 0.99×</text>
+<text class="row" x="116.0" y="560.0" text-anchor="end">tokio-postgres</text>
+<path d="M124.0 547h18.9a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-18.9z" fill="var(--other)"/>
+<text class="value" x="152.9" y="560.0" text-anchor="start">19.4 µs, trompa 1.68×</text>
+<text class="row" x="116.0" y="587.0" text-anchor="end">pgx</text>
+<path d="M124.0 574h23.1a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-23.1z" fill="var(--other)"/>
+<text class="value" x="157.1" y="587.0" text-anchor="start">23.0 µs, trompa 1.99×</text>
+<text class="row" x="116.0" y="614.0" text-anchor="end">Postgres.js</text>
+<path d="M124.0 601h43.0a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-43.0z" fill="var(--other)"/>
+<text class="value" x="177.0" y="614.0" text-anchor="start">39.8 µs, trompa 3.45×</text>
+<text class="row" x="116.0" y="641.0" text-anchor="end">asyncpg</text>
+<path d="M124.0 628h129.4a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-129.4z" fill="var(--other)"/>
+<text class="value" x="263.4" y="641.0" text-anchor="start">112.9 µs, trompa 9.79×</text>
+<text class="row" x="116.0" y="668.0" text-anchor="end">node-postgres</text>
+<path d="M124.0 655h156.0a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-156.0z" fill="var(--other)"/>
+<text class="value" x="290.0" y="668.0" text-anchor="start">135.5 µs, trompa 11.74×</text>
+<text class="panel" x="432.0" y="452.0" text-anchor="start">A statement with one row, over TLS</text>
+<path d="M532.0 462V678" stroke="var(--grid)"/>
+<text class="tick" x="532.0" y="692.0" text-anchor="middle">0</text>
+<path d="M596.6 462V678" stroke="var(--grid)"/>
+<text class="tick" x="596.6" y="692.0" text-anchor="middle">10</text>
+<path d="M661.3 462V678" stroke="var(--grid)"/>
+<text class="tick" x="661.3" y="692.0" text-anchor="middle">20</text>
+<text class="row" x="524.0" y="479.0" text-anchor="end">trompa</text>
+<path d="M532.0 466h44.0a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-44.0z" fill="var(--own)"/>
+<text class="value" x="586.0" y="479.0" text-anchor="start">7.42 µs</text>
+<text class="row" x="524.0" y="506.0" text-anchor="end">libpq</text>
+<path d="M532.0 493h44.7a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-44.7z" fill="var(--other)"/>
+<text class="value" x="586.7" y="506.0" text-anchor="start">7.53 µs, trompa 1.01×</text>
+<text class="row" x="524.0" y="533.0" text-anchor="end">pg.zig</text>
+<path d="M532.0 520h45.1a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-45.1z" fill="var(--other)"/>
+<text class="value" x="587.1" y="533.0" text-anchor="start">7.59 µs, trompa 1.02×</text>
+<text class="row" x="524.0" y="560.0" text-anchor="end">tokio-postgres</text>
+<path d="M532.0 547h49.2a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-49.2z" fill="var(--other)"/>
+<text class="value" x="591.2" y="560.0" text-anchor="start">8.23 µs, trompa 1.11×</text>
+<text class="row" x="524.0" y="587.0" text-anchor="end">pgx</text>
+<path d="M532.0 574h52.7a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-52.7z" fill="var(--other)"/>
+<text class="value" x="594.7" y="587.0" text-anchor="start">8.77 µs, trompa 1.18×</text>
+<text class="row" x="524.0" y="614.0" text-anchor="end">Postgres.js</text>
+<path d="M532.0 601h80.6a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-80.6z" fill="var(--other)"/>
+<text class="value" x="622.6" y="614.0" text-anchor="start">13.1 µs, trompa 1.76×</text>
+<text class="row" x="524.0" y="641.0" text-anchor="end">node-postgres</text>
+<path d="M532.0 628h110.6a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-110.6z" fill="var(--other)"/>
+<text class="value" x="652.6" y="641.0" text-anchor="start">17.7 µs, trompa 2.39×</text>
+<text class="row" x="524.0" y="668.0" text-anchor="end">asyncpg</text>
+<path d="M532.0 655h156.0a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-156.0z" fill="var(--other)"/>
+<text class="value" x="698.0" y="668.0" text-anchor="start">24.7 µs, trompa 3.34×</text>
+</svg>

@@ -2,7 +2,8 @@
 
 `bench/competitors/` runs trompa and seven other libraries against one real server, and measures the same work with
 each of them. This page says what is measured and how, so that you can judge the numbers or measure them again. The
-[README](../README.md#performance) shows the charts.
+[README](../README.md#performance) shows the charts, and [performance-results.md](performance-results.md) has each
+number.
 
 Each number is of one machine, one version of each library, and the work below. Your program does other work, so
 measure it too.
@@ -75,4 +76,19 @@ It takes about 45 minutes. `--quick` takes about 5, and shows only that everythi
 a library and a kind of work.
 
 The workflow [bench.yml](../.github/workflows/bench.yml) does the same on GitHub's arm64 machine, on each release tag
-and by hand. Its artifact holds the results, the tables and the charts.
+and by hand. Its artifact holds the results, the tables and the charts. The charts of the README are the files
+`docs/images/performance-*.svg`, and the tables are `docs/performance-results.md`.
+
+## trompa alone
+
+These numbers are of trompa alone, with no network and no server. They are the fastest of three runs in ReleaseSafe
+on a cloud x86-64 machine:
+
+| Work | Time | Instructions |
+| --- | --- | --- |
+| A statement with one row of four columns | 0.90 µs | 16,740 |
+| A statement with 100 rows | 4.8 µs | 78,734 |
+| A transaction of two statements | 2.6 µs | 48,349 |
+
+`zig build bench` measures them on your machine. CI fails when a count of instructions moves by 2%.
+[Section 12 of the design](design.md#12-named-limits-and-memory) has the whole table.

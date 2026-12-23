@@ -282,17 +282,25 @@ design](docs/design.md#4-the-public-api) has the rules.
 
 ## Performance
 
-These numbers are of trompa alone, with no network and no server. They are the fastest of three runs in ReleaseSafe
-on a cloud x86-64 machine:
+trompa is about as fast as libpq, PostgreSQL's own library in C. `bench/competitors/` runs trompa and seven other
+libraries against one PostgreSQL 18 server on the same machine, with one core for each library:
 
-| Work | Time | Instructions |
-| --- | --- | --- |
-| A statement with one row of four columns | 0.90 µs | 16,740 |
-| A statement with 100 rows | 4.8 µs | 78,734 |
-| A transaction of two statements | 2.6 µs | 48,349 |
+- **Latency.** At 40,000 statements a second, 99% of trompa's answers take 50 µs or less. libpq has 48 µs,
+  tokio-postgres 60 µs, pgx 123 µs, and the two libraries for Node more than 1 ms.
+- **CPU time.** trompa needs the least for a batch. Over TLS, and for 100 rows, it is level with libpq. It loses in two
+  places. For a single statement, libpq needs 17% less, pg.zig 10% and tokio-postgres 6%. For 100 rows, pg.zig needs
+  33% less.
+- **Throughput.** For most work, the server reaches its limit before the fast libraries reach theirs. So these come
+  close to each other, and the chart marks them with ≥.
 
-`zig build bench` measures them on your machine. CI fails when a count of instructions moves by 2%.
-[Section 12 of the design](docs/design.md#12-named-limits-and-memory) has the whole table.
+![CPU time of a statement in each library](docs/images/performance-cpu.svg)
+
+![Statements a second on one core with each library](docs/images/performance-throughput.svg)
+
+![Time of a statement at a fixed rate with each library](docs/images/performance-latency.svg)
+
+[docs/performance.md](docs/performance.md) says what each program does, what the numbers do not say, and how to measure
+them again. [docs/performance-results.md](docs/performance-results.md) has each number.
 
 ## Documentation
 
