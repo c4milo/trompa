@@ -35,27 +35,17 @@ jobs:
           sudo apt-get install -y -q postgresql-18 libpq-dev
       - name: Build
         env:
-          TREES: 0-now=HEAD dense=HEAD+dense near=HEAD+near densenear=HEAD+dense+near densenear6=HEAD+dense+near+pad:6144 densenear12=HEAD+dense+near+pad:12288
+          TREES: 0-now=HEAD
         run: |
           lscpu | grep "Model name\|L1\|L2"; uname -r
           mkdir -p out
           bash bench/lab/trees.sh $TREES
           cc -O2 -o out/raw bench/lab/raw.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
           cc -O2 -o out/libpq_client bench/competitors/libpq/client.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
-      - name: Measure clients
-        env:
-          WORKS: ${{ inputs.only }}
+      - name: Measure the latency
         run: |
-          names=(); epoll=()
-          for directory in out/*/; do
-            name="$(basename "$directory")"
-            names+=("$name=$directory/bin/trompa_client")
-          done
-          export MANY_SQL='SELECT id, email, name, is_active, created_at FROM bench_users WHERE id >= $1 ORDER BY id LIMIT 100'
-          export RAW_SQL='SELECT id, email, name, is_active, created_at FROM bench_users WHERE id = $1'
-          for mode in x umB; do
-            printf '#!/bin/sh\nRAW=%s exec "%s" "$@" 2>/dev/null\n' "$mode" "$PWD/out/raw" > "out/raw-$mode"
-            chmod +x "out/raw-$mode"; epoll+=("raw-$mode=out/raw-$mode")
-          done
-          # shellcheck disable=SC2086 # Each word is a work.
-          python3 bench/receive_cost/clients.py /usr/lib/postgresql/18/bin 13 1 $WORKS -- "${names[@]}" "${epoll[@]}" libpq=out/libpq_client
+          cc -O2 -o out/serve bench/lab/serve.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq -lpthread
+          mkdir -p zig-out/competitors/bin; cp out/0-now/bin/* zig-out/competitors/bin/
+          here="$PWD/out"
+          python3 bench/lab/latency.py /usr/lib/postgresql/18/bin 5 "0-now=$here/0-now/bin/trompa_client" "libpq=$here/libpq_client" \
+            "raw-thread=env,RAW=t,$here/serve" "raw-epoll=env,RAW=e,$here/serve" "raw-ring=env,RAW=u,$here/serve"
