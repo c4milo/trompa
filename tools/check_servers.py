@@ -242,7 +242,7 @@ def check_version(programs):
         try:
             primary.create()
             results = check_starts(primary, version)
-            results += [check(primary, part) for part in ("tables", "types", "requests", "copies", "channels", "logs", "idle")]
+            results += [check(primary, part) for part in ("tables", "types", "requests", "copies", "channels", "logs", "schema", "polled", "idle")]
             logins = ("asked_password", "clear_text") + (("bearer",) if version >= OAUTH_VERSION else ())
             results += [check(primary, "login", kind) for kind in logins]
             results += [check_socket(primary, "app"), check_socket(primary, "by_peer"), check_socket(primary, "by_password", PGPASSWORD=PASSWORD)]

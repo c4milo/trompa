@@ -240,6 +240,7 @@ Run on 2026-12-22, with `zig build test-sim`. Each one was caught.
 | S5 | `server_run.zig` | a COMMIT of a failed transaction says `COMMIT` | "the simulated server answers as PostgreSQL does" |
 | S6 | `server_run.zig` | a commit whose deferred check fails keeps the changes | "the simulated server answers as PostgreSQL does" |
 | S7 | `server_run.zig` | the last command of a query says that it is complete before the commit | "the simulated server answers as PostgreSQL does" |
+| S8 | `io/polled_queries.zig` | a polled query keeps the manual flow that the program asked for, and nobody asks for more rows | `polled` |
 | S8 | `server_run.zig` | a cancel of the wait for a standby gives no warning | "the simulated server answers as PostgreSQL does" |
 | S9 | `server_run.zig` | a statement that takes too long succeeds | "the simulated server answers as PostgreSQL does" |
 | S10 | `server_run.zig` | a second BEGIN gives no warning | "the simulated server answers as PostgreSQL does" |
@@ -984,10 +985,29 @@ With the change, the comparison of `bench/competitors/` failed on such a machine
 | D108 | `build/modules.zig` | `use_rotor` takes it that the resolver is there | the same, with `-Down-rotor=true` |
 | D109 | `client.zig` | the client reads the date in each round | "a client reads the date once a second, and not in each round" |
 | D110 | `client.zig` | the client reads the date once and never again | "a client reads the date once a second, and not in each round" |
+| D111 | `polled_queries.zig` | a page that is full does not say that there are more rows | "a page has the rows that fit, and says whether there are more" |
+| D112 | `polled_queries.zig` | a second row takes the place of the first one, and no error comes | "a query of one row has it, has none, or fails at the second one" |
+| D113 | `polled_queries.zig` | the rows of the first statement count as those of the second one | "a query of one row has it, has none, or fails at the second one" |
+| D114 | `polled_queries.zig` | a commit with a warning is no failure, whatever the rules say | "the program's rules name each failure, and what no server saw has its own name" |
+| D115 | `polled_queries.zig` | a stop before the first poll does not end the query | "a query that was stopped ends, whether it ran or not" |
+| D116 | `polled_queries.zig` | a stop sends no cancel, so the query runs to its timeout | "a query that was stopped ends, whether it ran or not" |
+| D117 | `polled_queries.zig` | a stop after the end changes the result | "a query that was stopped ends, whether it ran or not" |
+| D118 | `polled_queries.zig` | the token of the program's own request is read as an address | "an event of the program's own request is left to the program" |
+| D119 | `polled_queries.zig` | an error of `record_of` is dropped | "a row that the program refuses fails its query" |
+| D120 | `schema_versions.zig` | each unique constraint counts as the key of the versions | "a version that fails says which one it was, and those before it stay" |
+| D121 | `schema_versions.zig` | a version that another run took, and that the table does not have, is applied again | "a version that another run applied is passed over" |
+| D122 | `schema_versions.zig` | a version that the program does not know counts as the last one | "a database gets the versions that it lacks alone" |
+| D123 | `schema_versions.zig` | `.read` applies the versions | "a database gets the versions that it lacks alone" |
+| D124 | `schema_versions.zig` | each error of the read counts as a table that is not there | "a version that fails says which one it was, and those before it stay" |
+| D125 | `schema_versions.zig` | a table that another run made, and that is not there, is made again | "a table that another run made at the same time is read again" |
+| D126 | `schema_versions.zig` | the row of a version comes after its SQL | "a version that another run applied is passed over" |
+| D127 | `schema_versions.zig` | a number that is no version is cut to 32 bits | "a number that is no version is an error" |
+| D128 | `schema_versions.zig` | a run starts while the client has a request | "a run that would take the events of a request does not start" |
+| D129 | `schema_versions.zig` | a run that loses the race for the table fails | "a table that another run made at the same time is read again" |
 
 ## Real servers
 
-Run on 2026-12-23 against PostgreSQL 18.7, with `tools/check_servers.py`. Each one was caught.
+Run on 2026-12-23 against PostgreSQL 18.7, and S8 against 18.6, with `tools/check_servers.py`. Each one was caught.
 
 | Id | File | Change | The part that fails |
 | --- | --- | --- | --- |
