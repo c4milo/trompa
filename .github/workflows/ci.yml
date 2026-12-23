@@ -82,7 +82,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/zig
-      - run: sudo apt-get install -y valgrind
+      - run: sudo apt-get update -q && sudo apt-get install -y -q valgrind
       - run: zig build instructions
 
   commits:
