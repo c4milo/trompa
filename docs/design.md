@@ -47,11 +47,11 @@ The design adds three things to the brief, because a general library needs them:
 - More than one endpoint, with a check that the server is the primary, so that a failover works (§9).
 - A script of several statements, for a schema migration (§16 ruling 3).
 
-Version 0.2.0 adds COPY, in both directions (§4, "COPY").
+Version 0.2.0 adds COPY, in both directions (§4, "COPY"), and the notifications of other sessions (§4, "LISTEN and
+NOTIFY").
 
-Left out: LISTEN and NOTIFY, replication, an ORM, MD5 and cleartext passwords, GSSAPI, OAuth,
-client certificates and Unix sockets. §15 decision 14 says how the design leaves room for the first
-two.
+Left out: replication, an ORM, MD5 and cleartext passwords, GSSAPI, OAuth, client certificates and Unix
+sockets. §15 decision 14 says how the design leaves room for the first one.
 
 ## 2. What the libraries give today
 
@@ -178,6 +178,7 @@ pub fn Client(comptime options: PoolOptions) type {
     pub fn submit_script(client, sql: []const u8, options) SubmitError!Handle;
     pub fn submit_load(client, S: type, options: CopyOptions) SubmitError!Handle;
     pub fn submit_copy(client, sql: []const u8, options: CopyOptions) SubmitError!Handle;
+    pub fn listen(client, channel: []const u8, options: ListenOptions) ListenError!Handle;
     pub fn begin(client, options: BeginOptions) SubmitError!Transaction;
     pub fn submit_in(client, transaction, S: type, parameters, options) SubmitError!Handle;
     pub fn commit(client, transaction, options) error{TransactionEnded}!Handle;
@@ -295,6 +296,7 @@ pub fn Pool(comptime options: PoolOptions) type {
     pub fn submit_script(pool, sql: []const u8, options, now_ns) SubmitError!Handle;
     pub fn submit_load(pool, S: type, options: *const CopyOptions, now_ns) SubmitError!Handle;
     pub fn submit_copy(pool, sql: []const u8, options: *const CopyOptions, now_ns) SubmitError!Handle;
+    pub fn listen(pool, channel: []const u8, options: *const ListenOptions, now_ns) ListenError!Handle;
 
     pub fn begin(pool, options: *const BeginOptions, now_ns: u64) SubmitError!Transaction;
     pub fn submit_in(pool, transaction: Transaction, S: type, parameters, options, now_ns) SubmitError!Handle;
@@ -335,7 +337,15 @@ has the type of the line above it.
 pub const Event = struct {
     handle: Handle,
     token: u64,
-    kind: union(enum) { rows: *Rows, room: *Room, data: *Data, done: Done, failed: Failure },
+    kind: union(enum) {
+        rows: *Rows,
+        room: *Room,                 // "COPY"
+        data: *Data,                 // "COPY"
+        listening,                   // "LISTEN and NOTIFY"
+        notification: *Notification, // "LISTEN and NOTIFY"
+        done: Done,
+        failed: Failure,
+    },
 };
 pub const Done = struct { outcome: Outcome, rows_affected: u64, warning: ?ServerError };
 pub const Failure = struct { cause: Cause, outcome: Outcome, server: ?ServerError };
@@ -355,8 +365,8 @@ pub const Cause = enum {
 };
 ```
 
-1. Each handle gets zero or more `rows`, `room` or `data` events, then exactly one final event, `done` or
-   `failed`. This holds after a cancel, a passed deadline, a lost connection and `close`.
+1. Each handle gets zero or more other events, then exactly one final event, `done` or `failed`. This holds after a
+   cancel, a passed deadline, a lost connection and `close`.
 2. A handle holds a slot and a generation. An old handle never names a new request.
 3. A slice in an event is valid until the next `take`. A `submit`, `cancel` or `more` between two
    `take` calls keeps it valid.
@@ -452,6 +462,56 @@ A load of a slice is then:
 
 A COPY in a `Statement`, in `submit_dynamic`, in a batch or in a script still fails its request. Its data has no
 place to go there.
+
+### LISTEN and NOTIFY
+
+One session of PostgreSQL can tell others that something happened. `NOTIFY` names a channel and has a short text,
+the payload. Each session that ran `LISTEN` for that channel gets both. A queue of jobs uses it: a worker sleeps
+until a notification says that a new row is there.
+
+A pool with `.listener = true` has one connection more, which runs no other request. It hears all channels of the
+program:
+
+```zig
+const Client = trompa_rotor.Client(.{ .statements = &.{trompa.Notify}, .listener = true });
+
+pub fn listen(client, channel: []const u8, options: ListenOptions) ListenError!Handle;
+pub const ListenOptions = struct { token: u64 = 0 };
+```
+
+The handle has these events, and then its final one:
+
+```zig
+listening,                   // the program hears the channel from now on
+notification: *Notification, // one NOTIFY
+
+pub const Notification = struct { channel: []const u8, payload: []const u8, process_id: u32 };
+```
+
+1. **`listening` comes at the start, and again after each reconnect.** PostgreSQL keeps no notification for a session
+   that is gone. So what happened between the loss and the next `listening` has no event.
+2. A program that must miss nothing keeps its facts in a table, and uses the notification as a hint. It reads the
+   table at each `listening` and at each `notification`. The server has run the LISTEN before the event, so a change
+   is either in that read or in a later notification.
+3. PostgreSQL sends a notification when the transaction of the NOTIFY commits, and in the order of the commits. One
+   transaction that sends the same text twice on one channel can give one notification.
+4. The name of a channel is exact: trompa puts it in quotes, so `Jobs` and `jobs` are two channels. It has 1 to 63
+   bytes. A longer one is an error, because the server would cut it. A payload has fewer than 8,000 bytes.
+5. `listen` has no timeout. It ends with `cancel`, with `close`, or with an error of the server for the LISTEN. After
+   `cancel`, the final event comes when the server has run the UNLISTEN, or when the session is gone.
+6. Two handles for one channel are refused with `error.AlreadyListening`.
+7. **The program must take the events.** While one waits, the connection reads nothing. The server then keeps each
+   notification of all databases in one queue of 8 GB, and a NOTIFY fails when the queue is full.
+8. The connection has the probes of §9, and no age. A new session would lose notifications for no gain.
+9. A LISTEN needs a primary and a session of its own. A standby refuses it. PgBouncer gives a session to each
+   transaction with `pool_mode = transaction`, so the LISTEN is lost there and no error says so.
+
+To send one, a program runs a statement that trompa has ready. It can be in a transaction, and the others hear it
+only after the commit:
+
+```zig
+_ = try client.submit(trompa.Notify, .{ .channel = "jobs", .payload = "42" }, .{});
+```
 
 ### Errors
 
@@ -612,7 +672,8 @@ Rules:
 1. A receive is always in flight on an idle connection. So a server that ends the connection is seen
    at once, and not by the next query.
 2. `NoticeResponse` can arrive in every state after `startup_sent`. `ParameterStatus` and
-   `NotificationResponse` can arrive in every state from `greeting` on. None changes the state.
+   `NotificationResponse` can arrive in every state from `greeting` on. None changes the state. A notification is an
+   event on the connection that listens, and any other connection drops it.
 3. A message that its state does not allow, a length outside its limit, or an unknown type closes the
    connection with `cause = .protocol`. Bytes are not searched for the next message.
 4. After an error, the server skips messages until Sync. So a request ends at the `ReadyForQuery` that
@@ -767,7 +828,12 @@ Rules:
 - **Health.** The receive of §6 rule 1 sees a connection that the server ended. For a network that
   drops packets in silence, an idle connection sends a Sync every `idle_probe_ns` and must get
   `ReadyForQuery` in `probe_wait_ns`. A probe runs no SQL.
-- **Age.** A connection is replaced after `connection_age_ns`, less a random part, so that all of them
+- **Channels.** With `.listener = true`, the pool has one connection more. It runs each LISTEN and UNLISTEN, one at a
+  time, and no other request. Its session can be lost at any time, so the next one gets a LISTEN for each channel
+  again. An UNLISTEN that waits then has nothing left to do, and its request ends. It has the login, the backoff,
+  the endpoints and the probes of the others. A probe also finds that a session is gone, and with it the
+  notifications.
+- **Age.** A connection of the queue is replaced after `connection_age_ns`, less a random part, so that all of them
   do not reconnect together.
 - **Reconnect.** After a failure the pool waits a random time up to a bound that doubles from
   `backoff_ns_min` to `backoff_ns_max`. It resolves the name again each time. A request that waits
@@ -927,6 +993,9 @@ measured, unless the reason says otherwise.
 | `addresses_max` | 16 | cocuyo's own limit for one name |
 | `host_bytes_max` | 253 | the longest DNS name in text |
 | `password_bytes_max` | 1,024 | |
+| `channel_bytes_max` | 63 | PostgreSQL's limit for a name; it cuts a longer one |
+| `channel_request_bytes_max` | 200 | the name, and an UNLISTEN with each byte of the name written twice |
+| `notification_bytes_max` | 8,068 | the longest NOTIFY of PostgreSQL; a pool that listens needs this `message_bytes` |
 | `error_field_bytes_max` | 512 | each text field of a server error, then cut |
 | `cancel_key_bytes_max` | 256 | the protocol's documentation, version 3.2 |
 | `scram`'s `message_bytes_max` | 2,048 | PostgreSQL's own messages are far shorter |
@@ -937,7 +1006,7 @@ measured, unless the reason says otherwise.
 | `startup_ns` | 10 s, option | from the TCP connection to `idle` |
 | `cancel_wait_ns` | 5 s, option | then the connection is closed |
 | `idle_probe_ns`, `probe_wait_ns` | 30 s and 5 s, options | |
-| `connection_age_ns` | 30 min, option | less up to a tenth, at random |
+| `connection_age_ns` | 30 min, option | less up to a tenth, at random; the connection that listens has none |
 | `backoff_ns_min`, `_max` | 100 ms and 10 s, options | |
 | `farewell_ns_max` | 1 s | how long the last words of a connection wait for the socket |
 | `backoff_doublings_max` | 32 | `backoff_ns_max` stops the wait earlier |
@@ -1055,7 +1124,7 @@ message, and shows that the next state keeps it. So the invariant holds for a st
 - `not_committed` comes only after an error or a rollback, or when the commit never went out.
 - After an error, only `ReadyForQuery` can follow.
 
-The TLA+ model covers what one process cannot see: `spec/tla/commit_outcome/`. It holds a client with one
+The TLA+ models cover what one process cannot see. The first is `spec/tla/commit_outcome/`. It holds a client with one
 connection, the server's process, a cancel on a connection of its own, and a network that breaks any of
 them. It is written from §6 to §8 and not from the code. TLC visits each state that it can reach with two
 requests, and with two breaks or two stops. It finds none of these:
@@ -1068,6 +1137,14 @@ requests, and with two breaks or two stops. It finds none of these:
 A model can also hold because it reaches nothing. So six more runs show that the cases of interest occur, such
 as a server that commits after the client has lost it. Eleven others each break one rule of the client, and TLC
 finds a violation in each.
+
+Two more models have the same three kinds of runs:
+
+- `spec/tla/copy_data/` holds the Sync of §6 rule 15 and the stop of rule 16. Each Sync has one answer, a COPY that was
+  stopped keeps no row, and each stop ends.
+- `spec/tla/listen/` holds the channels of §4. It has writers that notify in their transactions, the queue of the
+  server, and sessions that end without a word. A program that reads its table at each event knows each change once
+  no message is on its way. TLC finds no state in which it waits and has missed one.
 
 A probe sized the sapo proofs on small stand-ins for this code, on the machine of §2:
 
@@ -1124,7 +1201,10 @@ Each step ends when its gate passes. `zig build test` runs the lint first in eve
     counts were done on 2026-12-23. The first release is 0.1.0.
 13. **COPY**, for 0.2.0. First the messages and `sim`, then a TLA+ model of §6 rule 15, then the connection, the
     pool and the client. Gate: the every-byte test, sapo's proofs, random scripts with COPY from 10,000 seeds, and the
-    checks on PostgreSQL 15 to 19.
+    checks on PostgreSQL 15 to 19. Done on 2026-12-23.
+14. **LISTEN and NOTIFY**, for 0.2.0. First `sim` with the queue of the server, then the connection, the pool and the
+    client, and a TLA+ model of §4's rules 1 and 2. Gate: random scripts from 10,000 seeds in which a program that
+    reads the changes at each event misses none, and the checks on PostgreSQL 15 to 19. Done on 2026-12-23.
 
 Steps 1 to 5 and 8 and 9 let another program start against a server without TLS on a development
 machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any other use.
@@ -1159,8 +1239,8 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
 13. **A plain rotor loop first.** rotor's reactor has records and pollers for libraries that share a
     loop. `turn`, `complete` and `deadline` are the shape that rotor's guide gives for both. So a second
     driver can follow without a change to the core.
-14. **Room for LISTEN and replication.** The decoder knows their messages. A notification is dropped. Each needs a
-    new kind of event and a connection held outside the queue, and neither changes §4's rules.
+14. **Room for replication.** The decoder knows its messages. It needs a new kind of event and a connection held
+    outside the queue, as LISTEN has, and it does not change §4's rules.
 15. **`message_bytes` for each connection.** A shared set of large buffers would save memory. But one
     large row could then stop every other connection.
 16. **sapo and TLA+, and no Lean at first.** Lean proves a definition that follows the code, and sapo
@@ -1190,6 +1270,16 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
     types checked, and with the same flow. A COPY to the client is for its text formats, such as a CSV file.
 24. **The transaction of a COPY is an option.** `submit_in` has it as an argument. A name such as `submit_copy_in`
     would say the direction of the COPY and not the transaction.
+25. **A connection of its own for the channels.** A LISTEN lasts as long as its session. On a connection of the
+    queue, each notification would wait for the request that runs there, and the age of the connection would end the
+    LISTEN. One connection hears all channels, so a program with many channels needs no more.
+26. **`listening` after each reconnect, and no list of what was lost.** A session that is gone can not say what it
+    missed. The other way is an error that ends the handle. But then each program writes the same loop that listens
+    again, and one that forgets it goes deaf.
+27. **A channel takes a slot of `requests`.** It has a handle, a token and a final event as a request has. A
+    second table would need a second limit and a second set of rules.
+28. **A notification before `listening` is dropped.** The server can send one between its answer to the LISTEN and the
+    end of that command. The program reads its table at `listening`, so it sees that change.
 
 ## 16. The owner's rulings
 
