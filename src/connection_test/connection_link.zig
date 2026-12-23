@@ -6,6 +6,7 @@ const connection = @import("connection");
 const core = @import("core");
 const scram = @import("scram");
 const sim = @import("sim");
+const tls = @import("tls");
 const fixtures = @import("fixtures.zig");
 const limits = @import("limits.zig");
 const test_crypto = @import("test_crypto.zig");
@@ -13,6 +14,8 @@ const Connection = connection.Connection;
 const Scenario = fixtures.Scenario;
 
 const input_bytes: usize = 512;
+/// The two sides draw other random bytes.
+const server_random_start: u64 = std.math.maxInt(u32);
 
 /// What one request came to.
 pub const Result = struct {
@@ -35,15 +38,26 @@ pub const Options = struct {
     output_bytes: usize = limits.output_bytes_max,
     /// Whether the connection hears that its bytes are out only after the server has answered them.
     is_sent_late: bool = false,
+    /// Whether the stream stays open after the server has ended its session.
+    is_held_open: bool = false,
+    /// Null for a session in cleartext.
+    tls: ?Tls = null,
     /// The bytes of the server's stream that change on their way.
     changes: []const Change = &.{},
 
     pub const Change = struct { at: usize, with: u8 };
 
+    pub const Tls = struct {
+        server: sim.tls_server.Options,
+        trust: tls.Trust,
+        unix_seconds: u64 = sim.certificates.valid_at,
+    };
+
     /// What a program knows of the login. Its count of iterations is low, because each test logs in again.
     pub const Login = struct {
         password: []const u8,
-        channel: scram.Channel = .cleartext,
+        /// The hash of a certificate, for a login that is bound to it with no TLS below it.
+        end_point: ?[]const u8 = null,
         is_binding_required: bool = false,
         iterations_min: u32 = 1,
         entropy: [scram.constants.entropy_bytes]u8 = @splat(1),
@@ -55,11 +69,16 @@ pub const Link = struct {
     options: Options,
     database: sim.Database = .{},
     server: sim.Server = undefined,
+    tls_server: sim.TlsServer = undefined,
+    session: tls.Session = undefined,
+    room: tls.Room = undefined,
+    client_random: sim.random.Counter = .{},
+    server_random: sim.random.Counter = .{ .count = server_random_start },
     connection: Connection = undefined,
     exchange: scram.Exchange = undefined,
     key_cache: scram.KeyCache = .{},
-    input: [input_bytes]u8 = undefined,
-    output: [limits.output_bytes_max]u8 = undefined,
+    input: [tls.limits.record_bytes_max + input_bytes]u8 = undefined,
+    output: [limits.tls_output_bytes_max]u8 = undefined,
     now_ns: u64 = 0,
     sent_late: usize = 0,
     submitted: usize = 0,
@@ -69,22 +88,48 @@ pub const Link = struct {
     has_started: bool = false,
     closed: ?connection.CloseCause = null,
     closed_by: ?core.SqlState = null,
+    tls_failure: ?tls.Failure = null,
 
     /// Runs the scenario until each request has ended or the connection has closed, and then lets the server
     /// come to its end.
     pub fn run(self: *Link, scenario: *const Scenario, options: *const Options) !void {
+        try self.run_requests(scenario, options);
+        try self.say_goodbye();
+        self.end_server();
+    }
+
+    /// The same, and it leaves the connection open.
+    pub fn run_requests(self: *Link, scenario: *const Scenario, options: *const Options) !void {
         self.* = .{ .scenario = scenario, .options = options.* };
         self.server.init(&fixtures.answers, &self.database, options.server);
-        self.connection = .init(&.{ .input = &self.input, .output = self.output[0..self.options.output_bytes], .statements = &fixtures.statements });
-        try self.connection.open(&.{ .login = self.login(), .user = "app" });
+        const is_secure = self.options.tls != null;
+        self.connection = .init(&.{
+            .input = self.input[0..if (is_secure) self.input.len else input_bytes],
+            .output = self.output[0..if (is_secure) self.output.len else self.options.output_bytes],
+            .statements = &fixtures.statements,
+        });
+        try self.connection.open(&.{ .security = try self.secure(), .login = self.login(), .user = "app" });
         for (0..limits.rounds_max) |_| {
-            const has_sent = self.move_to_server();
+            const has_sent = try self.move_to_server();
             const has_received = self.move_to_client();
             const has_event = try self.take_events();
-            if (self.closed != null or self.is_done()) break;
+            if (self.closed != null or self.is_done()) return;
             if (!has_sent and !has_received and !has_event and !self.pass_time()) return error.Stuck;
-        } else return error.TooManyRounds;
-        self.end_server();
+        }
+        return error.TooManyRounds;
+    }
+
+    fn secure(self: *Link) !connection.Security {
+        const known = self.options.tls orelse return .cleartext;
+        try self.tls_server.init(&self.server, self.server_random.context(), &known.server);
+        try self.session.init(&.{
+            .crypto = self.client_random.context(),
+            .trust = known.trust,
+            .start = if (known.server.is_direct) .direct else .request,
+            .unix_seconds = known.unix_seconds,
+            .room = &self.room,
+        });
+        return .{ .tls = &self.session };
     }
 
     fn login(self: *Link) connection.Login {
@@ -93,11 +138,11 @@ pub const Link = struct {
             .crypto = test_crypto.context(),
             .password = known.password,
             .cache = &self.key_cache,
-            .channel = known.channel,
             .is_binding_required = known.is_binding_required,
             .iterations_min = known.iterations_min,
             .entropy = known.entropy,
         });
+        if (known.end_point != null) self.exchange.bind(known.end_point);
         return .{ .scram = &self.exchange };
     }
 
@@ -105,31 +150,48 @@ pub const Link = struct {
         return self.has_started and self.ended == self.scenario.requests.len;
     }
 
-    fn move_to_server(self: *Link) bool {
+    fn give_to_server(self: *Link, bytes: []const u8) !void {
+        if (self.options.tls != null) return self.tls_server.receive(bytes, self.now_ns);
+        self.server.receive(bytes, self.now_ns);
+    }
+
+    /// What the server has sent and the client has not got.
+    fn waiting_bytes(self: *Link) usize {
+        if (self.options.tls == null) return self.server.output_len;
+        self.tls_server.flush();
+        return self.tls_server.output_len;
+    }
+
+    fn take_from_server(self: *Link, room: []u8) []const u8 {
+        return if (self.options.tls == null) self.server.take_output(room) else self.tls_server.take_output(room);
+    }
+
+    fn move_to_server(self: *Link) !bool {
+        const has_report = self.sent_late > 0;
         self.report_sent(self.sent_late);
         const waiting = self.connection.send_buffer();
         const bytes = self.options.to_server.next(waiting);
-        if (bytes.len > 0) self.server.receive(bytes, self.now_ns);
+        if (bytes.len > 0) try self.give_to_server(bytes);
         self.sent_late = if (self.options.is_sent_late) bytes.len else 0;
         self.report_sent(bytes.len - self.sent_late);
         if (self.options.to_server.is_at_end()) self.server.end_of_input(self.now_ns);
-        return bytes.len > 0;
+        return bytes.len > 0 or has_report;
     }
 
     fn report_sent(self: *Link, bytes: usize) void {
         if (bytes > 0) self.connection.sent(bytes);
     }
 
-    fn move_to_client(self: *Link) bool {
+    pub fn move_to_client(self: *Link) bool {
         const room = self.connection.receive_buffer();
-        const waiting = self.server.output[0..@min(self.server.output_len, room.len)];
+        const waiting = room[0..@min(self.waiting_bytes(), room.len)];
         const start = self.options.to_client.delivered;
-        const bytes = self.server.take_output(room[0..self.options.to_client.next(waiting).len]);
+        const bytes = self.take_from_server(room[0..self.options.to_client.next(waiting).len]);
         for (self.options.changes) |change| {
             if (change.at >= start and change.at < start + bytes.len) room[change.at - start] ^= change.with;
         }
         if (bytes.len > 0) self.connection.received(bytes.len);
-        const is_server_gone = self.server.phase == .ended and self.server.output_len == 0;
+        const is_server_gone = self.server.phase == .ended and self.waiting_bytes() == 0 and !self.options.is_held_open;
         if (is_server_gone or self.options.to_client.is_at_end()) self.connection.end_of_stream();
         return bytes.len > 0;
     }
@@ -148,6 +210,7 @@ pub const Link = struct {
                 .ended => |ended| try self.take_end(&ended),
                 .closed => |closed| {
                     self.closed = closed.cause;
+                    self.tls_failure = closed.tls;
                     self.closed_by = if (closed.server) |*server| server.sqlstate else null;
                 },
             }
@@ -205,6 +268,22 @@ pub const Link = struct {
             self.server.turn(self.now_ns);
         }
         return true;
+    }
+
+    /// The program closes the connection, unless it closed by itself. The server hears that when the stream still
+    /// goes there.
+    fn say_goodbye(self: *Link) !void {
+        if (self.closed == null) {
+            self.connection.close(.closed);
+            const event = self.connection.next() orelse return error.Stuck;
+            try testing.expectEqual(.closed, event.closed.cause);
+        }
+        const bytes = self.options.to_server.next(self.connection.send_buffer());
+        self.connection.sent(bytes.len);
+        if (bytes.len > 0) try self.give_to_server(bytes);
+        try testing.expectEqual(null, self.connection.next());
+        // No key of the session is left.
+        if (self.options.tls != null) try testing.expectEqual(.closed, self.session.client.state());
     }
 
     /// The server runs what it has got, after the connection is gone.
@@ -273,3 +352,11 @@ pub const Link = struct {
         return if (is_in_database) self.database.committed[answer] else @intFromBool(fixtures.answers[answer].writes);
     }
 };
+
+/// Two runs come to the same results.
+pub fn expect_same(expected: *const Link, actual: *const Link) !void {
+    try testing.expectEqual(expected.ended, actual.ended);
+    try testing.expectEqual(expected.closed, actual.closed);
+    try testing.expectEqualSlices(Result, expected.results[0..expected.ended], actual.results[0..actual.ended]);
+    try testing.expectEqual(expected.database.committed, actual.database.committed);
+}

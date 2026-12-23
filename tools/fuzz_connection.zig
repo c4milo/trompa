@@ -10,6 +10,8 @@ pub fn main(init: std.process.Init) !void {
     const arguments = try init.minimal.args.toSlice(init.arena.allocator());
     const count = if (arguments.len > 1) try std.fmt.parseInt(u64, arguments[1], 10) else count_default;
     const first = if (arguments.len > 2) try std.fmt.parseInt(u64, arguments[2], 10) else 0;
-    for (first..first + count) |seed| try connection_test.random.run_seed(seed);
+    var fixture: connection_test.random.Fixture = undefined;
+    try fixture.load(.good, .web);
+    for (first..first + count) |seed| try connection_test.random.run_seed(seed, &fixture);
     std.debug.print("fuzz-connection: {d} seeds from {d}\n", .{ count, first });
 }

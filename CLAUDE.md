@@ -114,4 +114,6 @@ consumer alone.
   conversations that `sim` must answer as a real server does. The files go in `src/sim/`.
 - `python3 tools/record_logins.py <PostgreSQL's bin directory> > src/scram/recorded_logins.zig`: records
   logins with SCRAM, which trompa must repeat byte for byte. Run `zig fmt` after each recorder.
+- `python3 tools/make_certificates.py src/sim/certificates`: makes the good and the bad certificates of the
+  TLS tests, with new keys. It needs the Python package `cryptography`.
 - `-Drelease` builds ReleaseSafe. The build offers no other release mode, because assertions stay on.

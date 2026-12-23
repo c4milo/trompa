@@ -195,6 +195,49 @@ one was caught.
 | L25 | `connection.zig` | a message of the login that has no room is lost | "a login is bound over TLS, and an output with little room changes nothing" |
 | L26 | `session_start.zig` | a server that asks for the password in cleartext gets no answer | "a server that proves nothing starts no session, and gets no request" |
 
+## tls
+
+Run on 2026-12-23, with `zig build test-tls`, `zig build test-connection` and
+`zig build test-connection_test`. Each one was caught. Where several tests fail, the table names the first.
+
+| Id | File | Change | The test that fails |
+| --- | --- | --- | --- |
+| T1 | `session.zig` | a server can ask for records of any length | "a server that asks for short records, or takes TLS with no protocol, is refused" |
+| T2 | `session.zig` | direct TLS goes on with a server that does not say what it speaks | "a session starts with each kind of server, and direct TLS needs the name of the protocol" |
+| T3 | `session.zig` | the login is not bound to the certificate | "a login over TLS is bound to the certificate" |
+| T4 | `session.zig` | the certificate is checked for a name that is not the program's | "a certificate starts a session only when it is right in each way" |
+| T5 | `session.zig` | a certificate that is not valid yet is taken | "a certificate starts a session only when it is right in each way" |
+| T6 | `session.zig` | a certificate that is no longer valid is taken | "a certificate starts a session only when it is right in each way" |
+| T7 | `session.zig` | a pin beside the anchors is not checked | "a pinned key is enough, or it comes on top of the other checks" |
+| T8 | `anchors.zig` | a public root takes a certificate with the rules for a private one | "a certificate starts a session only when it is right in each way" |
+| T9 | `session.zig` | the record with new keys overwrites those behind it | "the record with new keys goes before the records that need them" |
+| T10 | `session.zig` | the keys stay in memory after a handshake that did not end | "a certificate starts a session only when it is right in each way" |
+| T11 | `session.zig` | the server does not hear why its certificate is refused | "a certificate starts a session only when it is right in each way" |
+| T12 | `session.zig` | the server's last record does not end the stream | "the server's last record ends the session while the stream is open" |
+| T13 | `connection_tls.zig` | bytes behind the answer to the request for TLS are read as messages | "a server that does not take TLS gets nothing more, and its text stays unknown" |
+| T14 | `connection_tls.zig` | the client goes on in cleartext when the server has no TLS | "a server that does not take TLS gets nothing more, and its text stays unknown" |
+| T15 | `connection_tls.zig` | the login does not know that it goes over TLS | "a login over TLS is bound to the certificate" |
+| T16 | `connection_tls.zig` | the client answers a server with no room for the answer | "a session starts with each kind of server, and direct TLS needs the name of the protocol" |
+| T17 | `connection_tls.zig` | the program does not hear why the server was refused | "a certificate starts a session only when it is right in each way" |
+| T18 | `connection_tls.zig` | the rest of a request goes out after the close | "an output that holds one statement at a time changes nothing" |
+| T19 | `connection_tls.zig` | the server does not hear that the client goes | "a connection that closes says so to the server" |
+| T20 | `connection_tls.zig` | the messages that wait go out after the close | "a request that did not go out does not follow the close" |
+| T21 | `connection_tls.zig` | a record that was changed counts as the end of the stream | "a byte over TLS that changed on its way ends the session, and gives the program nothing false" |
+| T22 | `input.zig` | more than one byte is read as the answer to the request for TLS | "one byte answers the request for TLS" |
+| T23 | `input.zig` | a record has no room behind the part of a message | "the records follow the messages, and what is left moves to the start" |
+| T24 | `input.zig` | the part of a record is lost when the messages move | "the records follow the messages, and what is left moves to the start" |
+| T25 | `output.zig` | dropped messages count as written | "the output counts what it gave, and starts again when it is empty" |
+| T26 | `output.zig` | messages that wait move without their bytes | "the output counts what it gave, and starts again when it is empty" |
+| T27 | `output.zig` | a byte counts as given before it is | "the output counts what it gave, and starts again when it is empty" |
+| T28 | `connection.zig` | bytes that come after the server's last record stop the program | "the server's last record ends the session while the stream is open" |
+| T29 | `connection.zig` | a request goes out after the close | "nothing follows bytes that the socket has not taken" |
+| T30 | `connection_receive.zig` | a row that is too long is kept when it came in one record | "each scenario comes to the same end over TLS as in cleartext" |
+| T31 | `connection.zig` | a request says that the server broke the protocol when the TLS session failed | "a byte over TLS that changed on its way ends the session, and gives the program nothing false" |
+| T32 | `session_start.zig` | the startup message goes out twice | "each scenario comes to the same end over TLS as in cleartext" |
+| T33 | `connection_tls.zig` | an output that has no room for a handshake is taken | "TLS needs an output with room for its first message, and texts that hold no zero byte" |
+| T34 | `connection.zig` | the client says goodbye in the middle of a request | "a request that did not go out does not follow the close" |
+| T35 | `connection_tls.zig` | a stream that ends during the handshake keeps the connection open | "a session over TLS that is cut or ended at each byte comes to the same end or says nothing false" |
+
 ## connection
 
 Run on 2026-12-22, with `zig build test-connection` and `zig build test-connection_test`. Each one was
@@ -214,7 +257,7 @@ caught. Where several tests fail, the table names the first.
 | N10 | `progress.zig` | a wrong type of a parameter is not seen | "a statement with a wrong type is not prepared, and nothing runs" |
 | N11 | `progress.zig` | a script that leaves a transaction open leaves the session in use | "each end that the server states has its outcome" |
 | N12 | `progress.zig` | a message is taken in any state | "a message that the state does not allow breaks the protocol" |
-| N13 | `connection.zig` | the place in the stream does not count the bytes that went out before | "a stream from the server is cut and ended at each byte" |
+| N13 | `output.zig` | the place in the stream does not count the bytes that went out before | "a stream from the server is cut and ended at each byte" |
 | N14 | `connection.zig` | a request whose last byte is the last one that went out counts as cut | "each scenario comes to what it expects" |
 | N15 | `connection.zig` | a statement does not know that its COMMIT went out behind it | "a stream from the server is cut and ended at each byte" |
 | N16 | `connection.zig` | a request that waited is not planned again | "a request that waits for the statements of another does not prepare them again" |

@@ -18,9 +18,14 @@ fn options_of(login: *const Login, cache: *KeyCache) exchange.Options {
         .crypto = test_support.context(),
         .password = login.password,
         .cache = cache,
-        .channel = if (login.end_point) |end_point| .{ .tls = end_point } else .cleartext,
         .entropy = login.entropy,
     };
+}
+
+fn start(login: *const Login, cache: *KeyCache) Exchange {
+    var self: Exchange = .init(&options_of(login, cache));
+    if (login.end_point != null) self.bind(login.end_point);
+    return self;
 }
 
 /// Goes up to the client's proof, and gives the steps that the keys took.
@@ -39,12 +44,12 @@ test "trompa sends what a server of PostgreSQL accepted, and takes the server's 
     for (&recorded_logins.logins) |*login| {
         errdefer std.debug.print("the login is: {s}\n", .{login.name});
         var cache: KeyCache = .{};
-        var first: Exchange = .init(&options_of(login, &cache));
+        var first: Exchange = start(login, &cache);
         try testing.expect(try prove(&first, login) > 1);
         try testing.expectEqual(0, cache.iterations);
         try first.take_final(login.server_final);
         // The second login has the keys of the first.
-        var second: Exchange = .init(&options_of(login, &cache));
+        var second: Exchange = start(login, &cache);
         try testing.expectEqual(0, try prove(&second, login));
         try second.take_final(login.server_final);
     }
@@ -99,6 +104,7 @@ test "the login is bound when both sides can, and says so when the server does n
     const cases = [_]Case{
         .{ .channel = .cleartext, .offer = plain, .header = "n,," },
         .{ .channel = .cleartext, .offer = both, .header = "n,," },
+        .{ .channel = .cleartext, .is_required = true, .offer = both, .header = null },
         .{ .channel = .cleartext, .offer = .{ .plain = false, .plus = true }, .header = null },
         .{ .channel = .cleartext, .offer = .{ .plain = false, .plus = false }, .header = null },
         .{ .channel = .{ .tls = hash }, .offer = both, .header = "p=tls-server-end-point,," },
@@ -111,9 +117,9 @@ test "the login is bound when both sides can, and says so when the server does n
     for (cases) |case| {
         var cache: KeyCache = .{};
         var options = options_of(example, &cache);
-        options.channel = case.channel;
         options.is_binding_required = case.is_required;
         var login: Exchange = .init(&options);
+        if (case.channel == .tls) login.bind(case.channel.tls);
         const header = case.header orelse {
             try testing.expectError(error.Refused, login.choose(case.offer));
             continue;
@@ -126,9 +132,9 @@ test "the login is bound when both sides can, and says so when the server does n
 test "the longest message of the client has room" {
     var cache: KeyCache = .{};
     var options = options_of(over_tls, &cache);
-    options.channel = .{ .tls = "h" ** limits.end_point_bytes_max };
     options.iterations_min = 1;
     var login: Exchange = .init(&options);
+    login.bind("h" ** limits.end_point_bytes_max);
     _ = try login.choose(.{ .plain = true, .plus = true });
     const client_nonce = login.write_first()["p=tls-server-end-point,,n=,r=".len..];
     var buffer: [limits.message_bytes_max]u8 = undefined;

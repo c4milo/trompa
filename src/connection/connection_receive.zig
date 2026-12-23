@@ -5,6 +5,7 @@ const value = @import("value");
 const wire = @import("wire");
 const progress_module = @import("progress.zig");
 const connection_module = @import("connection.zig");
+const connection_tls = @import("connection_tls.zig");
 const Connection = connection_module.Connection;
 const Event = connection_module.Event;
 const Message = wire.Message;
@@ -13,12 +14,10 @@ const Received = progress_module.Received;
 /// The next event of the messages that have arrived. Null says that the next message is not whole, or that
 /// the connection closed.
 pub fn next(self: *Connection) ?Event {
-    // Each pass takes a message, so the bytes that wait bound the loop.
-    for (0..self.input.len + 1) |_| {
-        if (!drop_long_row(self)) return wait(self);
-        const found = wire.frame.next(self.unread(), self.input.len - wire.constants.header_bytes) catch return violate(self);
-        switch (found) {
-            .incomplete => return wait(self),
+    // Each pass takes a message or a record, so the bytes that wait bound the loop.
+    for (0..self.input.buffer.len + 1) |_| {
+        switch (find(self) catch return violate(self)) {
+            .incomplete => if (!connection_tls.open_record(self)) return wait(self),
             .too_long => |long| start_long_row(self, &long),
             .frame => |frame| {
                 if (take(self, &frame)) |event| return event;
@@ -29,9 +28,15 @@ pub fn next(self: *Connection) ?Event {
     unreachable;
 }
 
+/// The message at the start of the input, after what is left of a long row.
+fn find(self: *Connection) wire.frame.Error!wire.frame.Next {
+    if (!drop_long_row(self)) return .incomplete;
+    return wire.frame.next(self.input.messages(), self.input.body_bytes_max());
+}
+
 /// The input ends before a message does. That is the end when nothing more can arrive.
 fn wait(self: *Connection) ?Event {
-    if (self.is_stream_ended) self.close(.ended);
+    if (self.input.is_ended) self.close(.ended);
     return null;
 }
 
@@ -42,8 +47,8 @@ fn violate(self: *Connection) ?Event {
 
 /// Drops what has arrived of a long row. False says that more of it must arrive.
 fn drop_long_row(self: *Connection) bool {
-    const count = @min(self.long_row_left, self.unread().len);
-    self.input_start += count;
+    const count = @min(self.long_row_left, self.input.messages().len);
+    self.input.drop_messages(count);
     self.long_row_left -= count;
     return self.long_row_left == 0;
 }
@@ -71,7 +76,7 @@ fn take(self: *Connection, frame: *const wire.Frame) ?Event {
         else => if (self.phase == .starting) on_start(self, &message) else on_request(self, &message),
     };
     // The rows stay in the input until the next call, and `rows_bytes` counts them.
-    if (self.rows_bytes == 0) self.input_start += frame.bytes();
+    if (self.rows_bytes == 0) self.input.drop_messages(frame.bytes());
     return event;
 }
 
@@ -237,12 +242,12 @@ fn columns_expected(self: *const Connection) usize {
 /// The rows that have arrived whole, from the one at the start of the input on. A message that is no row, or
 /// that is not right, waits for the next call.
 fn collect_rows(self: *Connection) Event {
-    const messages = self.unread();
+    const messages = self.input.messages();
     const columns = columns_expected(self);
     var len: usize = 0;
     // Each pass takes the header of a message at least.
     for (0..messages.len / wire.constants.header_bytes + 1) |_| {
-        len += row_len(messages[len..], columns) orelse break;
+        len += row_len(messages[len..], self.input.body_bytes_max(), columns) orelse break;
     }
     assert(len > 0 and len <= messages.len);
     self.rows_bytes = len;
@@ -256,8 +261,8 @@ fn collect_rows(self: *Connection) Event {
 }
 
 /// The length of the row at the start of `messages`, or null when there is none that is whole and right.
-fn row_len(messages: []const u8, columns: usize) ?usize {
-    const found = wire.frame.next(messages, messages.len) catch return null;
+fn row_len(messages: []const u8, body_bytes_max: usize, columns: usize) ?usize {
+    const found = wire.frame.next(messages, body_bytes_max) catch return null;
     if (found != .frame or found.frame.tag != .data_row) return null;
     const row = wire.row.Row.parse(found.frame.body) catch return null;
     return if (row.column_count == columns) found.frame.bytes() else null;

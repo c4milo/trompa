@@ -21,3 +21,11 @@ pub const answers_max: usize = 64;
 
 /// The most fields of an error that the server writes.
 pub const report_text_bytes_max: usize = 256;
+
+/// The longest chain of a certificate that a test uses, and the memory of a chain.
+pub const certificates_max: usize = 2;
+pub const certificate_bytes_max: usize = 2048;
+
+/// The memory of a handshake, and of the name that the client sends.
+pub const handshake_bytes_max: usize = 20_480;
+pub const server_name_bytes_max: usize = 255;

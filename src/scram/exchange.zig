@@ -59,7 +59,6 @@ pub const Options = struct {
     password: []const u8,
     /// The keys of earlier logins with the same password.
     cache: *KeyCache,
-    channel: Channel,
     /// Whether to refuse a server that does not bind the login to its certificate.
     is_binding_required: bool = false,
     iterations_min: u32 = constants.iterations_min_default,
@@ -82,6 +81,7 @@ const digest_text_bytes: usize = scram.base64_len(constants.digest_bytes);
 
 pub const Exchange = struct {
     options: Options,
+    channel: Channel = .cleartext,
     stage: enum { new, challenged, deriving, derived, proved, done } = .new,
     binding: ?Binding = null,
     client_nonce: [nonce_bytes]u8 = undefined,
@@ -99,19 +99,22 @@ pub const Exchange = struct {
     pub fn init(options: *const Options) Exchange {
         assert(options.iterations_min > 0 and options.iterations_min <= options.iterations_max);
         assert(options.password.len <= limits.password_bytes_max);
-        switch (options.channel) {
-            .cleartext => assert(!options.is_binding_required),
-            .tls => |end_point| assert(end_point == null or end_point.?.len <= limits.end_point_bytes_max),
-        }
         var self: Exchange = .{ .options = options.* };
         _ = scram.base64_encode(&self.client_nonce, &options.entropy) catch unreachable;
         return self;
     }
 
+    /// The login goes over TLS. `end_point` is the hash of the server's certificate, or null when it has none.
+    pub fn bind(self: *Exchange, end_point: ?[]const u8) void {
+        assert(self.stage == .new);
+        assert(end_point == null or end_point.?.len <= limits.end_point_bytes_max);
+        self.channel = .{ .tls = end_point };
+    }
+
     /// Chooses the mechanism that binds the login to the certificate, when both sides can.
     pub fn choose(self: *Exchange, offer: Offer) error{Refused}!Mechanism {
         assert(self.stage == .new);
-        const can_bind = switch (self.options.channel) {
+        const can_bind = switch (self.channel) {
             .cleartext => false,
             .tls => |end_point| end_point != null,
         };
@@ -188,7 +191,7 @@ pub const Exchange = struct {
         var input: [constants.header_end_point.len + limits.end_point_bytes_max]u8 = undefined;
         var writer: core.Writer = .init(&input);
         writer.put(self.binding.?.header()) catch unreachable;
-        if (self.binding.? == .end_point) writer.put(self.options.channel.tls.?) catch unreachable;
+        if (self.binding.? == .end_point) writer.put(self.channel.tls.?) catch unreachable;
         return scram.base64_encode(buffer, writer.written()) catch unreachable;
     }
 

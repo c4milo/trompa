@@ -2,19 +2,23 @@
 //! owns (docs/design.md §6). It has no socket and no clock. The caller moves the bytes, and `next` gives
 //! what happened.
 //!
-//! - `connection.zig` holds the buffers and the queue of requests.
-//! - `connection_receive.zig` takes the server's messages.
+//! - `connection.zig` holds the queue of requests. `input.zig` and `output.zig` hold the buffers.
+//! - `connection_receive.zig` takes the server's messages, and `connection_tls.zig` starts and ends TLS.
 //! - `progress.zig` holds the rules of one request, and `write_cursor.zig` writes its messages.
 const std = @import("std");
 const assert = std.debug.assert;
 const core = @import("core");
+const tls = @import("tls");
 const value = @import("value");
 const wire = @import("wire");
+const connection_tls = @import("connection_tls.zig");
 const receive = @import("connection_receive.zig");
 const request_module = @import("request.zig");
 const server_error = @import("server_error.zig");
 const session_start = @import("session_start.zig");
 const write_cursor = @import("write_cursor.zig");
+const Input = @import("input.zig").Input;
+const Output = @import("output.zig").Output;
 const Progress = progress.Progress;
 const WriteCursor = write_cursor.WriteCursor;
 
@@ -26,6 +30,7 @@ pub const Request = request_module.Request;
 pub const Rows = @import("rows.zig").Rows;
 pub const ServerError = server_error.ServerError;
 pub const Login = session_start.Login;
+pub const Security = session_start.Security;
 pub const StartOptions = session_start.Options;
 
 /// Why a connection takes no more requests.
@@ -39,6 +44,10 @@ pub const CloseCause = enum {
     authentication,
     version,
     encoding,
+    /// The server does not take TLS.
+    tls_refused,
+    /// The TLS session failed. `Closed.tls` can say why.
+    tls,
     /// A request left the session in a state that no other request can follow.
     unusable,
     deadline,
@@ -54,7 +63,15 @@ pub const CloseCause = enum {
             .protocol, .encoding => .protocol,
             .deadline => .deadline,
             .closed => .closed,
-            .ended, .authentication, .version, .unusable => .connection,
+            .ended, .authentication, .version, .tls_refused, .tls, .unusable => .connection,
+        };
+    }
+
+    /// Whether the client ends a session that the server still holds for a good one.
+    fn is_of_client(self: CloseCause) bool {
+        return switch (self) {
+            .encoding, .unusable, .deadline, .closed => true,
+            .ended, .server, .protocol, .authentication, .version, .tls_refused, .tls => false,
         };
     }
 };
@@ -82,7 +99,7 @@ pub const Ended = struct {
     warning: ?ServerError,
 };
 
-pub const Closed = struct { cause: CloseCause, server: ?ServerError };
+pub const Closed = struct { cause: CloseCause, server: ?ServerError, tls: ?tls.Failure };
 
 /// A request that the connection has and has not ended.
 pub const Pending = struct {
@@ -95,35 +112,33 @@ pub const Pending = struct {
 };
 
 pub const Options = struct {
-    /// The longest message that is kept whole is as long as `input`.
+    /// The longest message that is kept whole is as long as `input`. With TLS, it is
+    /// `tls.limits.record_bytes_max` shorter.
     input: []u8,
     /// It holds the startup message, each message of a login, and the longest statement with its parameters and
-    /// `limits.statement_overhead_bytes_max`.
+    /// `limits.statement_overhead_bytes_max`. With TLS, it has `tls.sealed_bytes_max` of that, and
+    /// `tls.limits.flight_bytes_max`.
     output: []u8,
     statements: []const value.Description,
 };
 
 pub const Connection = struct {
     statements: []const value.Description,
-    phase: enum { starting, ready, closing, closed } = .starting,
+    phase: enum { tls_requested, tls_handshake, starting, ready, closing, closed } = .starting,
     close_cause: CloseCause = .ended,
 
-    input: []u8,
-    input_start: usize = 0,
-    input_end: usize = 0,
-    is_stream_ended: bool = false,
+    input: Input,
     /// The bytes of the rows that the last event holds.
     rows_bytes: usize = 0,
     /// The bytes of a row that is too long, which have not arrived or are not dropped.
     long_row_left: usize = 0,
 
-    output: []u8,
-    output_start: usize = 0,
-    output_end: usize = 0,
-    /// The bytes of the stream before `output[0]`.
-    output_before: u64 = 0,
-    /// The bytes of the stream that `send_buffer` has given.
-    given: u64 = 0,
+    output: Output,
+    /// What the server should still hear after the close.
+    farewell: []const u8 = "",
+    /// Null in cleartext.
+    session: ?*tls.Session = null,
+    tls_failure: ?tls.Failure = null,
     copy_refusal: enum { none, alone, with_sync } = .none,
 
     start: session_start.SessionStart = .{},
@@ -148,19 +163,24 @@ pub const Connection = struct {
     has_warning: bool = false,
 
     pub fn init(options: *const Options) Connection {
-        assert(options.input.len > wire.constants.header_bytes);
-        assert(options.input.len <= wire.limits.message_length_max);
-        assert(options.output.len <= wire.limits.message_length_max);
         assert(options.statements.len <= limits.statements_max);
-        return .{ .input = options.input, .output = options.output, .statements = options.statements };
+        return .{ .input = .init(options.input), .output = .init(options.output), .statements = options.statements };
     }
 
-    /// Writes the startup message. The caller has a stream of bytes to the server.
+    /// Starts the session. The caller has a stream of bytes to the server.
     pub fn open(self: *Connection, options: *const StartOptions) core.Writer.StringError!void {
-        assert(self.phase == .starting and self.output_end == 0);
-        var writer: core.Writer = .init(self.output);
-        try self.start.write(&writer, options);
-        self.output_end = writer.index;
+        assert(self.phase == .starting and self.output.is_empty());
+        self.start = .init(options);
+        var writer = self.output.writer() orelse return error.NoSpaceLeft;
+        try self.start.write(&writer);
+        switch (options.security) {
+            .cleartext => self.output.keep(&writer),
+            // The message goes out after the handshake. It was written here so that a wrong text fails now.
+            .tls => |session| {
+                self.start.is_startup_due = true;
+                try connection_tls.begin(self, session, writer.written().len);
+            },
+        }
     }
 
     /// Sends a request after those that the connection has. The caller sends a second one only in the
@@ -204,69 +224,69 @@ pub const Connection = struct {
         return self.key.view();
     }
 
-    /// The bytes that wait for the socket. The caller sends them, and calls `sent`.
+    /// The bytes that wait for the socket. The caller sends them, and calls `sent`. After the close, they say
+    /// goodbye to the server: the caller can send them once more, and waits for no answer.
     pub fn send_buffer(self: *Connection) []const u8 {
-        self.given = self.output_before + self.output_end;
-        return self.output[self.output_start..self.output_end];
+        if (self.is_closing()) return self.farewell;
+        return self.output.give() catch {
+            self.close(.tls);
+            return self.farewell;
+        };
     }
 
     pub fn sent(self: *Connection, count: usize) void {
-        assert(count <= self.output_end - self.output_start);
-        assert(self.output_before + self.output_start + count <= self.given);
-        self.output_start += count;
-        if (self.output_start < self.output_end) return;
-        self.output_before += self.output_end;
-        self.output_start = 0;
-        self.output_end = 0;
-        self.fill();
+        if (self.is_closing()) {
+            self.farewell = self.farewell[@min(count, self.farewell.len)..];
+            return;
+        }
+        self.output.sent(count);
+        if (self.output.is_empty()) self.fill();
     }
 
     /// The room for the next bytes of the socket. It is empty while the last event holds rows, because the
     /// rows lie in the same buffer.
     pub fn receive_buffer(self: *Connection) []u8 {
-        if (self.rows_bytes > 0) return self.input[0..0];
-        const left = self.unread();
-        std.mem.copyForwards(u8, self.input[0..left.len], left);
-        self.input_start = 0;
-        self.input_end = left.len;
-        return self.input[self.input_end..];
+        if (self.rows_bytes > 0) return self.input.buffer[0..0];
+        return self.input.room();
     }
 
     pub fn received(self: *Connection, count: usize) void {
-        assert(count <= self.input.len - self.input_end);
-        assert(!self.is_stream_ended);
-        self.input_end += count;
+        // The bytes can come after the connection closed for another cause.
+        if (!self.is_closing()) self.input.received(count);
     }
 
     /// The stream ended or failed. The messages that arrived before still count.
     pub fn end_of_stream(self: *Connection) void {
-        self.is_stream_ended = true;
+        self.input.is_ended = true;
+    }
+
+    fn is_closing(self: *const Connection) bool {
+        return self.phase == .closing or self.phase == .closed;
     }
 
     /// Ends the connection. `next` then gives the end of each request.
     pub fn close(self: *Connection, cause: CloseCause) void {
-        if (self.phase == .closing or self.phase == .closed) return;
+        if (self.is_closing()) return;
+        const says_terminate = self.is_idle() and cause.is_of_client();
         self.phase = .closing;
         self.close_cause = cause;
         self.start.forget_login();
+        self.farewell = connection_tls.end(self, says_terminate);
     }
 
     /// The next event, or null when the connection waits for the socket or for a request.
     pub fn next(self: *Connection) ?Event {
-        self.input_start += self.rows_bytes;
+        self.input.drop_messages(self.rows_bytes);
         self.rows_bytes = 0;
+        if (self.phase == .tls_requested) connection_tls.take_answer(self);
+        if (self.phase == .tls_handshake) connection_tls.shake_hands(self);
         if (self.phase == .starting or self.phase == .ready) {
             if (receive.next(self)) |event| return event;
         }
         return switch (self.phase) {
-            .starting, .ready, .closed => null,
+            .tls_requested, .tls_handshake, .starting, .ready, .closed => null,
             .closing => self.next_end(),
         };
-    }
-
-    pub fn unread(self: *const Connection) []const u8 {
-        assert(self.input_start <= self.input_end);
-        return self.input[self.input_start..self.input_end];
     }
 
     /// Takes the oldest request from the queue, whose progress has come to `end`.
@@ -299,6 +319,7 @@ pub const Connection = struct {
             return .{ .closed = .{
                 .cause = self.close_cause,
                 .server = if (self.is_error_of_close) self.server_error.view() else null,
+                .tls = self.tls_failure,
             } };
         }
         const end = self.queue[0].progress.end_at_loss(self.close_cause.of_request(!self.has_ended_by_close), .{
@@ -312,7 +333,7 @@ pub const Connection = struct {
 
     fn is_given(self: *const Connection, pending: *const Pending) bool {
         const end_at = pending.end_at orelse return false;
-        return end_at <= self.given;
+        return end_at <= self.output.given;
     }
 
     /// The commit of a transaction is its last request.
@@ -349,14 +370,14 @@ pub const Connection = struct {
 
     /// Writes what the output has room for. A request waits here while the one before it is described.
     pub fn fill(self: *Connection) void {
-        var writer: core.Writer = .{ .buffer = self.output, .index = self.output_end };
+        var writer = self.output.writer() orelse return;
         // What has no room waits for `sent`. An empty output has room for each statement and for a login.
         switch (self.phase) {
-            .starting => self.start.write_due(&writer) catch assert(writer.index > 0),
-            .ready => self.write_all(&writer) catch assert(writer.index > 0),
-            .closing, .closed => return,
+            .starting => self.start.write_due(&writer) catch assert(!self.output.is_empty()),
+            .ready => self.write_all(&writer) catch assert(!self.output.is_empty() or self.output.place(&writer) > self.output.written),
+            .tls_requested, .tls_handshake, .closing, .closed => return,
         }
-        self.output_end = writer.index;
+        self.output.keep(&writer);
     }
 
     fn write_all(self: *Connection, writer: *core.Writer) core.Writer.Error!void {
@@ -367,7 +388,7 @@ pub const Connection = struct {
             pending.has_started = true;
             try pending.cursor.write(writer, pending.request, self.statements);
             if (!pending.cursor.is_whole()) return;
-            pending.end_at = self.output_before + writer.index;
+            pending.end_at = self.output.place(writer);
             self.written_count += 1;
         }
     }
@@ -394,6 +415,9 @@ comptime {
 
 test {
     _ = @import("connection_receive.zig");
+    _ = @import("connection_tls.zig");
+    _ = @import("input.zig");
+    _ = @import("output.zig");
     _ = @import("progress.zig");
     _ = @import("progress_test.zig");
     _ = @import("server_error.zig");

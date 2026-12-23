@@ -59,6 +59,8 @@ pub const Server = struct {
 
     input: [limits.stream_bytes_max]u8 = undefined,
     input_len: usize = 0,
+    /// All bytes that the client sent.
+    input_bytes: usize = 0,
     output: [limits.stream_bytes_max]u8 = undefined,
     output_len: usize = 0,
     /// The bytes of the output that the caller has taken.
@@ -76,6 +78,8 @@ pub const Server = struct {
     work: run.Work = .{},
     statement_timeout_ns: ?u64 = null,
     is_client_gone: bool = false,
+    /// Whether the client said that it goes.
+    has_terminate: bool = false,
     /// The key of a cancel that this connection carried. The caller gives it to the session it names.
     cancel_request: ?u32 = null,
 
@@ -89,6 +93,7 @@ pub const Server = struct {
         assert(bytes.len <= self.input.len - self.input_len);
         @memcpy(self.input[self.input_len..][0..bytes.len], bytes);
         self.input_len += bytes.len;
+        self.input_bytes += bytes.len;
         self.turn(now_ns);
     }
 
@@ -179,7 +184,10 @@ pub const Server = struct {
         if (self.phase == .login_first or self.phase == .login_final) return self.log_in(message);
         const request = client_message.parse_request(message) catch return self.fault("a request is malformed");
         if (self.phase == .copying) return self.copy(&request);
-        if (request == .terminate) return self.end_session();
+        if (request == .terminate) {
+            self.has_terminate = true;
+            return self.end_session();
+        }
         if (request == .sync) {
             self.is_skipping = false;
             return run.sync(self, now_ns);

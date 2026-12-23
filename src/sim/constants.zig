@@ -7,6 +7,7 @@ pub const header_bytes: usize = 5;
 pub const protocol_3_0: u32 = 196_608;
 pub const cancel_request: u32 = 80_877_102;
 pub const tls_request: u32 = 80_877_103;
+pub const tls_request_bytes: usize = 8;
 /// The bits of a version that hold its minor version, and its major version when shifted down.
 pub const minor_version_mask: u32 = 0xffff;
 pub const major_version_shift: u5 = 16;
@@ -15,6 +16,10 @@ pub const major_version: u32 = 3;
 pub const kind_statement: u8 = 'S';
 pub const kind_portal: u8 = 'P';
 pub const refuse_tls: u8 = 'N';
+pub const accept_tls: u8 = 'S';
+
+/// The protocol that a server selects in TLS (protocol.sgml, "SSL Session Encryption").
+pub const tls_protocol: []const u8 = "postgresql";
 
 /// What a client and a server say in a login (protocol.sgml, "AuthenticationSASL"; RFC 5802 §7).
 pub const authentication_cleartext: u32 = 3;

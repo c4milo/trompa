@@ -16,7 +16,7 @@ const Options = link_module.Options;
 const scenario = &fixtures.scenarios[0];
 const hash: []const u8 = "h" ** scram.constants.digest_bytes;
 const known: Options.Login = .{ .password = "pencil" };
-const known_over_tls: Options.Login = .{ .password = "pencil", .channel = .{ .tls = hash } };
+const known_over_tls: Options.Login = .{ .password = "pencil", .end_point = hash };
 
 fn expect_start(options: *const Options) !void {
     var link: Link = undefined;
@@ -40,7 +40,7 @@ test "the simulated server and the connection log in as PostgreSQL and its clien
             .server = .{ .login = .{ .password = login.password, .salt = salt, .iterations = iterations, .nonce = nonce, .end_point = login.end_point } },
             .login = .{
                 .password = login.password,
-                .channel = if (login.end_point) |end_point| .{ .tls = end_point } else .cleartext,
+                .end_point = login.end_point,
                 .entropy = login.entropy,
                 .iterations_min = 4096,
             },
@@ -151,11 +151,10 @@ fn feed(messages: []const Message, derives: bool) !?connection.CloseCause {
         .crypto = test_crypto.context(),
         .password = recorded.password,
         .cache = &cache,
-        .channel = .cleartext,
         .entropy = recorded.entropy,
     });
     var client: connection.Connection = .init(&.{ .input = &input, .output = &output, .statements = &.{} });
-    try client.open(&.{ .login = .{ .scram = &exchange }, .user = "app" });
+    try client.open(&.{ .security = .cleartext, .login = .{ .scram = &exchange }, .user = "app" });
     for (messages) |*message| {
         var writer: core.Writer = .init(client.receive_buffer());
         try sim.server_message.authentication(&writer, message.kind, message.data);

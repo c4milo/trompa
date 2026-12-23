@@ -6,6 +6,7 @@ const core = @import("core");
 const wire = @import("wire");
 const limits = @import("limits.zig");
 const scram = @import("scram");
+const tls = @import("tls");
 const Authentication = wire.authentication.Authentication;
 const Setting = wire.session.Setting;
 
@@ -17,7 +18,17 @@ pub const Login = union(enum) {
     scram: *scram.Exchange,
 };
 
+/// What carries the messages.
+pub const Security = union(enum) {
+    /// Everyone on the way can read and change them. The program writes this word itself.
+    cleartext,
+    /// The caller started the session, and keeps it until the connection has closed.
+    tls: *tls.Session,
+};
+
+/// Each text stays where it is until the session has started or closed.
 pub const Options = struct {
+    security: Security,
     login: Login,
     user: []const u8,
     /// Null for the database that has the name of the user.
@@ -88,21 +99,27 @@ pub const StoredKey = struct {
 pub const SessionStart = struct {
     /// `challenged`, `deriving`, `proved` and `verified` are the steps of SCRAM (RFC 5802 §5).
     stage: enum { authenticating, challenged, deriving, proved, verified, greeting, started } = .authenticating,
+    options: Options = .{ .security = .cleartext, .login = .trust, .user = "" },
     login: Login = .trust,
-    /// A message of the login that waits for room in the output.
+    /// Whether the startup message waits for room in the output.
+    is_startup_due: bool = false,
+    /// A message of the login that waits too.
     due: ?Due = null,
-    protocol_min: u32 = wire.constants.protocol_3_0,
     version: u32 = wire.constants.protocol_3_2,
     refusal: Refusal = .protocol,
 
     const Due = struct { mechanism: ?scram.Mechanism, data: []const u8 };
 
-    /// Writes the startup message. The caller gives texts with no zero byte, and an output with room.
-    pub fn write(self: *SessionStart, writer: *core.Writer, options: *const Options) core.Writer.StringError!void {
+    pub fn init(options: *const Options) SessionStart {
+        const self: SessionStart = .{ .options = options.*, .login = options.login };
         assert(options.user.len > 0);
         assert(options.protocol_min <= self.version);
-        self.protocol_min = options.protocol_min;
-        self.login = options.login;
+        return self;
+    }
+
+    /// Writes the startup message. The caller gives texts with no zero byte, and an output with room.
+    pub fn write(self: *const SessionStart, writer: *core.Writer) core.Writer.StringError!void {
+        const options = &self.options;
         var digits: [limits.timeout_digits_max]u8 = undefined;
         const timeout = std.fmt.bufPrint(&digits, "{d}", .{options.statement_timeout_ms}) catch unreachable;
         const settings = [_]Setting{
@@ -115,20 +132,29 @@ pub const SessionStart = struct {
         return wire.client.startup(writer, self.version, &settings);
     }
 
-    /// Writes the next message of the login, when there is one.
+    /// Writes the startup message or the next one of the login, when it waits.
     pub fn write_due(self: *SessionStart, writer: *core.Writer) core.Writer.Error!void {
+        if (self.is_startup_due) {
+            self.write(writer) catch |err| return no_room(err);
+            self.is_startup_due = false;
+        }
         const due = self.due orelse return;
         if (due.mechanism) |mechanism| {
             const name = switch (mechanism) {
                 .scram_sha_256 => wire.constants.mechanism_scram_sha_256,
                 .scram_sha_256_plus => wire.constants.mechanism_scram_sha_256_plus,
             };
-            wire.client.sasl_initial_response(writer, name, due.data) catch |err| switch (err) {
-                error.NoSpaceLeft => return error.NoSpaceLeft,
-                error.ZeroByteInText => unreachable,
-            };
+            wire.client.sasl_initial_response(writer, name, due.data) catch |err| return no_room(err);
         } else try wire.client.sasl_response(writer, due.data);
         self.due = null;
+    }
+
+    /// The texts were checked before, so only the room can be missing.
+    fn no_room(err: core.Writer.StringError) core.Writer.Error {
+        return switch (err) {
+            error.NoSpaceLeft => error.NoSpaceLeft,
+            error.ZeroByteInText => unreachable,
+        };
     }
 
     /// Runs one step of the login's keys. The caller calls it while the stage is `deriving`.
@@ -225,7 +251,7 @@ pub const SessionStart = struct {
     fn negotiate(self: *SessionStart, negotiation: *const wire.session.VersionNegotiation) Error!void {
         const is_older = negotiation.version >= wire.constants.protocol_3_0 and negotiation.version < self.version;
         if (!is_older or negotiation.option_count > 0) return self.refuse(.protocol);
-        if (negotiation.version < self.protocol_min) return self.refuse(.version);
+        if (negotiation.version < self.options.protocol_min) return self.refuse(.version);
         self.version = negotiation.version;
     }
 
@@ -258,8 +284,8 @@ fn negotiation_of(version: u32, option_count: u32) wire.Message {
 test "the startup message asks for version 3.2, the user, UTF-8 and the timeout" {
     var buffer: [longest_bytes]u8 = undefined;
     var writer: core.Writer = .init(&buffer);
-    var start: SessionStart = .{};
-    try start.write(&writer, &.{ .login = .trust, .user = "app", .statement_timeout_ms = std.math.maxInt(u32) });
+    const start: SessionStart = .init(&.{ .security = .cleartext, .login = .trust, .user = "app", .statement_timeout_ms = std.math.maxInt(u32) });
+    try start.write(&writer);
     const expected = "\x00\x00\x00\x63\x00\x03\x00\x02user\x00app\x00database\x00app\x00client_encoding\x00UTF8\x00" ++
         "application_name\x00\x00statement_timeout\x004294967295\x00\x00";
     try testing.expectEqualStrings(expected, writer.written());
@@ -291,7 +317,7 @@ test "each wrong start is refused, and says why" {
         try testing.expectError(error.Refused, receive_all(&start, case.messages));
         try testing.expectEqual(case.refusal, start.refusal);
     }
-    var strict: SessionStart = .{ .protocol_min = wire.constants.protocol_3_2 };
+    var strict: SessionStart = .init(&.{ .security = .cleartext, .login = .trust, .user = "app", .protocol_min = wire.constants.protocol_3_2 });
     try testing.expectError(error.Refused, receive_all(&strict, &.{negotiation_of(wire.constants.protocol_3_0, 0)}));
     try testing.expectEqual(Refusal.version, strict.refusal);
 }

@@ -117,7 +117,7 @@ The build declares each module with its imports, so the build enforces the direc
 | `wire` | `core` | the codec: build a client's message, parse a server's message |
 | `value` | `core`, `stdx` | the binary form of each type of §11, and `Statement`; stdx checks UTF-8 |
 | `scram` | `core`, `stdx` | SCRAM's client, which derives its key in steps |
-| `tls` | `core`, `stdx` | one TLS session over the connection's buffers, and the certificate's binding |
+| `tls` | `stdx` | one TLS session over the connection's buffers, the certificate's binding, and the anchors of a PEM file |
 | `connection` | `core`, `wire`, `value`, `scram`, `tls` | the state machine of §6 |
 | `pool` | all of the above | connections, request slots, transactions, deadlines, reconnects |
 | `sim` | `core`, `wire`, `stdx` | the simulated server and its script, for tests alone |
@@ -758,6 +758,9 @@ Rules:
     its own when that of the request is out. When another message of the request reaches the server before
     the refusal, the server ends the session.
 12. A session has UTF-8 text. When the server reports another `client_encoding`, the connection closes.
+13. A connection that closes says so when it can: `Terminate` from an idle session, then the end of the TLS
+    session, or the alert that says why TLS failed. When a part of a request waits for the socket, nothing
+    more goes out. The rest of that request could commit it.
 
 One request: `queued`, then `sent`, then `ending`, then `ended` when `take` hands over its final event.
 Its slot is free at the `take` after that one.
@@ -881,19 +884,37 @@ Rules:
 
 **The default is verified TLS.** `Config.tls` has no default value and three forms:
 
-- `verify`: the certificate must reach an anchor of the caller and carry the host's name. Pins can be
-  added. An endpoint that is an address must set `server_name`, or `init` fails.
-- `pins`: the server must hold a pinned key.
+- `verify`: the certificate must reach an anchor of the caller, be valid now and carry the host's name. Pins
+  can be added. An endpoint that is an address must set `server_name`, or `init` fails.
+- `pins`: the server must hold a pinned key. This is the way for a self-signed certificate, whose key is
+  pinned.
 - `cleartext`: the program writes this word itself. No other form ever turns into it.
+
+**Anchors.** `tls.read_anchors` reads them from the text of a PEM file. The caller names the rules for the
+chains that end there, and there is no default:
+
+| Rules | For | A server's certificate |
+| --- | --- | --- |
+| `web` | a public CA | lists its names, and says that it is for a server |
+| `private` | a CA of one's own | RFC 5280 alone. With no list of names, its common name must match |
+
+The certificate that PostgreSQL's documentation tells a reader to make has a common name alone, so it needs
+`private`. OpenSSL before 3.2 makes it with version 1 of X.509. stdx refuses that version under each form of
+trust, and libpq takes it. Such a server needs a new certificate.
 
 **The start of TLS.**
 
-- By default the pool sends `SSLRequest`, and reads exactly one byte. More bytes with it break the
-  protocol (CVE-2021-23222). An error message at that point is not shown to the program as the
-  server's, because nothing has proved who sent it (CVE-2024-10977).
+- By default the pool sends `SSLRequest`, and reads exactly one byte. What follows that byte is read as TLS,
+  and bytes that someone added fail there (CVE-2021-23222). An error message at that point is not shown to
+  the program as the server's, because nothing has proved who sent it (CVE-2024-10977).
 - `tls_start = .direct` saves a round trip on PostgreSQL 17 and later. Each session offers the ALPN
   name `postgresql`, and direct TLS requires the server to select it.
 - Sessions ask for no tickets. A resumed session carries no certificate, so it has nothing to bind.
+- The startup message goes out with the client's last message of the handshake.
+- A server that asks for records under 512 bytes is refused (RFC 8449). Each record adds 22 bytes, so
+  shorter ones would leave no bound for the output. PostgreSQL's server asks for nothing.
+- When TLS fails, the program gets the alert of the side that ended it, such as `certificate_expired` or
+  `unknown_ca`. The server gets it too, and writes it to its log.
 
 **SCRAM.**
 
@@ -958,7 +979,11 @@ measured, unless the reason says otherwise.
 | `request_bytes` | 8,192, option | the parameters of one request; more is `error.RequestTooLarge` |
 | `message_bytes` | 65,536, option | the longest server message that is kept whole, such as a row |
 | `record_bytes_max` | 16,645 | RFC 9846: 5 for the header, 16,384, and 256 for expansion |
-| `output_bytes` | 32,768, option | one sealed write; a longer request takes several, but it holds the longest statement |
+| `peer_record_bytes_least` | 512 | the shortest records that a server can ask for |
+| `anchors_max` | 256 | a system's own list has about 150 |
+| `handshake_bytes_max` | 20,480 | a chain of four certificates of 3,072 bytes, which is stdx's limit for each |
+| `flight_bytes_max` | 2,421 | the client's first message with the longest name; the output has this room |
+| `output_bytes` | 32,768, option | one sealed write; a longer request takes several, but it holds the longest statement, sealed |
 | `statement_overhead_bytes_max` | 512 | what a statement needs in the output beside its SQL and its parameters |
 | `handshakes` | 2, option | TLS handshakes at one time, which share 40 KiB of room each |
 | `cancels` | 1, option | `CancelRequest` connections at one time; others wait |
@@ -980,7 +1005,7 @@ measured, unless the reason says otherwise.
 | `backoff_ns_min`, `_max` | 100 ms and 10 s, options | |
 | `operations_per_turn_max` | 3 for each connection | a receive, a send and a close |
 
-**Memory at the defaults, computed.** One connection takes 24,672 bytes for the TLS session (measured),
+**Memory at the defaults, computed.** One connection takes 24,208 bytes for the TLS session (measured),
 82,181 for input and 32,768 for output: about 136 KiB. Eight take 1.07 MiB. The request slots take
 512 KiB, the handshake rooms 80 KiB, and the cancel connection about 50 KiB. The pool is about
 1.7 MiB.
@@ -993,7 +1018,7 @@ of the message before it. That is one copy for each byte, and rows are read in p
 - **The simulated server.** `sim` holds a server of the protocol on a virtual clock and one seed. It runs a
   script: rows, errors, notices, delays, and an end at any point. Its SCRAM is apart from the client's,
   over stdx's hashes, and it can play a server that does not know the password. Its TLS is stdx's server
-  side.
+  side, so both sides of that test share one library. A real server is the check of that library.
 - **Recorded conversations.** A test that trusts a wrong model of the server proves nothing. So a script
   records conversations with a real PostgreSQL: errors, transactions, deferred checks, timeouts, cancels
   and a COPY. The simulated server must send the same messages, and commit the same change. Another script
@@ -1078,7 +1103,8 @@ Each step ends when its gate passes. `zig build test` runs the lint first in eve
 6. **`scram`.** Gate: the example of RFC 7677 §3, a wrong server signature, and each limit. Done on
    2026-12-22. It also sends what a PostgreSQL 16 server accepted, with and without the binding.
 7. **`tls`.** The session, the binding and direct TLS. Gate: the every-byte test over TLS, and each bad
-   certificate of a table is refused.
+   certificate of a table is refused. Done on 2026-12-23. It also logged in to a PostgreSQL 16 server, with
+   the login bound to certificates of each kind. That server has no direct TLS, so step 10 checks it.
 8. **`pool`.** The queue, transactions, deadlines, cancel, probes, backoff and endpoints. Gate: random
    scripts from 10,000 seeds keep the rules of §4 and §7.
 9. **`trompa_rotor`.** The driver, with cocuyo for names. Gate: the three examples run against a

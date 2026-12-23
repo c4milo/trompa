@@ -14,6 +14,7 @@ pub const protocol_3_2: u32 = 0x0003_0002;
 /// The numbers that a client sends in place of a version ("CancelRequest" and "SSLRequest").
 pub const cancel_request_code: u32 = 80_877_102;
 pub const tls_request_code: u32 = 80_877_103;
+pub const tls_request_bytes: usize = length_bytes + @sizeOf(u32);
 
 /// The kinds of "Authentication" message that this library reads. Each other number is a method that
 /// it does not support.

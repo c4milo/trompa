@@ -10,14 +10,6 @@ const Scenario = fixtures.Scenario;
 
 const Direction = enum { to_server, to_client };
 
-/// Two runs come to the same results.
-fn expect_same(expected: *const Link, actual: *const Link) !void {
-    try testing.expectEqual(expected.ended, actual.ended);
-    try testing.expectEqual(expected.closed, actual.closed);
-    try testing.expectEqualSlices(link_module.Result, expected.results[0..expected.ended], actual.results[0..actual.ended]);
-    try testing.expectEqual(expected.database.committed, actual.database.committed);
-}
-
 fn expect_every_byte(scenario: *const Scenario, comptime direction: Direction, is_pipelined: bool) !void {
     var whole: Link = undefined;
     var link: Link = undefined;
@@ -29,7 +21,7 @@ fn expect_every_byte(scenario: *const Scenario, comptime direction: Direction, i
         var cut = options;
         @field(cut, @tagName(direction)).cut_at = at;
         try link.run(scenario, &cut);
-        try expect_same(&whole, &link);
+        try link_module.expect_same(&whole, &link);
         var ended = options;
         @field(ended, @tagName(direction)).end_at = at;
         try link.run(scenario, &ended);

@@ -12,7 +12,6 @@ pub const constants = @import("constants.zig");
 pub const recorded_logins = @import("recorded_logins.zig");
 pub const limits = @import("limits.zig");
 pub const server_message = @import("server_message.zig");
-pub const Channel = exchange.Channel;
 pub const Error = exchange.Error;
 pub const Exchange = exchange.Exchange;
 pub const KeyCache = @import("keys.zig").KeyCache;
