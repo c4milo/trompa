@@ -4,6 +4,7 @@
 //! - `exchange.zig` holds one login.
 //! - `keys.zig` derives its keys in steps, and keeps those of the last login.
 //! - `server_message.zig` reads what the server sends.
+//! - `stored_password.zig` writes what a server stores for a password.
 const stdx = @import("stdx");
 const exchange = @import("exchange.zig");
 
@@ -12,6 +13,7 @@ pub const constants = @import("constants.zig");
 pub const recorded_logins = @import("recorded_logins.zig");
 pub const limits = @import("limits.zig");
 pub const server_message = @import("server_message.zig");
+pub const stored_password = @import("stored_password.zig");
 pub const Error = exchange.Error;
 pub const Exchange = exchange.Exchange;
 pub const KeyCache = @import("keys.zig").KeyCache;
@@ -30,4 +32,5 @@ test {
     _ = @import("hmac.zig");
     _ = @import("keys.zig");
     _ = server_message;
+    _ = stored_password;
 }

@@ -122,7 +122,7 @@ The build declares each module with its imports, so the build enforces the direc
 | `core` | nothing | limits, `Handle`, `Outcome`, `SqlState`, errors, the bounds-checked reader and writer |
 | `wire` | `core` | the codec: build a client's message, parse a server's message |
 | `value` | `core`, `stdx` | the binary form of each type of §11, and `Statement`; stdx checks UTF-8 |
-| `scram` | `core`, `stdx` | SCRAM's client, which derives its key in steps |
+| `scram` | `core`, `stdx` | SCRAM's client, which derives its key in steps, and the text that a server stores |
 | `tls` | `stdx` | one TLS session over the connection's buffers, the certificate's binding, and the anchors of a PEM file |
 | `connection` | `core`, `wire`, `value`, `scram`, `tls` | the state machine of §6 |
 | `pool` | all of the above | connections, request slots, transactions, deadlines, reconnects |
@@ -1139,6 +1139,27 @@ try client.set_token(token, .{ .valid_for = .fromSeconds(900) });
    longest is `PoolOptions.token_bytes`.
 9. The pool wipes the text when a new one comes, and when it closes.
 
+### A password for another role
+
+A program that makes roles gives the server a password for each one. SQL has no parameters there, so the password would
+stand in the text of the command, and in the server's log. The program sends what the server stores instead:
+
+```zig
+var salt: trompa.stored_password.Salt = undefined;
+try io.randomSecure(&salt);
+var buffer: [trompa.stored_password.text_bytes_max]u8 = undefined;
+const text = try trompa.stored_password.write(&buffer, password, .{ .salt = &salt });
+// CREATE ROLE app LOGIN PASSWORD '<text>'
+```
+
+1. The text is `SCRAM-SHA-256$<iterations>:<salt>$<StoredKey>:<ServerKey>`, as `scram_build_secret` of PostgreSQL makes
+   it. It has no quote and no backslash.
+2. The text lets nobody log in, because the server keeps a hash of the client's key. But someone who has it can guess
+   passwords, so a program keeps it as a secret.
+3. The password has the rules of a login. An empty one is an error, because the server then takes the password away.
+4. The count of iterations is 4,096 by default, as the server's own is, and 100,000 at most. The call does all the work
+   at once, about 1 us for each iteration.
+
 ## 11. Types
 
 | PostgreSQL | Zig | Notes |
@@ -1230,6 +1251,7 @@ measured, unless the reason says otherwise.
 | `scram`'s `message_bytes_max` | 2,048 | PostgreSQL's own messages are far shorter |
 | `nonce_bytes_max`, `salt_bytes_max` | 256, 128 | PostgreSQL's have 48 characters and 16 bytes |
 | `scram`'s `iterations_min`, `_max` | 4,096 and 100,000, options | RFC 7677 §4; about 96 ms of CPU in all, measured in §2 |
+| `scram`'s `stored_password_bytes_max` | 135 | the text of a stored password with the longest count |
 | `step_iterations_max` | 256 | one step of the login's key: about 0.25 ms, computed from §2 |
 | `connect_ns` | 5 s, option | for each address |
 | `startup_ns` | 10 s, option | from the TCP connection to `idle` |

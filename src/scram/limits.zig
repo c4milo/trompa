@@ -1,4 +1,5 @@
 //! The bounds of a login with SCRAM (docs/design.md §12).
+const std = @import("std");
 const constants = @import("constants.zig");
 const stdx = @import("stdx");
 
@@ -26,3 +27,8 @@ pub const binding_text_bytes_max: usize = stdx.crypto.scram.base64_len(constants
 /// The client's last message without its proof, and with it. The first message is shorter.
 pub const unproved_bytes_max: usize = "c=".len + binding_text_bytes_max + ",r=".len + nonce_bytes_max;
 pub const client_message_bytes_max: usize = unproved_bytes_max + ",p=".len + stdx.crypto.scram.base64_len(constants.digest_bytes);
+
+/// The longest text that a server stores for a password. It has no quote and no backslash, so it can stand between
+/// quotes in SQL.
+pub const stored_password_bytes_max: usize = constants.stored_scheme.len + std.fmt.count("{d}", .{constants.iterations_max_default}) +
+    ":".len + stdx.crypto.scram.base64_len(constants.stored_salt_bytes) + "$".len + stdx.crypto.scram.base64_len(constants.digest_bytes) + ":".len + stdx.crypto.scram.base64_len(constants.digest_bytes);

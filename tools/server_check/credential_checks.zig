@@ -18,6 +18,7 @@ const Secret = struct {
     refusal: trompa.SqlState,
 };
 
+const sql_bytes_max = 256;
 const token_bytes_max = (trompa.PoolOptions{}).token_bytes;
 const valid_for: std.Io.Duration = .fromSeconds(2);
 
@@ -50,13 +51,24 @@ pub fn run(client: *Client, kind: Kind) !void {
     // The time of a token ends no session. The next login needs another one.
     try client.wait(@intCast(valid_for.nanoseconds));
     try client.wait_for_sessions();
-    if (kind == .asked_password) try client.execute("ALTER ROLE asked_password PASSWORD 'charcoal'");
+    if (kind == .asked_password) try change_password(client, "charcoal");
     try end_session(client);
     try expect_wanted(client);
     try give(client, kind, if (kind == .asked_password) "charcoal" else secret.right, .{});
     try client.wait_for_sessions();
     try end_session(client);
     try client.wait_for_sessions();
+}
+
+/// Gives the server what it stores, and not the password.
+fn change_password(client: *Client, password: []const u8) !void {
+    const stored_password = trompa.stored_password;
+    var salt: stored_password.Salt = undefined;
+    try client.io.randomSecure(&salt);
+    var text: [stored_password.text_bytes_max]u8 = undefined;
+    const stored = try stored_password.write(&text, password, .{ .salt = &salt });
+    var sql: [sql_bytes_max]u8 = undefined;
+    try client.execute(try std.fmt.bufPrint(&sql, "ALTER ROLE asked_password PASSWORD '{s}'", .{stored}));
 }
 
 fn give(client: *Client, kind: Kind, text: []const u8, options: trompa_rotor.TokenOptions) !void {
