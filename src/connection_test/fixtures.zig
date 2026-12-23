@@ -103,7 +103,12 @@ const insert_long = "INSERT f INTO a_table_with_a_longer_name";
 
 pub const answers = statement_answers ++ copy_fixtures.answers;
 
+/// What a session that listens hears of `notify`. The simulated server gives this number to its first session.
+pub const notification: connection.Notification = .{ .process_id = (sim.server.Options{}).process_id, .channel = "changes", .payload = "item 1" };
+pub const notify = "NOTIFY changes, 'item 1'";
+
 const statement_answers = [_]Answer{
+    .{ .sql = notify, .tag = "NOTIFY", .notifies = .{ .channel = notification.channel, .payload = notification.payload } },
     .{ .sql = "INSERT a", .parameter_type_ids = &.{int8_id}, .parameters = parameter_one.bytes, .tag = "INSERT 0 1", .writes = true },
     .{ .sql = "INSERT b", .tag = "INSERT 0 1", .writes = true },
     .{ .sql = "INSERT c", .tag = "INSERT 0 1", .writes = true, .standby_ns = minute_ns },
@@ -174,7 +179,7 @@ fn bundle(comptime begin: ?[]const u8, comptime parts: []const Part) Request {
     return .{ .kind = .statements, .is_in_transaction = true, .is_bundle = true, .begin = begin, .parts = parts };
 }
 
-fn script(comptime sql: []const u8) Request {
+pub fn script(comptime sql: []const u8) Request {
     return .{ .kind = .script, .script = sql };
 }
 

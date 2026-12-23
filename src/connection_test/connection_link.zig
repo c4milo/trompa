@@ -51,6 +51,7 @@ pub const Options = struct {
     is_held_open: bool = false,
     /// Null for a session in cleartext.
     tls: ?Tls = null,
+    hears_notifications: bool = false,
     /// The bytes of the server's stream that change on their way.
     changes: []const Change = &.{},
 
@@ -102,6 +103,7 @@ pub const Link = struct {
     parts: [connection.limits.batch_statements_max]?core.Cause = @splat(null),
     part_count: usize = 0,
     parts_warned: usize = 0,
+    notifications: usize = 0,
     has_started: bool = false,
     closed: ?connection.CloseCause = null,
     closed_by: ?core.SqlState = null,
@@ -124,6 +126,7 @@ pub const Link = struct {
             .input = self.input[0..if (is_secure) self.input.len else input_bytes],
             .output = self.output[0..if (is_secure) self.output.len else self.options.output_bytes],
             .statements = &fixtures.statements,
+            .hears_notifications = self.options.hears_notifications,
         });
         try self.connection.open(&.{ .security = try self.secure(), .login = self.login(), .user = "app" });
         for (0..limits.rounds_max) |_| {
@@ -213,7 +216,7 @@ pub const Link = struct {
         return bytes.len > 0;
     }
 
-    fn take_events(self: *Link) !bool {
+    pub fn take_events(self: *Link) !bool {
         var has_event = self.connection.is_deriving();
         if (has_event) self.connection.derive();
         // An event takes a byte of the stream at least, or it ends a request.
@@ -226,6 +229,13 @@ pub const Link = struct {
                 .rows => |rows| try self.take_rows(rows),
                 .room => |copy_room| try self.give_data(copy_room),
                 .data => |data| try self.take_data(data),
+                .notification => |*notification| {
+                    try testing.expectEqualDeep(fixtures.notification, notification.*);
+                    try testing.expect(self.has_started);
+                    // The socket writes nothing over it.
+                    try testing.expectEqual(0, self.connection.receive_buffer().len);
+                    self.notifications += 1;
+                },
                 .part_ended => |ended| try self.take_part_end(&ended),
                 .ended => |ended| try self.take_end(&ended),
                 .closed => |closed| {
@@ -446,4 +456,5 @@ pub fn expect_same(expected: *const Link, actual: *const Link) !void {
     try testing.expectEqual(expected.closed, actual.closed);
     try testing.expectEqualSlices(Result, expected.results[0..expected.ended], actual.results[0..actual.ended]);
     try testing.expectEqual(expected.database.committed, actual.database.committed);
+    try testing.expectEqual(expected.notifications, actual.notifications);
 }

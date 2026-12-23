@@ -18,6 +18,7 @@ pub const SqlState = enum(u40) {
     string_data_right_truncation = code("22001"),
     numeric_value_out_of_range = code("22003"),
     division_by_zero = code("22012"),
+    invalid_parameter_value = code("22023"),
     invalid_text_representation = code("22P02"),
     bad_copy_file_format = code("22P04"),
     not_null_violation = code("23502"),

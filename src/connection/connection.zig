@@ -35,6 +35,7 @@ pub const Data = @import("rows.zig").Data;
 pub const Room = @import("room.zig").Room;
 pub const RoomError = @import("room.zig").Error;
 pub const Rows = @import("rows.zig").Rows;
+pub const Notification = wire.session.Notification;
 pub const ServerError = server_error.ServerError;
 pub const StoredError = server_error.StoredError;
 pub const Login = session_start.Login;
@@ -94,6 +95,8 @@ pub const Event = union(enum) {
     room: *Room,
     /// The oldest request is a COPY to the client, and this is its data.
     data: Data,
+    /// A NOTIFY on a channel that the session listens to. Only a connection that hears notifications has this event.
+    notification: Notification,
     /// A statement of the oldest request ran, and its transaction goes on. Only a bundle has this event.
     part_ended: PartEnded,
     /// The oldest request has ended. It gets this event once, and no other event after it.
@@ -138,15 +141,18 @@ pub const Options = struct {
     /// `tls.limits.flight_bytes_max`.
     output: []u8,
     statements: []const value.Description,
+    /// Whether notifications are for the program. If not, they are dropped.
+    hears_notifications: bool = false,
 };
 
 pub const Connection = struct {
     statements: []const value.Description,
+    hears_notifications: bool,
     phase: enum { tls_requested, tls_handshake, starting, ready, closing, closed } = .starting,
     close_cause: CloseCause = .ended,
 
     input: Input,
-    /// The bytes of the rows or of the data that the last event holds.
+    /// The bytes of the rows, the data or the notification that the last event holds.
     rows_bytes: usize = 0,
     /// The bytes of a row that is too long, which have not arrived or are not dropped.
     long_row_left: usize = 0,
@@ -192,7 +198,7 @@ pub const Connection = struct {
 
     pub fn init(options: *const Options) Connection {
         assert(options.statements.len <= limits.statements_max);
-        return .{ .input = .init(options.input), .output = .init(options.output), .statements = options.statements };
+        return .{ .input = .init(options.input), .output = .init(options.output), .statements = options.statements, .hears_notifications = options.hears_notifications };
     }
 
     /// Starts the session. The caller has a stream of bytes to the server.

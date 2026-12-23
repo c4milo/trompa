@@ -74,7 +74,7 @@ fn take(self: *Connection, frame: *const wire.Frame) ?*const Event {
     const event = switch (message) {
         .notice_response => |*report| keep_warning(self, report),
         .parameter_status => |*setting| change_setting(self, setting),
-        .notification_response => if (self.phase == .starting and self.start.stage != .greeting) violate(self) else null,
+        .notification_response => |*notification| on_notification(self, notification, frame.bytes()),
         .error_response => |*report| on_error(self, report),
         else => if (self.phase == .starting) on_start(self, &message) else on_request(self, &message),
     };
@@ -90,6 +90,14 @@ fn keep_warning(self: *Connection, report: *const wire.report.Report) ?*const Ev
         self.has_warning = true;
     }
     return null;
+}
+
+/// A notification can come between any two messages. It lies in the input, as rows do.
+fn on_notification(self: *Connection, notification: *const wire.session.Notification, bytes: usize) ?*const Event {
+    if (self.phase == .starting and self.start.stage != .greeting) return violate(self);
+    if (self.phase != .ready or !self.hears_notifications) return null;
+    self.rows_bytes = bytes;
+    return self.give(.{ .notification = notification.* });
 }
 
 fn change_setting(self: *Connection, setting: *const wire.session.Setting) ?*const Event {
