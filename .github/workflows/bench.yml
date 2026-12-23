@@ -35,7 +35,7 @@ jobs:
           sudo apt-get install -y -q postgresql-18 libpq-dev
       - name: Build
         env:
-          TREES: 0-now=HEAD mixed=48b6749+direct sockets=f677083+direct cold=HEAD+cold nodit=HEAD+nodit z-now=HEAD
+          TREES: 0-now=HEAD pad2=HEAD+pad:2048 pad5=HEAD+pad:5120 pad8=HEAD+pad:8192 pad11=HEAD+pad:11264 pad14=HEAD+pad:14336 mixed=48b6749+direct
         run: |
           lscpu | grep "Model name\|L1\|L2"; uname -r
           mkdir -p out
