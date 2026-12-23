@@ -70,7 +70,7 @@ LIBRARIES = [
     Library("tokio-postgres", [(SOURCE, f"cargo install --quiet --locked --path tokio_postgres --root {OUTPUT}")],
             [os.path.join(OUTPUT, "bin", "tokio_postgres_client")], lambda: f"{crate_version('tokio-postgres')} on tokio {crate_version('tokio')}"),
     Library("pg.zig", [(os.path.join(SOURCE, "pg_zig"), f"{PG_ZIG_ZIG} build --prefix {OUTPUT}")],
-            [os.path.join(OUTPUT, "bin", "pg_zig_client")], lambda: "commit " + found(r"pg\.zig#([0-9a-f]{8})", "pg_zig", "build.zig.zon"), lacks=["batch"]),
+            [os.path.join(OUTPUT, "bin", "pg_zig_client")], lambda: "commit " + found(r"pg\.zig#([0-9a-f]{8})", "pg_zig", "build.zig.zon"), lacks=["batch", "copy"]),
     Library("pgx", [(os.path.join(SOURCE, "pgx"), f"go build -o {program('pgx_client')} .")],
             [program("pgx_client")], lambda: found(r"pgx/v5 v(\S+)", "pgx", "go.mod") + " on " + output_of("go", "env", "GOVERSION")),
     Library("Postgres.js", [(os.path.join(SOURCE, "node"), "npm ci --ignore-scripts --no-audit --no-fund")],

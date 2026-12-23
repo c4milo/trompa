@@ -23,6 +23,17 @@ INSERT INTO bench_users
 SELECT id, 'user' || lpad(id::text, 6, '0') || '@example.com', 'Name ' || lpad(id::text, 6, '0'), id % 2 = 0,
        timestamptz '2026-01-01 00:00:00+00' + id * interval '1 second'
 FROM generate_series(1, 10200) AS id;
+
+-- The rows that the programs load with COPY. They are in no log and no index, so the server does little for each one.
+CREATE UNLOGGED TABLE bench_copied (id int4 NOT NULL, email text NOT NULL, name text NOT NULL, is_active bool NOT NULL, created_at timestamptz NOT NULL);
+"""
+
+# What a load must leave: the count of the rows, and whether each one of a sample is as its key says.
+CHECK_COPIED = """
+SELECT (SELECT count(*) FROM bench_copied),
+       (SELECT coalesce(bool_and(email = 'user' || lpad(id::text, 6, '0') || '@example.com' AND name = 'Name ' || lpad(id::text, 6, '0')
+                                 AND is_active = (id % 2 = 0) AND created_at = timestamptz '2026-01-01 00:00:00+00' + id * interval '1 second'), true)
+        FROM bench_copied TABLESAMPLE SYSTEM (1));
 """
 
 # Every library gets the same cipher, and nothing but the queries runs on the server's cores.
@@ -102,6 +113,15 @@ class Server:
 
     def query(self, sql, database=USER):
         return run(self.program("psql"), "-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-h", self.directory, "-p", str(self.port), "-U", USER, "-d", database, "-c", sql)
+
+    def empty_copied(self):
+        self.query("TRUNCATE bench_copied")
+
+    def check_copied(self, rows, rows_least):
+        """Each load has `rows` rows, and it left all of them or none."""
+        count, is_right = self.query(CHECK_COPIED).strip().split("|")
+        if int(count) < rows_least or int(count) % rows != 0 or is_right != "t":
+            raise SystemExit(f"the loads left {count} rows, and it is {is_right} that they are right")
 
     def wait_until_idle(self):
         """The sessions of the last program end after it does, and the next program must not pay for that."""

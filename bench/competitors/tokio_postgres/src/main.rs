@@ -16,14 +16,20 @@ use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{Mutex, Notify};
 use tokio::task::{LocalSet, spawn_local};
+use tokio_postgres::binary_copy::BinaryCopyInWriter;
 use tokio_postgres::config::{Host, SslMode};
+use tokio_postgres::types::Type;
 use tokio_postgres::{Client, Config, Error, NoTls, Statement};
 
 const ONE: &str = "SELECT id, email, name, is_active, created_at FROM bench_users WHERE id = $1";
 const MANY: &str = "SELECT id, email, name, is_active, created_at FROM bench_users WHERE id >= $1 ORDER BY id LIMIT 100";
 
+const COPY: &str = "COPY bench_copied (id, email, name, is_active, created_at) FROM STDIN (FORMAT binary)";
+const COPY_TYPES: [Type; 5] = [Type::INT4, Type::TEXT, Type::TEXT, Type::BOOL, Type::TIMESTAMPTZ];
+
 const BATCH_STATEMENTS: u32 = 16;
 const MANY_ROWS: u32 = 100;
+const COPY_ROWS: u32 = 1000;
 const KEYS: u32 = 10_000;
 const KEY_STEP: u32 = 7919;
 const TEXT_BYTES: u64 = 33;
@@ -35,33 +41,70 @@ const IN_FLIGHT_MAX: usize = 1024;
 type Failure = Box<dyn std::error::Error>;
 type Message = [u8; MESSAGE_BYTES];
 
+/// A row that the loads take.
+struct User {
+    id: i32,
+    email: String,
+    name: String,
+    is_active: bool,
+    created_at: SystemTime,
+}
+
+/// The rows of every load, made before the work starts. The place of a row is its key.
+fn make_users() -> Rc<Vec<User>> {
+    let user = |id: u32| User {
+        id: id as i32,
+        email: format!("user{id:06}@example.com"),
+        name: format!("Name {id:06}"),
+        is_active: id % 2 == 0,
+        created_at: UNIX_EPOCH + Duration::from_secs(FIRST_SECOND + id as u64),
+    };
+    Rc::new((0..=KEYS + COPY_ROWS).map(user).collect())
+}
+
 struct Session {
     client: Client,
     statement: Statement,
+    users: Rc<Vec<User>>,
     /// The statements of a request, and the rows of each one.
     statements: u32,
     rows: u32,
 }
 
 impl Session {
-    async fn open(work: &str) -> Result<Session, Failure> {
-        let (statements, rows) = match work {
-            "one" => (1, 1),
-            "batch" => (BATCH_STATEMENTS, 1),
-            "many" => (1, MANY_ROWS),
+    async fn open(work: &str, users: Rc<Vec<User>>) -> Result<Session, Failure> {
+        let (sql, statements, rows) = match work {
+            "one" => (ONE, 1, 1),
+            "batch" => (ONE, BATCH_STATEMENTS, 1),
+            "many" => (MANY, 1, MANY_ROWS),
+            "copy" => (COPY, 1, COPY_ROWS),
             _ => return Err("unknown work".into()),
         };
         let client = connect().await?;
-        let statement = client.prepare(if rows == 1 { ONE } else { MANY }).await?;
-        Ok(Session { client, statement, statements, rows })
+        let statement = client.prepare(sql).await?;
+        Ok(Session { client, statement, users, statements, rows })
     }
 
     /// Runs one request, and checks its rows.
     async fn run(&self, key: u32) {
+        if self.rows == COPY_ROWS {
+            assert_eq!(self.copy(key as usize).await.expect("a load failed"), COPY_ROWS as u64);
+            return;
+        }
         let result = if self.statements == 1 { self.query(key).await } else { self.batch(key).await };
         let (rows, sum) = result.expect("a request failed");
         assert_eq!(rows, self.statements * self.rows);
         assert_eq!(sum, expected_sum(key, rows));
+    }
+
+    /// Loads the rows from the key on, in the binary format.
+    async fn copy(&self, key: usize) -> Result<u64, Error> {
+        let writer = BinaryCopyInWriter::new(self.client.copy_in(&self.statement).await?, &COPY_TYPES);
+        pin_mut!(writer);
+        for user in &self.users[key..key + COPY_ROWS as usize] {
+            writer.as_mut().write(&[&user.id, &user.email, &user.name, &user.is_active, &user.created_at]).await?;
+        }
+        writer.finish().await
     }
 
     async fn batch(&self, key: u32) -> Result<(u32, u64), Error> {
@@ -203,11 +246,12 @@ async fn serve(sessions: Vec<Session>, mut input: OwnedReadHalf, mut output: Own
 async fn run() -> Result<(), Failure> {
     let words: Vec<String> = args().collect();
     let [_, mode, work, connections, last] = &words[..] else {
-        return Err("client <closed|serve> <one|batch|many> <connections> <seconds|descriptor>".into());
+        return Err("client <closed|serve> <one|batch|many|copy> <connections> <seconds|descriptor>".into());
     };
+    let users = if work == "copy" { make_users() } else { Rc::default() };
     let mut sessions = Vec::new();
     for _ in 0..connections.parse::<usize>()? {
-        sessions.push(Session::open(work).await?);
+        sessions.push(Session::open(work, users.clone()).await?);
     }
     if mode == "closed" {
         run_closed(sessions, last.parse()?).await;

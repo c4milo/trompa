@@ -18,7 +18,7 @@ measure it too.
 | [pg.zig](https://github.com/karlseguin/pg.zig) | Zig | One thread for each connection, because its calls block |
 | [pgx](https://github.com/jackc/pgx) | Go | One goroutine for each connection |
 | [Postgres.js](https://github.com/porsager/postgres) | JavaScript | Its own pool, on Node |
-| [node-postgres](https://github.com/brianc/node-postgres) | JavaScript | One `pg.Client` for each connection, on Node |
+| [node-postgres](https://github.com/brianc/node-postgres) | JavaScript | One `pg.Client` for each connection, on Node. COPY is in its package `pg-copy-streams` |
 | [asyncpg](https://github.com/MagicStack/asyncpg) | Python | One task for each connection, on uvloop |
 
 `bench/competitors/libraries.py` builds each program. The file of each library's package manager pins its version, and
@@ -27,13 +27,14 @@ the results name it.
 ## The work
 
 Each program has 16 connections, and prepares its statement once on each. It reads each value of each row into a value
-of its language. The table has 10,200 rows of five columns: an `int4`, two texts, a `bool` and a `timestamptz`.
+of its language. A load goes the other way: from values of the language to the table. The table has 10,200 rows of five columns: an `int4`, two texts, a `bool` and a `timestamptz`.
 
 | Name | One statement |
 | --- | --- |
 | `one` | Reads one row by its key |
 | `batch` | The same, but 16 of them go to the server in one round trip. pg.zig and asyncpg have no call for that |
 | `many` | Reads 100 rows by a range of keys |
+| `copy` | Loads 1,000 rows with COPY, into a table with the same columns and no index. pg.zig has no COPY |
 | `one_tls` | The same as `one`, over TLS 1.3 with the check of the certificate |
 
 ## How it is measured
@@ -53,13 +54,19 @@ of its language. The table has 10,200 rows of five columns: an `int4`, two texts
 
 - **The server is on the same machine.** With a network between them, the time of each answer is longer, and the CPU
   time of the library is the smaller part of it.
-- **`fsync` is off** at the server, and the work only reads. So the numbers say nothing of writes.
+- **`fsync` is off** at the server, and only `copy` writes. Its table is `UNLOGGED`, so the server writes no log for it.
+  With a log, each load takes the server longer.
 - **A library that used less than its core** waited for the server. Its throughput is then a lower bound, and the chart
   marks it with ≥.
 - **Programs differ in more than the library.** Node, Go and Python also run their own runtimes and collect garbage.
   That is a part of what their users pay, so it counts.
 - **A batch is not the same in each library.** In trompa, libpq, pgx and Postgres.js, the 16 statements are one
   transaction. tokio-postgres and node-postgres make a transaction of each one, which costs them more messages.
+- **A load is not the same in each library.** Each program has its rows ready before the work starts. trompa,
+  tokio-postgres, pgx and asyncpg turn them into PostgreSQL's binary format. libpq has no call for that, so its program
+  has code of its own that writes the format. Postgres.js and node-postgres take text, which their programs make.
+- **trompa checks more in a load.** Each load asks the server for the types of the columns, and checks that each text is
+  UTF-8. pgx and asyncpg ask once and keep the answer. libpq checks neither.
 
 ## Measure it again
 

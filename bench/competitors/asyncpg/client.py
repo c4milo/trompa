@@ -4,6 +4,7 @@ and read their rows, so it has no batch."""
 
 import asyncio
 import collections
+import datetime
 import json
 import os
 import resource
@@ -19,6 +20,8 @@ ONE = "SELECT id, email, name, is_active, created_at FROM bench_users WHERE id =
 MANY = "SELECT id, email, name, is_active, created_at FROM bench_users WHERE id >= $1 ORDER BY id LIMIT 100"
 
 MANY_ROWS = 100
+COPY_ROWS = 1000
+COPY_COLUMNS = ["id", "email", "name", "is_active", "created_at"]
 KEYS = 10_000
 KEY_STEP = 7919
 TEXT_BYTES = 33
@@ -27,15 +30,37 @@ FIRST_SECOND = 1_767_225_600
 MESSAGE_BYTES = 8
 
 
+def make_users():
+    """The rows that the loads take, made before the work starts. The place of a row is its key."""
+    first = datetime.datetime.fromtimestamp(FIRST_SECOND, datetime.timezone.utc)
+    return [(key, f"user{key:06}@example.com", f"Name {key:06}", key % 2 == 0, first + datetime.timedelta(seconds=key)) for key in range(KEYS + COPY_ROWS + 1)]
+
+
 class Work:
     """What each request does, and how many ended."""
 
     def __init__(self, name):
-        self.sql, self.rows = {"one": (ONE, 1), "many": (MANY, MANY_ROWS)}[name]
+        self.sql, self.rows = {"one": (ONE, 1), "many": (MANY, MANY_ROWS), "copy": (None, COPY_ROWS)}[name]
+        self.users = make_users() if name == "copy" else None
         self.completed = 0
         self.asked = 0
 
+    async def open(self):
+        """What a request runs on: a statement, or a connection for the loads."""
+        connection = await connect()
+        return await connection.prepare(self.sql) if self.sql else connection
+
+    async def load(self, connection, key):
+        """Loads the rows from the key on, in the binary format."""
+        status = await connection.copy_records_to_table("bench_copied", records=self.users[key : key + COPY_ROWS], columns=COPY_COLUMNS)
+        if status != f"COPY {COPY_ROWS}":
+            raise SystemExit("wrong rows")
+        self.completed += 1
+
     async def run(self, statement, key):
+        if self.users:
+            await self.load(statement, key)
+            return
         rows = await statement.fetch(key)
         total = 0
         for number, email, name, is_active, created_at in rows:
@@ -123,8 +148,7 @@ class Load(asyncio.Protocol):
 async def main():
     _, mode, name, connections, last = sys.argv
     work = Work(name)
-    opened = [await connect() for _ in range(int(connections))]
-    statements = [await connection.prepare(work.sql) for connection in opened]
+    statements = [await work.open() for _ in range(int(connections))]
     if mode == "closed":
         await run_closed(work, statements, int(last))
         return

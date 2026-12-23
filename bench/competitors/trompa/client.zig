@@ -1,6 +1,6 @@
 //! trompa's side of the comparison with other libraries (docs/performance.md). bench/competitors/compare.py runs it:
 //!
-//!     trompa_client closed <one|batch|many> <connections> <seconds>
+//!     trompa_client closed <one|batch|many|copy> <connections> <seconds>
 //!     trompa_client serve <one|many> <connections> <descriptor>
 //!
 //! `closed` keeps every connection busy for the time, and prints what it did. `serve` runs one statement for each
@@ -19,6 +19,9 @@ const Row = struct { id: i32, email: []const u8, name: []const u8, is_active: bo
 const One = trompa.Statement("SELECT id, email, name, is_active, created_at FROM bench_users WHERE id = $1", struct { id: i32 }, Row);
 const Many = trompa.Statement("SELECT id, email, name, is_active, created_at FROM bench_users WHERE id >= $1 ORDER BY id LIMIT 100", struct { id: i32 }, Row);
 
+/// Fills a table with rows of the program.
+const Copied = trompa.Load("bench_copied", Row);
+
 const RotorClient = trompa_rotor.Client(.{ .statements = &.{ One, Many }, .connections = limits.connections_max, .requests = limits.requests_max, .handshakes = limits.connections_max });
 
 const Mode = enum { closed, serve };
@@ -26,13 +29,18 @@ const Work = enum {
     one,
     batch,
     many,
+    copy,
 
     fn statements(work: Work) u32 {
         return if (work == .batch) limits.batch_statements_max else 1;
     }
 
     fn rows(work: Work) u32 {
-        return if (work == .many) constants.many_rows else 1;
+        return switch (work) {
+            .one, .batch => 1,
+            .many => constants.many_rows,
+            .copy => constants.copy_rows,
+        };
     }
 };
 
@@ -49,6 +57,12 @@ const Request = struct {
             request.rows += 1;
             request.sum += sum_of(&row);
         }
+    }
+
+    /// Gives the rows of a load from the key on, as many as the send buffer takes now.
+    fn write(request: *Request, writer: *trompa.CopyWriter) !void {
+        while (request.rows < constants.copy_rows and try writer.put(Copied, users.rows[request.key + request.rows])) request.rows += 1;
+        if (request.rows == constants.copy_rows) writer.finish();
     }
 };
 
@@ -123,6 +137,7 @@ const Client = struct {
             .one => try client.inner.submit(One, .{ .id = @intCast(key) }, options),
             .many => try client.inner.submit(Many, .{ .id = @intCast(key) }, options),
             .batch => try client.submit_batch(key, options),
+            .copy => try client.inner.submit_load(Copied, .{ .token = place, .timeout = constants.request_timeout }),
         };
     }
 
@@ -141,22 +156,24 @@ const Client = struct {
             const request = &client.requests[@intCast(event.token)];
             switch (event.kind) {
                 .rows => |rows| if (client.work == .many) try request.read(rows, Many) else try request.read(rows, One),
-                .done => return try client.end(@intCast(event.token)),
+                .copy_writable => |writer| try request.write(writer),
+                .done => |done| return try client.end(@intCast(event.token), done.rows_affected),
                 .failed => |failure| {
                     std.debug.print("failed: {t}, {t}\n", .{ failure.cause, failure.outcome });
                     return error.RequestFailed;
                 },
-                .copy_writable, .copy_data, .listening, .notification => unreachable,
+                .copy_data, .listening, .notification => unreachable,
             }
         }
         return null;
     }
 
     /// Checks what the request gave, and frees its place.
-    fn end(client: *Client, place: u32) !Message {
+    fn end(client: *Client, place: u32, rows_affected: u64) !Message {
         const request = client.requests[place];
         const rows = client.work.statements() * client.work.rows();
-        if (request.rows != rows or request.sum != expected_sum(request.key, rows)) return error.WrongRows;
+        const is_right = if (client.work == .copy) rows_affected == rows else request.sum == expected_sum(request.key, rows);
+        if (request.rows != rows or !is_right) return error.WrongRows;
         client.free[client.free_count] = place;
         client.free_count += 1;
         client.completed += client.work.statements();
@@ -191,6 +208,24 @@ const Keys = struct {
     }
 };
 
+/// The rows that the loads take, made before the work starts. The place of a row is its key.
+const Users = struct {
+    rows: [constants.keys + constants.copy_rows + 1]Row,
+    emails: [constants.keys + constants.copy_rows + 1][constants.email_bytes]u8,
+    names: [constants.keys + constants.copy_rows + 1][constants.name_bytes]u8,
+
+    fn make(self: *Users) !void {
+        for (&self.rows, &self.emails, &self.names, 0..) |*row, *email, *name, id| row.* = .{
+            .id = @intCast(id),
+            .email = try std.fmt.bufPrint(email, "user{d:0>6}@example.com", .{id}),
+            .name = try std.fmt.bufPrint(name, "Name {d:0>6}", .{id}),
+            .is_active = id % 2 == 0,
+            .created_at = .{ .unix_microseconds = (constants.first_second + @as(i64, @intCast(id))) * std.time.us_per_s },
+        };
+    }
+};
+
+var users: Users = undefined;
 var client_memory: Client = undefined;
 var server: Server = undefined;
 
@@ -202,6 +237,7 @@ pub fn main(init: std.process.Init) !void {
     if (try number(&arguments) != limits.connections_max) return error.UnknownConnections;
     const last = try number(&arguments);
 
+    if (work == .copy) try users.make();
     try client_memory.init(init, work);
     switch (mode) {
         .closed => try run_closed(&client_memory, last),

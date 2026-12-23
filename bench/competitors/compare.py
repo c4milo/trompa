@@ -28,8 +28,11 @@ LOAD_CORE = "1"
 SERVER_CORES = {"throughput": "1-3", "latency": "2-3"}
 
 # The work of each panel, and whether it is over TLS.
-THROUGHPUT_PANELS = {"one": ("one", False), "batch": ("batch", False), "many": ("many", False), "one_tls": ("one", True)}
+THROUGHPUT_PANELS = {"one": ("one", False), "batch": ("batch", False), "many": ("many", False), "copy": ("copy", False), "one_tls": ("one", True)}
 LATENCY_PANELS = {"one": ("one", False), "many": ("many", False), "one_tls": ("one", True)}
+
+# The rows of one load of the work `copy`.
+COPY_ROWS = 1000
 
 # Statements a second. A library goes on to the next rate when it held the one before.
 RATES = [2_000, 5_000, 10_000, 15_000, 20_000, 30_000, 40_000, 50_000]
@@ -63,6 +66,8 @@ class Comparison:
         return results
 
     def run_closed(self, library, work, is_secure):
+        if work == "copy":
+            self.server.empty_copied()
         command = ["taskset", "-c", CLIENT_CORE, *library.command, "closed", work, str(CONNECTIONS), str(self.options.seconds)]
         try:
             done = subprocess.run(command, env=self.server.environment(is_secure), stdout=subprocess.PIPE, text=True, timeout=RUN_SECONDS_MAX, check=True)
@@ -72,6 +77,8 @@ class Comparison:
         result = json.loads(done.stdout)
         if result["statements"] == 0:
             raise SystemExit(f"{library.name} ran nothing at {work}")
+        if work == "copy":
+            self.server.check_copied(COPY_ROWS, COPY_ROWS * result["statements"])
         self.backend = result.get("backend", self.backend)
         return result
 
@@ -143,7 +150,7 @@ def main():
     parser.add_argument("--seconds", type=int, default=3, help="the time of each run")
     parser.add_argument("--quick", action="store_true", help="one round of one second")
     parser.add_argument("--only", action="append", help="a library to run; repeat it for more")
-    parser.add_argument("--panel", action="append", help="a panel to measure: one, batch, many or one_tls")
+    parser.add_argument("--panel", action="append", help="a panel to measure: one, batch, many, copy or one_tls")
     options = parser.parse_args()
     if options.quick:
         options.rounds = options.latency_rounds = options.seconds = 1

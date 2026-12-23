@@ -24,6 +24,7 @@ const (
 
 	batchStatements = 16
 	manyRows        = 100
+	copyRows        = 1000
 	keys            = 10_000
 	keyStep         = 7919
 	textBytes       = 33
@@ -33,13 +34,24 @@ const (
 
 var firstSecond = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
 
+// users holds the rows of every load, made before the work starts, as pgx takes them. The place of a row is its key.
+var users [keys + copyRows + 1][]any
+
+var copyColumns = []string{"id", "email", "name", "is_active", "created_at"}
+
+func makeUsers() {
+	for id := range users {
+		users[id] = []any{int32(id), fmt.Sprintf("user%06d@example.com", id), fmt.Sprintf("Name %06d", id), id%2 == 0, time.Unix(firstSecond+int64(id), 0)}
+	}
+}
+
 // run asks for the rows of the key on a connection, and gives how many came and what they add up to.
 type run func(connection *pgx.Conn, key uint32) (rows uint32, sum uint64, err error)
 
 func main() {
 	log.SetFlags(0)
 	if len(os.Args) != 5 {
-		log.Fatal("client <closed|serve> <one|batch|many> <connections> <seconds|descriptor>")
+		log.Fatal("client <closed|serve> <one|batch|many|copy> <connections> <seconds|descriptor>")
 	}
 	connections, last := number(os.Args[3]), number(os.Args[4])
 	work, statements, rows := workOf(os.Args[2])
@@ -84,6 +96,9 @@ func workOf(name string) (work run, statements, rows uint32) {
 		return func(connection *pgx.Conn, key uint32) (uint32, uint64, error) { return query(connection, many, key) }, 1, manyRows
 	case "batch":
 		return batch, batchStatements, 1
+	case "copy":
+		makeUsers()
+		return copyIn, 1, copyRows
 	}
 	log.Fatal("unknown work")
 	return nil, 0, 0
@@ -95,6 +110,13 @@ func query(connection *pgx.Conn, sql string, key uint32) (uint32, uint64, error)
 		return 0, 0, err
 	}
 	return read(rows)
+}
+
+// copyIn loads the rows from the key on, in the binary format.
+func copyIn(connection *pgx.Conn, key uint32) (uint32, uint64, error) {
+	rows := pgx.CopyFromRows(users[key : key+copyRows])
+	count, err := connection.CopyFrom(context.Background(), pgx.Identifier{"bench_copied"}, copyColumns, rows)
+	return uint32(count), expectedSum(key, uint32(count)), err
 }
 
 func batch(connection *pgx.Conn, key uint32) (count uint32, sum uint64, err error) {

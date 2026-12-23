@@ -21,6 +21,7 @@ PANELS = {
     "one": "A statement with one row",
     "batch": "A batch of 16 statements, for each statement",
     "many": "A statement with 100 rows",
+    "copy": "A load of 1,000 rows with COPY",
     "one_tls": "A statement with one row, over TLS",
 }
 # Below this share of its core, a library waits for the server, so its rate is no limit of its own.
@@ -35,7 +36,7 @@ BAR_HEIGHT = 18
 BAR_PITCH = 27
 PANEL_HEAD = 28
 PANEL_FOOT = 34
-TICKS_MAX = 4
+TICKS_MAX = 3
 
 
 def cost_of(run):
@@ -61,7 +62,8 @@ def spread_of(runs, value):
 
 
 def microseconds(value):
-    return f"{value:.1f} µs" if value >= 10 else f"{value:.2f} µs"
+    digits = 0 if value >= 1000 else 1 if value >= 10 else 2
+    return f"{value:,.{digits}f} µs"
 
 
 def rate(value):
