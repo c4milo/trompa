@@ -404,3 +404,25 @@ test "a cancel of the commit leaves the last event of a statement" {
     });
     try bench.finish(0);
 }
+
+test "the end of a transaction goes out as soon as no statement waits before it" {
+    var bench: Bench = undefined;
+    try bench.start(&fixtures.config);
+    const transaction = try bench.begin(3 * fixtures.slow_ns);
+    const running = try bench.submit_in(transaction, InsertSlow, .{ .id = 1 }, 2 * fixtures.slow_ns);
+    try bench.run_for(second_ns);
+    const waiting = try bench.submit_in(transaction, InsertNext, .{ .id = 1 }, 2 * fixtures.slow_ns);
+    // The pool looks at the connection of the transaction again.
+    try testing.expectEqual(bench.network.now_ns, bench.pool.deadline());
+    const end = try bench.commit(transaction, 2 * fixtures.slow_ns);
+    var operations: [pool_module.Pool(fixtures.small).operations_max]pool_module.Operation = undefined;
+    try testing.expectEqual(0, bench.pool.turn(bench.network.now(), &operations));
+    try testing.expect(bench.pool.cancel(waiting, bench.network.now_ns));
+    const sent_before = bench.network.sessions[0].server.input_bytes;
+    try bench.run_for(0);
+    try testing.expect(bench.network.sessions[0].server.input_bytes > sent_before);
+    try bench.expect_finals(&.{.{ .handle = waiting, .cause = .canceled, .outcome = .not_committed }});
+    try bench.run_for(fixtures.slow_ns);
+    try bench.expect_finals(&.{ .{ .handle = running, .outcome = .in_transaction }, .{ .handle = end, .cause = .transaction_aborted, .outcome = .not_committed } });
+    try bench.finish(0);
+}

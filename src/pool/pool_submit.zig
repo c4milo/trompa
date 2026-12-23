@@ -75,7 +75,9 @@ pub fn add_in(state: *State, owner: *RequestSlot, slot: *RequestSlot, options: *
     }
     slot.waits_in = owner_index;
     transaction.waiting.push(state.memory.requests, index);
-    if (owner.connection == null and !transaction.is_queued) {
+    if (owner.connection) |connection| {
+        _ = state.connections.change(connection);
+    } else if (!transaction.is_queued) {
         transaction.is_queued = true;
         state.queue_of(owner.server).push(state.memory.requests, owner_index);
     }
@@ -182,6 +184,7 @@ pub fn end(state: *State, id: Transaction, kind: TransactionEnd, options: *const
         end_unheard(state, slot);
     } else {
         state.deadline_ns = @min(state.deadline_ns, slot.deadline_ns);
+        if (slot.connection) |connection| _ = state.connections.change(connection);
     }
     return @enumFromInt(@intFromEnum(id));
 }
@@ -217,8 +220,7 @@ pub fn more(state: *State, handle: Handle) bool {
     const slot = state.find(@intFromEnum(handle)) orelse return false;
     if (slot.phase != .sent) return slot.phase == .queued or slot.phase == .listening;
     const index = RequestSlot.index_of(slot.id);
-    const connection = &state.memory.connections[slot.connection.?];
-    state.awake.set(slot.connection.?);
+    const connection = state.connections.change(slot.connection.?);
     if (connection.paused_by == index) connection.paused_by = null;
     if (slot.request.copy() != null) connection.connection.copy_writer.internal.go_on();
     const stash = connection.stash orelse return true;

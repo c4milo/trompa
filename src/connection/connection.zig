@@ -364,6 +364,12 @@ pub const Connection = struct {
         connection_copy.refuse(self);
     }
 
+    /// Whether the socket has all that the connection wrote, and nothing follows from that. The program can write more into
+    /// a COPY once the socket has the data before it.
+    pub fn is_sent(self: *const Connection) bool {
+        return self.phase == .ready and self.output.is_empty() and self.copy_writer.internal.phase == .none;
+    }
+
     /// Whether `next` has nothing to do. A pool asks each of its connections on each turn, and most of them wait for the
     /// server or for a request.
     pub fn is_quiet(self: *const Connection) bool {

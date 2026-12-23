@@ -15,6 +15,8 @@ const value = @import("value");
 const config_module = @import("config.zig");
 const connect = @import("pool_connect.zig");
 const connection_slot = @import("connection_slot.zig");
+const ConnectionSet = @import("connection_set.zig").ConnectionSet;
+const Connections = @import("connections.zig").Connections;
 const credential_module = @import("credential.zig");
 const event_module = @import("event.zig");
 const limits = @import("limits.zig");
@@ -81,8 +83,7 @@ pub const Status = struct {
 
 pub const Memory = struct {
     statements: []const value.Description,
-    /// The connections that run requests, and then those that carry a cancel.
-    connections: []ConnectionSlot,
+    /// How many of the connections carry a cancel. They are the last ones.
     cancels: usize,
     /// The connection that hears notifications, which is the last of those before the cancels.
     listener: ?u8 = null,
@@ -116,6 +117,7 @@ const LastFailure = struct {
 
 pub const State = struct {
     memory: Memory,
+    connections: Connections,
     config: Config,
     crypto: stdx.crypto.Context,
     credential: credential_module.Credential,
@@ -135,8 +137,6 @@ pub const State = struct {
     ended: List = .{},
     /// No deadline of a request comes before this time.
     deadline_ns: u64 = never,
-    /// The connections that `take` reads. Another one has nothing for the program until its socket or a call adds it.
-    awake: std.StaticBitSet(limits.sockets_max) = .initFull(),
     /// What the last event holds until the next `take`.
     taken: union(enum) { nothing, connection: u8, request: Index } = .nothing,
     /// How many events the pool has made. The program gets them in that order.
@@ -145,12 +145,14 @@ pub const State = struct {
     last_failures: std.EnumArray(ServerRole, LastFailure) = .initFill(.{}),
     log: log_module.Log,
 
-    /// Starts where it lies, and does not move after this. The first `turn` starts the connections.
-    pub fn init(self: *State, memory: *const Memory, config: *const Config, crypto: stdx.crypto.Context) config_module.InitError!void {
+    /// Starts where it lies, and does not move after this. The first `turn` starts the connections. `slots` has the
+    /// connections that run requests, and then those that carry a cancel.
+    pub fn init(self: *State, memory: *const Memory, slots: []ConnectionSlot, config: *const Config, crypto: stdx.crypto.Context) config_module.InitError!void {
         try config.check();
         try config.check_replicas(memory.replica_count);
         self.* = .{
             .memory = memory.*,
+            .connections = .init(slots),
             .config = config.*,
             .crypto = crypto,
             .log = .{ .entries = memory.log_entries },
@@ -161,7 +163,7 @@ pub const State = struct {
         @memset(memory.is_room_used, false);
         // They lie before the connection that listens.
         const replicas_end = memory.listener orelse self.sessions().len;
-        for (memory.connections[replicas_end - memory.replica_count .. replicas_end]) |*slot| slot.role = .replica;
+        for (slots[replicas_end - memory.replica_count .. replicas_end]) |*slot| slot.role = .replica;
         for (memory.requests, 0..) |_, index| self.unused.push(memory.requests, @intCast(index));
         try connect.check_start(self);
     }
@@ -193,8 +195,27 @@ pub const State = struct {
         self.now.monotonic_ns = @max(self.now.monotonic_ns, now_ns);
     }
 
-    pub fn sessions(self: *const State) []ConnectionSlot {
-        return self.memory.connections[0 .. self.memory.connections.len - self.memory.cancels];
+    /// The connections that run requests. Those to the primary come first, then those to replicas, and then the one that
+    /// hears notifications.
+    pub fn sessions(self: *const State) []const ConnectionSlot {
+        const slots = self.connections.all();
+        return slots[0 .. slots.len - self.memory.cancels];
+    }
+
+    pub fn has_free_session(self: *const State) bool {
+        const index = self.connections.free.first() orelse return false;
+        return index < self.sessions().len;
+    }
+
+    /// The connections for which a request waits.
+    pub fn with_requests(self: *const State) ConnectionSet {
+        const replicas_end = self.memory.listener orelse self.sessions().len;
+        const replicas_start = replicas_end - self.memory.replica_count;
+        var found: ConnectionSet = .{};
+        if (!self.queue.is_empty()) found = .range(0, replicas_start);
+        if (!self.replica_queue.is_empty()) found = found.with(.range(replicas_start, replicas_end));
+        if (!self.commands.is_empty()) found.add(self.memory.listener.?);
+        return found;
     }
 
     /// The requests that wait for a server of this kind.
@@ -210,66 +231,63 @@ pub const State = struct {
         self.see(now.monotonic_ns);
         self.now.unix_seconds = now.unix_seconds;
         stop.expire(self);
-        for (0..self.memory.connections.len) |index| work.advance(self, @intCast(index));
+        work.advance_unread(self);
+        self.connections.note_changed();
         self.derive();
         connect.run_cancels(self);
         replica.use_primary(self);
         work.dispatch(self);
         connect.start_connections(self);
         replica.start_connections(self);
-        self.awake = .initFull();
         return self.write_operations(operations);
     }
 
     fn write_operations(self: *State, operations: []Operation) usize {
         var count: usize = 0;
-        for (self.memory.connections, 0..) |*slot, index| {
+        var changed = self.connections.changed;
+        while (changed.take_first()) |index| {
+            const slot = self.connections.change(index);
             for (0..limits.operations_per_connection_max) |_| {
+                // The connection stays among those that changed, so the next turn asks it again.
                 if (count == operations.len) return count;
                 const endpoint = &self.config.endpoints[slot.endpoint];
-                operations[count] = slot.next_operation(@intCast(index), endpoint, self.now.monotonic_ns, self.config.connect_ns) orelse break;
+                operations[count] = slot.next_operation(index, endpoint, self.now.monotonic_ns, self.config.connect_ns) orelse break;
                 count += 1;
             }
+            self.connections.settle(index, self.config.idle_probe_ns);
         }
         return count;
     }
 
     /// Runs one step of one login's keys, so that a login does not hold up the loop.
     fn derive(self: *State) void {
-        for (self.sessions()) |*slot| {
-            if (!slot.has_session or !slot.connection.is_deriving()) continue;
-            slot.connection.derive();
-            return;
-        }
+        const index = self.connections.deriving.first() orelse return;
+        self.connections.change(index).connection.derive();
     }
 
-    /// Notes how an operation ended. `turn` then has work.
+    /// Notes how an operation ended. `turn` then has work, unless a send took all that its connection had.
     pub fn complete(self: *State, id: connection_slot.OperationId, result: *const connection_slot.Result, now_ns: u64) void {
         self.see(now_ns);
-        self.awake.set(id.connection);
-        const slot = &self.memory.connections[id.connection];
         switch (id.kind) {
             .resolve, .connect => connect.complete_opening(self, id.connection, result),
-            .receive, .send, .close => slot.complete(id.kind, result),
+            .receive, .close => self.connections.change(id.connection).complete(id.kind, result),
+            .send => self.connections.complete_send(id.connection, result),
         }
     }
 
     /// When `take` or `turn` has something next, or null. The time has passed when one of them has it now.
     pub fn deadline(self: *const State) ?u64 {
-        if (self.has_event()) return self.now.monotonic_ns;
-        var least = self.deadline_ns;
-        var can_start: std.EnumSet(ServerRole) = .initEmpty();
-        for (self.memory.connections, 0..) |*slot, index| {
-            if (slot.has_session and slot.connection.is_deriving()) return self.now.monotonic_ns;
-            least = @min(least, slot.limit_ns, slot.stop_at_ns, self.idle_limit(slot));
-            if (index < self.sessions().len and slot.is_free()) can_start.insert(slot.role);
-        }
-        if (!self.is_closing) least = @min(least, self.next_start(can_start));
+        // The next turn looks at what changed since the last one.
+        if (self.has_event() or !self.connections.changed.is_empty() or !self.connections.deriving.is_empty()) return self.now.monotonic_ns;
+        var least = @min(self.deadline_ns, self.connections.next_due());
+        if (!self.is_closing and self.has_free_session()) least = @min(least, self.next_start());
         return if (least == never) null else least;
     }
 
     /// When a connection can start that waits for its time.
-    fn next_start(self: *const State, can_start: std.EnumSet(ServerRole)) u64 {
+    fn next_start(self: *const State) u64 {
+        var can_start: std.EnumSet(ServerRole) = .initEmpty();
+        for (self.sessions()) |*slot| if (slot.is_free()) can_start.insert(slot.role);
         const now_ns = self.now.monotonic_ns;
         const retry_at_ns = self.reconnect.retry_at_ns;
         const primary_ns = if (can_start.contains(.primary) and retry_at_ns > now_ns) retry_at_ns else never;
@@ -279,18 +297,7 @@ pub const State = struct {
 
     /// Whether an event waits that the program does not have.
     fn has_event(self: *const State) bool {
-        if (!self.ended.is_empty() or self.credential.ask == .due) return true;
-        for (self.memory.connections, 0..) |*slot, index| {
-            const is_taken = self.taken == .connection and self.taken.connection == index;
-            if (slot.stash != null and !is_taken) return true;
-        }
-        return false;
-    }
-
-    /// When an idle connection needs a probe, or has come to its age.
-    fn idle_limit(self: *const State, slot: *const ConnectionSlot) u64 {
-        if (!slot.is_ready or !work.is_available(slot)) return never;
-        return @min(slot.idle_since_ns +| self.config.idle_probe_ns, slot.retire_at_ns);
+        return !self.ended.is_empty() or self.credential.ask == .due or self.connections.stashed.count > 0;
     }
 
     /// The next event, or null. What the last one held is not valid after this.
@@ -300,28 +307,24 @@ pub const State = struct {
             self.credential.ask = .taken;
             return .{ .handle = .none, .token = 0, .kind = .credential_wanted };
         }
-        var first: ?u8 = null;
-        for (self.memory.connections, 0..) |*slot, index| {
-            if (!self.has_stash(@intCast(index))) continue;
-            if (first == null or slot.stash.?.order < self.memory.connections[first.?].stash.?.order) first = @intCast(index);
-        }
-        const stash = if (first) |index| &self.memory.connections[index].stash.? else return self.take_ended();
+        while (self.connections.unread.first()) |index| self.read(index);
+        const first = self.connections.stashed.first() orelse return self.take_ended();
+        const stash = &self.connections.get(first).stash.?;
         if (self.ended.first) |index| if (self.memory.requests[index].end.order < stash.order) return self.take_ended();
-        self.taken = .{ .connection = first.? };
+        self.connections.stashed.pop();
+        self.taken = .{ .connection = first };
         return stash.event;
     }
 
-    /// Reads the connection when it can have an event and holds none.
-    fn has_stash(self: *State, index: u8) bool {
-        if (!self.awake.isSet(index)) return false;
-        const slot = &self.memory.connections[index];
+    /// Reads the connection up to its next event, when it holds none, and starts its end when it is due.
+    fn read(self: *State, index: u8) void {
+        const slot = self.connections.get(index);
         // A connection that closes takes its writer back.
         if (slot.stash) |*stash| if (stash.event.kind == .copy_writable and !slot.connection.copy_writer.internal.is_given()) {
-            slot.stash = null;
+            self.connections.drop_stash(index);
         };
-        if (slot.stash == null) work.advance(self, index);
-        if (slot.stash == null) self.awake.unset(index);
-        return slot.stash != null;
+        work.advance(self, index);
+        self.connections.unread.remove(index);
     }
 
     fn take_ended(self: *State) ?Event {
@@ -341,16 +344,19 @@ pub const State = struct {
             .nothing => {},
             .request => |index| return self.free_taken(index),
             .connection => |index| {
-                const slot = &self.memory.connections[index];
-                const stash = slot.stash.?;
+                const slot = self.connections.change(index);
+                const stash = &slot.stash.?;
+                const index_of_request = stash.request;
+                const is_final = stash.is_final;
+                const is_copy = stash.event.kind == .copy_writable;
                 slot.stash = null;
-                if (stash.is_final) return self.free_taken(stash.request);
-                const request = &self.memory.requests[stash.request];
+                if (is_final) return self.free_taken(index_of_request);
+                const request = &self.memory.requests[index_of_request];
                 const waits = request.flow == .manual and !slot.wants_more;
-                if (stash.event.kind == .copy_writable) {
+                if (is_copy) {
                     slot.release_copy_writer(waits);
                 } else if (waits and request.stop == null and !self.is_closing) {
-                    slot.paused_by = stash.request;
+                    slot.paused_by = index_of_request;
                 }
                 slot.wants_more = false;
             },
@@ -413,7 +419,6 @@ pub const State = struct {
         self.see(now_ns);
         if (self.is_closing) return;
         self.is_closing = true;
-        self.awake = .initFull();
         stop.end_all(self);
         connect.close_all(self);
         self.deadline_ns = never;
@@ -424,7 +429,7 @@ pub const State = struct {
 
     pub fn is_closed(self: *const State) bool {
         if (!self.is_closing) return false;
-        for (self.memory.connections) |*slot| {
+        for (self.connections.all()) |*slot| {
             if (slot.phase != .closed) return false;
         }
         return true;
@@ -470,7 +475,7 @@ pub const State = struct {
     }
 
     fn add_connection(found: anytype, slot: *const ConnectionSlot) void {
-        const is_idle = work.is_available(slot);
+        const is_idle = slot.is_available();
         found.idle += @intFromBool(is_idle);
         found.busy += @intFromBool(slot.is_ready and slot.phase == .open and !is_idle);
         found.starting += @intFromBool(slot.is_starting());

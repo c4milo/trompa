@@ -8,18 +8,19 @@ const State = @import("pool_state.zig").State;
 
 /// Starts the connections to replicas that the pool lacks.
 pub fn start_connections(state: *State) void {
-    if (state.is_closing or !has_free_slot(state)) return;
+    if (state.is_closing or state.memory.replica_count == 0 or !has_free_slot(state)) return;
     var counts = count_connections(state);
-    for (state.sessions()) |*slot| {
+    for (state.sessions(), 0..) |*slot, index| {
         if (slot.role != .replica or !slot.is_free()) continue;
         const endpoint = state.replicas.choose(&counts, state.crypto.random.int(u64), state.now.monotonic_ns) orelse return;
-        if (!connect.start_slot(state, slot, endpoint, state.replicas.endpoints[endpoint].round)) return;
+        if (!connect.start_slot(state, state.connections.change(index), endpoint, state.replicas.endpoints[endpoint].round)) return;
         counts.held[endpoint] += 1;
         counts.starting[endpoint] += 1;
     }
 }
 
 fn has_free_slot(state: *const State) bool {
+    if (!state.has_free_session()) return false;
     for (state.sessions()) |*slot| if (slot.role == .replica and slot.is_free()) return true;
     return false;
 }

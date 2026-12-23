@@ -185,6 +185,43 @@ pub const ConnectionSlot = struct {
         return self.phase == .closed and !self.has_session and self.stash == null and self.cancel == .none;
     }
 
+    /// Whether nothing runs on the connection, and nothing can still hit what runs next. So it can take a request from
+    /// the queue.
+    pub fn is_available(self: *const ConnectionSlot) bool {
+        return self.can_work() and self.transaction == null and self.own == .none and self.running_count == 0 and self.connection.is_idle();
+    }
+
+    /// Whether the connection can take one more request of its own transaction. A cancel that is on its way could
+    /// hit it.
+    pub fn can_work(self: *const ConnectionSlot) bool {
+        return self.phase == .open and self.is_ready and self.connection.phase == .ready and self.cancel == .none and self.stop_at_ns == never;
+    }
+
+    /// Whether it has a session and no part in a cancel. So it cannot start, and it has no keys to derive.
+    pub fn is_steady(self: *const ConnectionSlot) bool {
+        return self.phase == .open and self.connection.phase == .ready and self.cancel == .none and self.cancels == null and !self.is_canceler;
+    }
+
+    /// The first time at which something of it ends that lasts too long.
+    pub fn first_end_ns(self: *const ConnectionSlot) u64 {
+        return @min(self.limit_ns, self.stop_at_ns);
+    }
+
+    /// Whether it has nothing for the program, and will not until it changes.
+    pub fn is_quiet(self: *const ConnectionSlot) bool {
+        return self.is_steady() and self.connection.is_quiet();
+    }
+
+    /// Whether its login has keys to derive.
+    pub fn is_deriving(self: *const ConnectionSlot) bool {
+        return self.has_session and self.connection.is_deriving();
+    }
+
+    /// Whether it wants a cancel, or carries one.
+    pub fn is_in_cancel(self: *const ConnectionSlot) bool {
+        return self.cancel == .wanted or self.cancels != null or (self.is_canceler and !self.is_free());
+    }
+
     pub fn is_starting(self: *const ConnectionSlot) bool {
         return self.phase != .closed and !self.is_ready;
     }
@@ -299,6 +336,11 @@ pub const ConnectionSlot = struct {
         if (room.len == 0) return null;
         self.receive_in_flight = true;
         return .{ .id = .{ .connection = index, .kind = .receive }, .kind = .{ .receive = room } };
+    }
+
+    /// Whether the socket has all that the connection wrote, and nothing follows from that.
+    pub fn is_sent(self: *const ConnectionSlot) bool {
+        return self.phase == .open and !self.is_send_broken and self.connection.is_sent();
     }
 
     /// The end of a receive, a send or a close.

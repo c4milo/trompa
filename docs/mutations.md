@@ -625,12 +625,12 @@ several tests fail, the table names the first.
 | Q105 | `pool_connect.zig` | a connection of a closing pool tries its next address | "a pool that closes tries no other address" |
 | Q106 | `connection_slot.zig` | a cancel whose stream failed counts as one that is over | "a connection whose cancel can still act runs nothing more" |
 | Q107 | `rows.zig` | the address of an empty list of columns says whose the rows are | "the rows of a statement with no column read as its type" |
-| Q108 | `pool_state.zig` | `take` does not read a connection whose operation ended | "an event comes with the call that made it, and waits for no turn" |
-| Q109 | `pool_state.zig` | `take` does not read what a turn started | "no program hears something false, and each request ends" |
-| Q110 | `pool_state.zig` | `take` does not read the connections of a pool that closed | "an event comes with the call that made it, and waits for no turn" |
-| Q111 | `pool_stop.zig` | `take` does not read a connection whose request was stopped | "an event comes with the call that made it, and waits for no turn" |
-| Q112 | `pool_submit.zig` | `take` does not read a connection after `more` | "an event comes with the call that made it, and waits for no turn" |
-| Q113 | `pool_state.zig` | `take` forgets a connection that has more events | "no program hears something false, and each request ends" |
+| Q108 | `connections.zig` | `turn` does not look at a connection that changed | "no program hears something false, and each request ends" |
+| Q109 | `connections.zig` | `take` does not read a connection that changed | "no program hears something false, and each request ends" |
+| Q110 | `connections.zig` | a connection is read once, also when its server sent more | "a connection that still has bytes to read is read again" |
+| Q111 | `pool_submit.zig` | `turn` does not look at the connection of a transaction with a new statement | "no program hears something false, and each request ends" |
+| Q112 | `pool_submit.zig` | `turn` does not look at the connection of a transaction that ends | "no program hears something false, and each request ends" |
+| Q113 | `pool_stop.zig` | `turn` does not look at the connection of a transaction that was stopped | "the end of a transaction goes out as soon as no statement waits before it" |
 | Q114 | `pool_state.zig` | an open transaction with no statement is a request that goes on | "a transaction commits its statements, which the program can send without a wait" |
 | Q115 | `pool_state.zig` | a request in the queue does not go on | "a transaction commits its statements, which the program can send without a wait" |
 | Q116 | `pool_state.zig` | a rollback does not go on | "a rollback drops the statements that wait, and an abandon gives no event" |
@@ -803,6 +803,25 @@ several tests fail, the table names the first.
 | Q283 | `pool_work.zig` | rows that were lost with the connection leave no trace | "a replica that became the primary runs a request once, also when it looks behind" |
 | Q284 | `pool_work.zig` | a connection that was behind once stays behind | "no program hears something false, and each request ends" |
 | Q286 | `pool_log.zig` | the log names the primary's next try after a replica failed | "another primary among the endpoints is no replica, and gets its next try later" |
+| Q287 | `connections.zig` | `turn` does not look at a connection that has more to send | "no program hears something false, and each request ends" |
+| Q288 | `connections.zig` | `turn` looks at a connection one nanosecond too late | "no program hears something false, and each request ends" |
+| Q289 | `connections.zig` | a connection has no time for the end of its wait | "no program hears something false, and each request ends" |
+| Q290 | `connections.zig` | a connection has no time for its probe | "no program hears something false, and each request ends" |
+| Q291 | `connections.zig` | a connection has no time for its age | "no program hears something false, and each request ends" |
+| Q292 | `connections.zig` | a connection stays free while it works | "no program hears something false, and each request ends" |
+| Q293 | `connections.zig` | a connection that can take a request is not known as one | "no program hears something false, and each request ends" |
+| Q294 | `connections.zig` | a connection that is steady keeps the marks of its cancel | "a connection that needs its cancel no more has no part in one" |
+| Q295 | `connections.zig` | an event of a connection that ended waits on in the list | "a `copy_writable` that the program did not take is gone when the request is stopped or the pool closes" |
+| Q296 | `connection_set.zig` | each connection counts in the first word of a set | "a set gives its connections from the first to the last" |
+| Q297 | `connection_set.zig` | a range has one connection too many | "two sets meet" |
+| Q298 | `connection_set.zig` | to take one connection empties its word | "no program hears something false, and each request ends" |
+| Q299 | `pool_work.zig` | the last request in the queue leaves the other connections without a look | "a transaction goes on when a connection before it takes the last request that waits" |
+| Q300 | `pool_work.zig` | a request in the queue does not look for a connection that is free | "no program hears something false, and each request ends" |
+| Q301 | `pool_state.zig` | `turn` drops the operations that its caller had no space for | "a turn with space for one operation gives the others at the next turns" |
+| Q302 | `pool_state.zig` | `deadline` does not know of a connection that changed | "the end of a transaction goes out as soon as no statement waits before it" |
+| Q303 | `pool_state.zig` | `deadline` does not know of a login that derives its keys | "a pool wants its next turn at once while a login has more of its keys to derive" |
+| Q304 | `pool_state.zig` | the end of a request goes before each event that came earlier | "a statement that fails ends its transaction, and the commit says so" |
+| Q305 | `pool_stop.zig` | a deadline ends its request one nanosecond too late | "no program hears something false, and each request ends" |
 
 ## io
 

@@ -14,3 +14,6 @@ pub const untaken_rounds: usize = 40;
 
 /// The deadline of a request that nothing must stop, in times of `fixtures.slow_ns`.
 pub const slow_times: u64 = 5;
+
+/// The iterations of a login whose keys take a pool several turns.
+pub const slow_login_iterations: u32 = 4_096;

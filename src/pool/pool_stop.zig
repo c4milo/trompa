@@ -13,12 +13,16 @@ const never = request_slot.never;
 pub fn expire(state: *State) void {
     const now_ns = state.now.monotonic_ns;
     if (now_ns >= state.deadline_ns) expire_requests(state);
-    for (state.memory.connections, 0..) |*slot, index| {
+    state.connections.change_due(now_ns);
+    var changed = state.connections.changed;
+    while (changed.take_first()) |index| {
+        if (now_ns < state.connections.get(index).first_end_ns()) continue;
+        const slot = state.connections.change(index);
         if (now_ns >= slot.stop_at_ns) {
             slot.stop_at_ns = never;
             if (slot.phase == .open) slot.close(.deadline, now_ns);
         }
-        if (now_ns >= slot.limit_ns) connect.on_limit(state, @intCast(index));
+        if (now_ns >= slot.limit_ns) connect.on_limit(state, index);
     }
 }
 
@@ -61,7 +65,7 @@ pub fn stop_request(state: *State, index: Index, cause: core.Cause) void {
             slot.stop = cause;
             const connection = slot.connection.?;
             // What ends a statement of a transaction, or its end, ends the statements that run with it.
-            if (state.memory.connections[connection].transaction != null) stop_running(state, connection, cause);
+            if (state.connections.get(connection).transaction != null) stop_running(state, connection, cause);
             stop_connection(state, connection);
         },
         .listening => {
@@ -98,7 +102,11 @@ pub fn end_waiting(state: *State, owner: *RequestSlot, cause: core.Cause) void {
 pub fn spoil(state: *State, owner: *RequestSlot) void {
     owner.transaction.is_spoiled = true;
     end_waiting(state, owner, .transaction_aborted);
-    if (owner.connection != null) return;
+    if (owner.connection) |index| {
+        // Its end can go out now.
+        _ = state.connections.change(index);
+        return;
+    }
     if (owner.transaction.is_queued) leave_queue(state, owner);
     if (owner.phase == .ending) state.end_request(RequestSlot.index_of(owner.id), .transaction_aborted, .not_committed);
 }
@@ -111,7 +119,7 @@ pub fn lose_transaction(state: *State, owner: *RequestSlot, cause: core.Cause) v
     end_waiting(state, owner, cause);
     if (owner.transaction.is_queued) leave_queue(state, owner);
     if (owner.connection) |index| {
-        const connection = &state.memory.connections[index];
+        const connection = state.connections.change(index);
         connection.transaction = null;
         // The server can still hear nothing of the transaction, while a replica says where it is.
         connection.owes_rollback = owner.transaction.is_begun;
@@ -121,7 +129,7 @@ pub fn lose_transaction(state: *State, owner: *RequestSlot, cause: core.Cause) v
 }
 
 fn stop_running(state: *State, index: u8, cause: core.Cause) void {
-    const slot = &state.memory.connections[index];
+    const slot = state.connections.change(index);
     if (slot.running_count == 0) return;
     for (slot.running[slot.ended_count..slot.running_count]) |request| {
         const running = &state.memory.requests[request];
@@ -133,7 +141,7 @@ fn stop_running(state: *State, index: u8, cause: core.Cause) void {
 /// Asks the server to end what the connection runs, and gives it a time for that. When only a COMMIT is left, there is
 /// no cancel: that could end only its wait for a standby.
 fn stop_connection(state: *State, index: u8) void {
-    const slot = &state.memory.connections[index];
+    const slot = state.connections.change(index);
     if (slot.stop_at_ns == never) slot.stop_at_ns = state.now.monotonic_ns +| state.config.cancel_wait_ns;
     // The server sees a cancel only once more data has come, and it sees the refusal only once it asks for the data.
     if (slot.running_count > 0) slot.connection.refuse_data();
@@ -143,8 +151,7 @@ fn stop_connection(state: *State, index: u8) void {
 
 /// The program gets no more rows of a request that it stopped.
 fn drop_rows(state: *State, index: u8) void {
-    const slot = &state.memory.connections[index];
-    state.awake.set(index);
+    const slot = state.connections.change(index);
     if (slot.paused_by) |request| if (state.memory.requests[request].stop != null) {
         slot.paused_by = null;
     };
@@ -152,7 +159,7 @@ fn drop_rows(state: *State, index: u8) void {
     const is_taken = state.taken == .connection and state.taken.connection == index;
     if (is_taken or stash.is_final or state.memory.requests[stash.request].stop == null) return;
     state.memory.requests[stash.request].has_lost_rows = true;
-    slot.stash = null;
+    state.connections.drop_stash(index);
 }
 
 /// Ends each request that no connection has. The connections end the others when they close.

@@ -11,6 +11,6 @@ pub fn main(init: std.process.Init) !void {
     const first = if (arguments.len > 2) try std.fmt.parseInt(u64, arguments[2], 10) else 0;
     var trusted: pool_test.random.Trusted = undefined;
     try trusted.load(.good);
-    for (first..first + count) |seed| _ = try pool_test.random.run_seed(seed, &trusted);
+    for (first..first + count) |seed| try pool_test.random.run_seed(seed, &trusted);
     std.debug.print("fuzz-pool: {d} seeds from {d}\n", .{ count, first });
 }

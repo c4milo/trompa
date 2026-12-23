@@ -184,3 +184,21 @@ pub const RandomPool = union(enum) {
         }
     }
 };
+
+/// The same pool, but each turn looks at each connection. What a program hears must not depend on that.
+pub const ThoroughPool = struct {
+    pool: *RandomPool,
+
+    pub fn turn(self: *ThoroughPool, now: pool_module.Now, operations: []pool_module.Operation) usize {
+        self.pool.state().connections.change_all();
+        return self.pool.turn(now, operations);
+    }
+
+    pub fn complete(self: *ThoroughPool, id: pool_module.OperationId, result: *const pool_module.Result, now: pool_module.Now) void {
+        self.pool.complete(id, result, now);
+    }
+
+    pub fn deadline(self: *const ThoroughPool) ?u64 {
+        return self.pool.deadline();
+    }
+};

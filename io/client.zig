@@ -315,6 +315,7 @@ fn start(self: anytype, options: *const InitOptions) InitError!void {
     self.io = options.io;
     self.loop = options.loop;
     self.resolver_phase = .none;
+    self.now = .{ .monotonic_ns = 0, .unix_seconds = 0 };
     // One draw from the system starts the generator, so no later one can fail.
     var seed: [Random.secret_seed_length]u8 = undefined;
     defer std.crypto.secureZero(u8, &seed);
@@ -378,17 +379,20 @@ fn has_family(family: rotor.Address.Family) bool {
 }
 
 fn read_clock(self: anytype) u64 {
-    self.now = .{
-        .monotonic_ns = @intCast(std.Io.Clock.awake.now(self.io).nanoseconds),
-        // A clock before 1970 is wrong. Each certificate then says that it is not valid yet.
-        .unix_seconds = @intCast(@max(0, std.Io.Clock.real.now(self.io).toSeconds())),
-    };
+    self.now.monotonic_ns = @intCast(std.Io.Clock.awake.now(self.io).nanoseconds);
     self.seen_loop_ns = self.loop.now_ns();
     return self.now.monotonic_ns;
 }
 
+/// Reads the date, for the certificates of the servers. Between two calls of `drive` it stays as it is.
+fn read_date(self: anytype) void {
+    // A clock before 1970 is wrong. Each certificate then says that it is not valid yet.
+    self.now.unix_seconds = @intCast(@max(0, std.Io.Clock.real.now(self.io).toSeconds()));
+}
+
 fn run_driver(self: anytype) rotor.WaitLimit {
     _ = read_clock(self);
+    read_date(self);
     self.driver.drive(self.now);
     end_resolver(self);
     return self.driver.limit();

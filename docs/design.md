@@ -940,6 +940,24 @@ Rules:
 - **A deadlock that the pool cannot see.** A caller that holds a transaction and waits for a request
   outside it can wait for its own connection. The deadline ends it.
 
+### What a turn looks at
+
+A pool can have 64 connections, and most calls are about one of them. So no call goes through them all.
+
+- **A mark.** Each call that changes a connection marks it: the end of an operation, an event that the program let go, a
+  new statement of its transaction, a cancel. `turn` looks at the marked connections alone, and then it takes the marks
+  away.
+- **The next time.** A connection without a mark has the time at which it next has work, such as its probe, its age or
+  the end of a wait. `turn` marks it when that time has come.
+- **A second mark** is on a connection that can have something for the program. `take` reads those alone. A connection
+  that waits for its server has none.
+- **A list of events.** The events wait in the order in which they came, so `take` finds the next one without a search.
+- **No mark after most sends.** When the socket took all that a connection had, nothing follows from it.
+
+A mark too many costs time. A mark too few is a fault, because a connection then stops with work left. So the tests run
+each random program twice. The second pool has a mark on each connection before each turn, and both pools must do the
+same.
+
 ### Replicas
 
 With `replica_connections`, the pool also has connections to read-only replicas. A request, a transaction or a COPY with
@@ -1231,26 +1249,32 @@ connections open, in cleartext. A row has four columns.
 
 | Work | Instructions | Fastest time |
 | --- | --- | --- |
-| Read a row with no column | 153 | 12 ns |
-| Each scalar of §11 in a row, beside that | 53 to 144 | 2 to 12 ns |
-| A `numeric` of 10 digits, beside that | 363 | 23 ns |
-| An array of 8 `int8`, beside that | 688 | 33 ns |
-| A statement with no row | 13,714 | 0.80 µs |
-| A statement with one row | 15,603 | 0.90 µs |
-| A statement with 100 rows | 76,995 | 4.8 µs |
-| SQL that is known only at run time, with one row | 18,575 | 1.1 µs |
-| A batch of three statements | 21,883 | 1.3 µs |
-| A transaction of two statements, in three round trips | 44,624 | 2.6 µs |
-| A new pool of one connection, in cleartext | 53,883 | 34 µs |
-| The same with TLS and SCRAM, at 4,096 iterations | 56,184,736 | 4.0 ms |
+| Read a row with no column | 80 | 4 ns |
+| Each scalar of §11 in a row, beside that | 22 to 113 | 1 to 10 ns |
+| A `numeric` of 10 digits, beside that | 334 | 18 ns |
+| An array of 8 `int8`, beside that | 566 | 23 ns |
+| A statement with no row | 6,513 | 0.38 µs |
+| A statement with one row | 7,548 | 0.45 µs |
+| A statement with 100 rows | 41,258 | 2.6 µs |
+| SQL that is known only at run time, with one row | 11,036 | 0.66 µs |
+| A batch of three statements | 11,198 | 0.65 µs |
+| A transaction of two statements, in three round trips | 22,834 | 1.4 µs |
+| A new pool of one connection, in cleartext | 62,571 | 35 µs |
+| The same with TLS and SCRAM, at 4,096 iterations | 56,217,997 | 4.1 ms |
 
 The times are the fastest of three runs, because other work on that machine slowed the medians by up to half.
 The counts are for the oldest x86-64 processor, and the times are for that machine's own.
 
-The first count of a statement was 45,857. A pool asks each connection for its next event on each turn, and
-the answer "nothing" filled 344 bytes with zeros. A connection that has no bytes to read now says so first, and
-an event stays in its connection. `take` reads only the connections that something happened to. The key of the password is almost all of a login's time. The pool keeps the key, so a reconnect does not
-pay for it again (§10).
+These rules keep the counts low:
+
+- **A turn looks at the connections with work alone** (§9), and an event stays in its connection until `take`.
+- **A row is read once when it comes.** One pass checks its length, its count of columns and each value. `Rows` then
+  reads it with no second check.
+- **The messages that never change are made at compile time**, such as the names of the statements and "Execute".
+- **A request is planned once**, when it can go out.
+
+The key of the password is almost all of a login's time. The pool keeps the key, so a reconnect does not pay for it
+again (§10).
 
 ## 13. Tests and proofs
 
@@ -1515,6 +1539,9 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
     slow. An even count is easy to predict, and each pool keeps it without knowing of the others.
 41. **An event has the address of an error.** `ServerError` has 144 bytes, and almost no event has one. When an event held
     the error itself, each query copied that space several times, for 6% of its instructions.
+42. **Marks on the connections, and no search.** The first pool asked each connection on each turn whether it had work.
+    That can forget none, but with eight connections it took more than a quarter of the instructions of a query. A mark can
+    be forgotten, so a second pool without marks checks the first one in the tests (§9).
 
 ## 16. The owner's rulings
 

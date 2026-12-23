@@ -21,14 +21,14 @@ const never = request_slot.never;
 /// Starts the connections to the primary that the pool lacks. While no server works, one connection tries at a time.
 /// `pool_replica.zig` starts those to the replicas.
 pub fn start_connections(state: *State) void {
-    if (state.is_closing or state.now.monotonic_ns < state.reconnect.retry_at_ns) return;
+    if (state.is_closing or state.now.monotonic_ns < state.reconnect.retry_at_ns or !state.has_free_session()) return;
     const starting_max = if (state.reconnect.failures > 0) 1 else state.memory.rooms.len;
     var starting: usize = 0;
     for (state.sessions()) |*slot| starting += @intFromBool(slot.role == .primary and slot.is_starting());
-    for (state.sessions()) |*slot| {
+    for (state.sessions(), 0..) |*slot, index| {
         if (starting >= starting_max) return;
         if (slot.role != .primary or !slot.is_free()) continue;
-        if (!start_slot(state, slot, state.reconnect.endpoint, state.reconnect.round)) return;
+        if (!start_slot(state, state.connections.change(index), state.reconnect.endpoint, state.reconnect.round)) return;
         starting += 1;
     }
 }
@@ -75,7 +75,7 @@ pub fn free_room(state: *State, slot: *ConnectionSlot) void {
 /// Whether the slot is the one connection that hears notifications.
 fn is_listener(state: *const State, slot: *const ConnectionSlot) bool {
     const index = state.memory.listener orelse return false;
-    return slot == &state.memory.connections[index];
+    return slot == state.connections.get(index);
 }
 
 fn start(state: *State, slot: *ConnectionSlot, endpoint: u8) void {
@@ -101,7 +101,7 @@ fn start(state: *State, slot: *ConnectionSlot, endpoint: u8) void {
 
 /// The end of a resolve or of a connect.
 pub fn complete_opening(state: *State, index: u8, result: *const connection_slot.Result) void {
-    const slot = &state.memory.connections[index];
+    const slot = state.connections.change(index);
     assert(slot.opening_in_flight);
     slot.opening_in_flight = false;
     switch (slot.phase) {
@@ -137,7 +137,7 @@ const OpenError = error{ Invalid, NoSpaceLeft, ZeroByteInText };
 fn open_session(state: *State, slot: *ConnectionSlot) OpenError!void {
     const security = try secure(state, slot);
     if (slot.cancels) |target| {
-        try slot.connection.open_cancel(security, &state.memory.connections[target].connection.cancel_key().?);
+        try slot.connection.open_cancel(security, &state.connections.get(target).connection.cancel_key().?);
     } else {
         try slot.connection.open(&.{
             .security = security,
@@ -192,7 +192,7 @@ fn log_in(state: *State, slot: *ConnectionSlot) connection.Login {
 /// Starts a session with each endpoint in memory, and drops it. So a configuration that can never work fails now.
 pub fn check_start(state: *State) config_module.InitError!void {
     state.now.unix_seconds = constants.unix_seconds_unread;
-    const slot = &state.sessions()[0];
+    const slot = state.connections.change(0);
     for (0..state.config.endpoints.len) |endpoint| {
         slot.room = 0;
         slot.endpoint = @intCast(endpoint);
@@ -210,7 +210,7 @@ pub fn check_start(state: *State) config_module.InitError!void {
 
 /// The connection did not start a session, or its cancel is over. `closed` says why, when a session did.
 fn fail_start(state: *State, index: u8, cause: ConnectCause, closed: ?*const connection.Closed) void {
-    const slot = &state.memory.connections[index];
+    const slot = state.connections.change(index);
     if (slot.is_canceler) {
         pool_log.on_cancel_over(state, index, cause);
     } else if (!state.is_closing) {
@@ -237,7 +237,7 @@ fn refuse_server(state: *const State, slot: *const ConnectionSlot) ?ConnectCause
 
 /// The session takes requests from now on, when its server is the right one.
 pub fn on_started(state: *State, index: u8) void {
-    const slot = &state.memory.connections[index];
+    const slot = state.connections.change(index);
     assert(!slot.is_canceler);
     if (refuse_server(state, slot)) |cause| {
         fail_start(state, index, cause, null);
@@ -261,7 +261,7 @@ pub fn on_started(state: *State, index: u8) void {
 
 /// The session is over, and each of its requests has its end.
 pub fn on_closed(state: *State, index: u8, closed: *const connection.Closed) void {
-    const slot = &state.memory.connections[index];
+    const slot = state.connections.change(index);
     slot.has_session = false;
     slot.stop_at_ns = never;
     slot.own = .none;
@@ -269,7 +269,7 @@ pub fn on_closed(state: *State, index: u8, closed: *const connection.Closed) voi
     slot.is_cancel_over = !slot.connection.has_asked or (closed.cause == .ended and !slot.has_failed);
     assert(slot.cancel != .wanted);
     // A cancel names one session, so it can not hit the next one. This slot does not wait for it.
-    if (slot.cancel == .carried_by) state.memory.connections[slot.cancel.carried_by].cancels = null;
+    if (slot.cancel == .carried_by) state.connections.change(slot.cancel.carried_by).cancels = null;
     slot.cancel = .none;
     if (slot.transaction) |owner| {
         slot.transaction = null;
@@ -334,7 +334,7 @@ fn cause_of(cause: connection.CloseCause) ConnectCause {
 
 /// What the connection waits for did not come in time.
 pub fn on_limit(state: *State, index: u8) void {
-    const slot = &state.memory.connections[index];
+    const slot = state.connections.change(index);
     switch (slot.phase) {
         .closed => unreachable,
         .resolving => fail_start(state, index, .resolve, null),
@@ -356,22 +356,23 @@ pub fn on_limit(state: *State, index: u8) void {
 
 /// Starts the cancels that connections want, and ends those that nobody needs any more.
 pub fn run_cancels(state: *State) void {
-    const connections = state.memory.connections;
-    const sessions = state.sessions().len;
-    for (connections[sessions..], sessions..) |*slot, index| {
-        follow_cancel(state, slot);
-        if (slot.is_free()) start_cancel(state, @intCast(index));
+    if (state.connections.in_cancel.is_empty()) return;
+    for (state.sessions().len..state.connections.all().len) |index| {
+        follow_cancel(state, @intCast(index));
+        if (state.connections.get(index).is_free()) start_cancel(state, @intCast(index));
     }
+    // A connection whose cancel is over can take a request again, or start.
+    state.connections.note_changed();
 }
 
 fn start_cancel(state: *State, index: u8) void {
-    const slot = &state.memory.connections[index];
+    const slot = state.connections.change(index);
     assert(slot.is_free() and slot.cancels == null);
     if (state.is_closing) return;
     const target = for (state.sessions(), 0..) |*target, target_index| {
         if (target.cancel == .wanted) break target_index;
     } else return;
-    const canceled = &state.memory.connections[target];
+    const canceled = state.connections.change(target);
     slot.reset();
     const first = state.memory.rooms.len - state.memory.cancels;
     slot.room = @intCast(first + index - state.sessions().len);
@@ -385,18 +386,18 @@ fn start_cancel(state: *State, index: u8) void {
     slot.phase = .connecting;
 }
 
-fn follow_cancel(state: *State, slot: *ConnectionSlot) void {
-    const target: ?*ConnectionSlot = if (slot.cancels) |index| &state.memory.connections[index] else null;
+fn follow_cancel(state: *State, index: u8) void {
+    const slot = state.connections.get(index);
     if (slot.is_free()) {
-        const canceled = target orelse return;
+        const canceled = state.connections.change(slot.cancels orelse return);
         // A cancel that can still act could hit what the session runs next.
         if (!slot.is_cancel_over) canceled.is_retired = true;
         canceled.cancel = .none;
-        slot.cancels = null;
+        state.connections.change(index).cancels = null;
         return;
     }
-    const is_needed = if (target) |canceled| canceled.running_count > 0 else false;
-    if (!is_needed and !slot.connection.has_asked) end_connection(state, slot);
+    const is_needed = if (slot.cancels) |target| state.connections.get(target).running_count > 0 else false;
+    if (!is_needed and !slot.connection.has_asked) end_connection(state, state.connections.change(index));
 }
 
 fn end_connection(state: *State, slot: *ConnectionSlot) void {
@@ -409,7 +410,8 @@ fn end_connection(state: *State, slot: *ConnectionSlot) void {
 
 /// Ends each connection of a pool that closes.
 pub fn close_all(state: *State) void {
-    for (state.memory.connections) |*slot| {
+    for (0..state.connections.all().len) |index| {
+        const slot = state.connections.change(index);
         slot.paused_by = null;
         slot.tries_next_address = false;
         end_connection(state, slot);

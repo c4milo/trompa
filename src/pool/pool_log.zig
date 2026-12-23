@@ -14,7 +14,7 @@ const ServerText = log.LogEntry.ServerText;
 const State = @import("pool_state.zig").State;
 
 fn add(state: *State, index: u8, kind: Kind, server: ?ServerText) void {
-    const slot = &state.memory.connections[index];
+    const slot = state.connections.get(index);
     state.log.add(&.{
         .at_ns = state.now.monotonic_ns,
         .connection = index,
@@ -37,7 +37,7 @@ fn text_of(server: ?*const connection_module.ServerError) ?ServerText {
 }
 
 pub fn on_opened(state: *State, index: u8) void {
-    const took_ns = state.now.monotonic_ns - state.memory.connections[index].started_ns;
+    const took_ns = state.now.monotonic_ns - state.connections.get(index).started_ns;
     add(state, index, .{ .opened = .{ .took_ns = took_ns } }, null);
 }
 
@@ -45,12 +45,12 @@ pub fn on_start_failed(state: *State, index: u8, cause: ConnectCause, closed: ?*
     add(state, index, .{ .start_failed = .{
         .cause = cause,
         .tls = if (closed) |end| end.tls else null,
-        .retry_wait_ns = retry_wait(state, &state.memory.connections[index]),
+        .retry_wait_ns = retry_wait(state, state.connections.get(index)),
     } }, if (closed) |end| text_of(end.server) else null);
 }
 
 pub fn on_ended(state: *State, index: u8, closed: *const connection_module.Closed) void {
-    const slot = &state.memory.connections[index];
+    const slot = state.connections.get(index);
     add(state, index, .{ .ended = .{ .cause = end_cause(state, slot, closed.cause), .retry_wait_ns = retry_wait(state, slot) } }, text_of(closed.server));
 }
 
@@ -79,7 +79,7 @@ fn end_cause(state: *const State, slot: *const ConnectionSlot, cause: connection
 
 /// The connection that carries a cancel is over. The entry is about the one whose request it cancels.
 pub fn on_cancel_over(state: *State, index: u8, cause: ConnectCause) void {
-    const canceler = &state.memory.connections[index];
+    const canceler = state.connections.get(index);
     assert(canceler.is_canceler);
     const target = canceler.cancels orelse return;
     // The server gives no answer to a cancel. It ends the stream.
@@ -96,7 +96,7 @@ pub fn on_sent(state: *const State, index: u8, request: *RequestSlot) void {
     const span = &request.span;
     // A LISTEN goes out again after each reconnect.
     if (span.sent_ns == null) span.sent_ns = state.now.monotonic_ns;
-    const slot = &state.memory.connections[index];
+    const slot = state.connections.get(index);
     span.endpoint = slot.endpoint;
     span.server = if (slot.connection.settings.is_standby) .replica else .primary;
     span.process_id = process_of(slot);

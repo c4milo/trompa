@@ -189,7 +189,6 @@ pub fn Pool(comptime options: Options) type {
             for (&self.internal.requests, &self.internal.request_memory, 0..) |*slot, *memory, index| slot.* = .init(index, memory);
             return self.internal.state.init(&.{
                 .statements = &statements,
-                .connections = &self.internal.connections,
                 .cancels = options.cancels,
                 .listener = comptime options.listener_index(),
                 .replica_count = options.replica_connections,
@@ -199,7 +198,7 @@ pub fn Pool(comptime options: Options) type {
                 .requests = &self.internal.requests,
                 .log_entries = &self.internal.log_entries,
                 .credential = &self.internal.credential,
-            }, config, crypto);
+            }, &self.internal.connections, config, crypto);
         }
 
         /// Runs a statement of `Options.statements`.
@@ -420,7 +419,9 @@ test "a statement of a batch has the defaults of its parameters" {
 
 test {
     _ = config_module;
+    _ = @import("connection_set.zig");
     _ = @import("connection_url.zig");
+    _ = @import("connections.zig");
     _ = credential_module;
     _ = event_module;
     _ = listen_module;

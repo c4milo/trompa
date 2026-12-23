@@ -51,7 +51,7 @@ pub fn on_rows(slot: *ConnectionSlot, rows: *const connection_module.Rows) void 
 /// The server told its position, or it did not. That counts for the request that runs, for one that is done, or for the
 /// transaction that waits to start.
 pub fn on_ended(state: *State, index: u8, ended: *const connection_module.Ended) void {
-    const slot = &state.memory.connections[index];
+    const slot = state.connections.change(index);
     const position = if (ended.cause == null) slot.position else null;
     slot.position = null;
     slot.limit_ns = never;

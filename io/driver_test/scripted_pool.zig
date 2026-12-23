@@ -10,6 +10,8 @@ pub const ScriptedPool = struct {
 
     operations: []const trompa.Operation = &.{},
     deadline_ns: ?u64 = null,
+    /// Whether an operation ended after the last turn. Then the pool can have more work now.
+    is_turn_due: bool = false,
     /// How many operations ended in each way.
     connected: usize = 0,
     closed: usize = 0,
@@ -29,10 +31,12 @@ pub const ScriptedPool = struct {
         const count = self.operations.len;
         @memcpy(operations[0..count], self.operations);
         self.operations = &.{};
+        self.is_turn_due = false;
         return count;
     }
 
     pub fn complete(self: *ScriptedPool, _: trompa.OperationId, result: *const trompa.Result, _: trompa.Now) void {
+        self.is_turn_due = true;
         switch (result.*) {
             .connected => self.connected += 1,
             .closed => self.closed += 1,
@@ -47,6 +51,6 @@ pub const ScriptedPool = struct {
     }
 
     pub fn deadline(self: *const ScriptedPool) ?u64 {
-        return self.deadline_ns;
+        return if (self.is_turn_due) 0 else self.deadline_ns;
     }
 };

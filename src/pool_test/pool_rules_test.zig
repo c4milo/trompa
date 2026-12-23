@@ -5,7 +5,8 @@ const testing = std.testing;
 const fixtures = @import("fixtures.zig");
 const pool_bench = @import("pool_bench.zig");
 const Bench = pool_bench.Bench(fixtures.small);
-const Handle = @import("pool").Handle;
+const pool_module = @import("pool");
+const Handle = pool_module.Handle;
 const Select = fixtures.Select;
 const Value = @import("value").Value;
 const parameters_max = @import("value").limits.parameters_max;
@@ -328,5 +329,40 @@ test "events wait in the pool in their order, and the pool goes on" {
         .{ .handle = third, .outcome = .in_transaction },
         .{ .handle = end, .outcome = .committed },
     });
+    try bench.finish(0);
+}
+
+test "a turn with space for one operation gives the others at the next turns" {
+    var bench: pool_bench.Bench(fixtures.wide) = undefined;
+    try bench.start(&fixtures.config);
+    for (0..fixtures.wide.connections) |_| _ = try bench.submit(Select, .{}, second_ns);
+    var operation: [1]pool_module.Operation = undefined;
+    for (0..fixtures.wide.connections) |index| {
+        try testing.expectEqual(1, bench.pool.turn(bench.network.now(), &operation));
+        try testing.expect(operation[0].kind == .send and operation[0].id.connection == index);
+    }
+    try testing.expectEqual(0, bench.pool.turn(bench.network.now(), &operation));
+}
+
+test "a transaction goes on when a connection before it takes the last request that waits" {
+    var bench: pool_bench.Bench(fixtures.wide) = undefined;
+    try bench.start(&fixtures.config);
+    var transactions: [fixtures.wide.connections]pool_module.Transaction = undefined;
+    for (&transactions) |*transaction| {
+        transaction.* = try bench.begin(second_ns);
+        _ = try bench.submit_in(transaction.*, Select, .{}, second_ns);
+        try bench.run_for(0);
+    }
+    // The last connection keeps its transaction, and the two before it can take a request.
+    const last = transactions[transactions.len - 1];
+    for (transactions[0 .. transactions.len - 1]) |transaction| _ = try bench.commit(transaction, second_ns);
+    try bench.run_for(0);
+    bench.record.finals_count = 0;
+    const outside = try bench.submit(Select, .{}, second_ns);
+    const inside = try bench.submit_in(last, Select, .{}, second_ns);
+    try bench.run_for(0);
+    try bench.expect_finals(&.{ .{ .handle = outside, .outcome = .committed }, .{ .handle = inside, .outcome = .in_transaction } });
+    bench.pool.abandon(last, bench.network.now_ns);
+    try bench.run_for(0);
     try bench.finish(0);
 }

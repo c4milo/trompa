@@ -55,8 +55,6 @@ pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
             /// What the loop has not taken yet, in order.
             waiting: [Pool.operations_max]rotor.Operation = undefined,
             waiting_count: usize = 0,
-            /// Whether the pool has heard of an end since its last turn, so that it can have more work now.
-            is_turn_due: bool = false,
             /// The time of the last `drive`, on the program's clock and on the loop's.
             seen_ns: u64 = 0,
             seen_loop_ns: u64 = 0,
@@ -131,7 +129,6 @@ fn apply_to_resolver(self: anytype, event: rotor.Event, now: trompa.Now) bool {
 }
 
 fn limit_of(self: anytype) rotor.WaitLimit {
-    if (self.is_turn_due) return .now;
     const deadline_ns = self.pool.deadline() orelse return .none;
     if (deadline_ns <= self.seen_ns) return .now;
     // The loop can run on another clock, so only the time that is left counts.
@@ -139,7 +136,6 @@ fn limit_of(self: anytype) rotor.WaitLimit {
 }
 
 fn run_turn(self: anytype, now: trompa.Now) void {
-    self.is_turn_due = false;
     self.seen_ns = now.monotonic_ns;
     self.seen_loop_ns = self.loop.now_ns();
     const count = self.pool.turn(now, &self.operations);
@@ -232,7 +228,6 @@ fn end_operation(self: anytype, id: trompa.OperationId, event: rotor.Event, now:
 
 fn complete(self: anytype, id: trompa.OperationId, result: trompa.Result, now: trompa.Now) void {
     self.pool.complete(id, &result, now);
-    self.is_turn_due = true;
 }
 
 fn start_name(self: anytype, id: trompa.OperationId, text: []const u8, now: trompa.Now) void {

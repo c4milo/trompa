@@ -292,6 +292,24 @@ test "the end of a cancel does not hide why the pool lacks a connection" {
     try bench.finish(0);
 }
 
+test "a pool wants its next turn at once while a login has more of its keys to derive" {
+    var config = fixtures.config;
+    config.auth = .{ .scram = .{ .password = password, .iterations_min = 1 } };
+    var bench: Bench = undefined;
+    try bench.init(&config);
+    bench.network.hosts[0].options.login = login;
+    bench.network.hosts[0].options.login.?.iterations = constants.slow_login_iterations;
+    const slot = &bench.pool.internal.connections[0];
+    for (0..limits.rounds_max) |_| {
+        if (slot.is_deriving()) break;
+        bench.network.is_quiet = false;
+        _ = try bench.network.step(bench.network.now_ns);
+    } else return error.Stuck;
+    try testing.expectEqual(bench.network.now_ns, bench.pool.deadline());
+    try bench.run_for(0);
+    try bench.finish(0);
+}
+
 test "each session and each cancel uses TLS, and each has a handshake of its own" {
     var trusted: Trusted = undefined;
     try trusted.load(.good);
