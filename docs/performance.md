@@ -51,6 +51,9 @@ of its language. A load goes the other way: from values of the language to the t
   a server do. The time of a statement runs from the instant at which it was due. So a program that falls behind pays
   for the wait. The rate goes up until one library has a 99th percentile of 10 ms or more. The chart shows the last
   rate that every library held.
+- **A histogram of each library.** The chart of the latency shows all answers of all runs, in 20 bins for each power of ten.
+  The height of a bin is on a scale of logarithms: a fifth of the height less is ten times fewer answers. On a plain scale,
+  nearly all answers are in two or three bins, and the slow ones are too few to see.
 - **The same choice of a connection.** PostgreSQL has a process for each connection. A process that worked a moment ago
   answers faster, because its data is still in the caches of the processor. So each program gives a request to a
   connection that was busy a short time ago, and not to each one in turns. trompa and Postgres.js have pools that choose

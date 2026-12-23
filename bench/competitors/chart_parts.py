@@ -65,9 +65,9 @@ def span(low, high, y, color):
     return f'<path d="M{low:.1f} {y:.1f}H{high:.1f}" stroke="var({color})" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>'
 
 
-def before(x, y):
+def before(x, y, pitch=ROW_PITCH):
     """A short line across the row of trompa: where the release before is."""
-    return f'<path d="M{x:.1f} {y - ROW_PITCH / 2 + 1:.1f}V{y + ROW_PITCH / 2 - 1:.1f}" stroke="var(--ink)" stroke-width="1.75" stroke-dasharray="3 2"/>'
+    return f'<path d="M{x:.1f} {y - pitch / 2 + 1:.1f}V{y + pitch / 2 - 1:.1f}" stroke="var(--ink)" stroke-width="1.75" stroke-dasharray="3 2"/>'
 
 
 def kind_of(change):
@@ -92,53 +92,53 @@ def bar(y, width, height, color, is_pale):
             f'a{radius:.1f} {radius:.1f} 0 0 1 {-radius:.1f} {radius:.1f}h{radius - width:.1f}z" fill="var({color})"{" opacity=\".4\"" if is_pale else ""}/>')
 
 
-def panel_height():
-    """Each panel has a row for each library, so the panels of two charts lie side by side."""
-    return PANEL_HEAD + len(LIBRARIES) * ROW_PITCH + PANEL_GAP
+def panel_height(pitch):
+    """Each panel has a row for each library, so the panels of two charts with one pitch lie side by side."""
+    return PANEL_HEAD + len(LIBRARIES) * pitch + PANEL_GAP
 
 
-def draw_names(label, names, top):
+def draw_names(label, names, top, pitch=ROW_PITCH):
     """The heading of a panel and the names of its rows. The libraries that cannot do the work come last."""
     drawn = [text("panel", PAD, top + 12, label)]
     for row, name in enumerate(names):
-        drawn.append(text("own" if name == TROMPA else "row", PLOT_LEFT - 8, row_middle(top, row) + 4, name, "end"))
+        drawn.append(text("own" if name == TROMPA else "row", PLOT_LEFT - 8, row_middle(top, row, pitch) + 4, name, "end"))
     missing = [library.name for library in LIBRARIES if library.name not in names]
     for row, name in enumerate(missing, len(names)):
-        drawn.append(text("lack", PLOT_LEFT - 8, row_middle(top, row) + 4, name, "end"))
-        drawn.append(text("lack", WIDTH - PAD, row_middle(top, row) + 4, "no call for this", "end"))
+        drawn.append(text("lack", PLOT_LEFT - 8, row_middle(top, row, pitch) + 4, name, "end"))
+        drawn.append(text("lack", WIDTH - PAD, row_middle(top, row, pitch) + 4, "no call for this", "end"))
     return drawn
 
 
-def draw_values(top, heads, rows):
+def draw_values(top, heads, rows, pitch=ROW_PITCH):
     """The numbers of each row, under a word for each column."""
     ends = (WIDTH - PAD - SECOND_WIDTH, WIDTH - PAD)
     drawn = [text("tick", x, top + 12, head, "end") for x, head in zip(ends, heads)]
     for row, values in enumerate(rows):
         # A value is its words alone, or its class and its words.
-        drawn += [text(kind, x, row_middle(top, row) + 4, words, "end") for x, (kind, words) in zip(ends, (value if isinstance(value, tuple) else ("value", value) for value in values))]
+        drawn += [text(kind, x, row_middle(top, row, pitch) + 4, words, "end") for x, (kind, words) in zip(ends, (value if isinstance(value, tuple) else ("value", value) for value in values))]
     return drawn
 
 
-def row_middle(top, row):
-    return top + PANEL_HEAD + row * ROW_PITCH + ROW_PITCH / 2
+def row_middle(top, row, pitch=ROW_PITCH):
+    return top + PANEL_HEAD + row * pitch + pitch / 2
 
 
-def rows_end(top):
-    return top + PANEL_HEAD + len(LIBRARIES) * ROW_PITCH
+def rows_end(top, pitch=ROW_PITCH):
+    return top + PANEL_HEAD + len(LIBRARIES) * pitch
 
 
 def heading_height(lines):
     return LINE_FIRST + len(lines) * LINE_PITCH
 
 
-def document(title, lines, panels):
+def document(title, lines, panels, pitch=ROW_PITCH):
     """`panels` holds a function for each panel, which draws it from a height on."""
     first = heading_height(lines) + 14
-    height = first + len(panels) * panel_height() - PANEL_GAP // 2
+    height = first + len(panels) * panel_height(pitch) - PANEL_GAP // 2
     drawn = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {height}" width="{WIDTH}" height="{height}" role="img" aria-labelledby="title">',
              f'<title id="title">{escape(title)}</title>', STYLE, f'<rect width="{WIDTH}" height="{height}" rx="8" fill="var(--surface)"/>',
              text("title", PAD, TITLE_BASE, title)]
     drawn += [text("line", PAD, LINE_FIRST + index * LINE_PITCH, line) for index, line in enumerate(lines)]
     for index, draw in enumerate(panels):
-        drawn += draw(first + index * panel_height())
+        drawn += draw(first + index * panel_height(pitch))
     return "\n".join([*drawn, "</svg>"]) + "\n"

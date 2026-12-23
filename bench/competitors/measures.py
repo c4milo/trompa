@@ -8,6 +8,8 @@ from libraries import TROMPA
 
 # Below this share of its core, a library waits for the server, so its rate is no limit of its own.
 FULL_CORE = 0.9
+# The bins of a decade of time, as in load/constants.zig. The first one begins at a microsecond.
+BINS_PER_DECADE = 20
 # A percentile needs this many answers beyond it in each run.
 ANSWERS_BEYOND_MIN = 10
 
@@ -48,7 +50,14 @@ class Answers:
         self.p50 = Measure([run["p50_ns"] / 1000 for run in runs])
         self.p99 = Measure([run["p99_ns"] / 1000 for run in runs])
         self.core = Measure([run["cpu_seconds"] * 1e9 / run["wall_ns"] for run in runs])
+        self.shares = shares_of([run["bins"] for run in runs])
         self.p999 = Measure([run["p999_ns"] / 1000 for run in runs]) if min(run["answered"] for run in runs) >= 1000 * ANSWERS_BEYOND_MIN else None
+
+
+def shares_of(histograms):
+    """The share of all answers that each bin has."""
+    counts = [sum(bins) for bins in zip(*histograms)]
+    return [count / sum(counts) for count in counts]
 
 
 def cost_of(run):
