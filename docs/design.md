@@ -49,10 +49,11 @@ The design adds three things to the brief, because a general library needs them:
 
 Version 0.2.0 adds COPY, in both directions (§4, "COPY"), the notifications of other sessions (§4, "LISTEN and
 NOTIFY"), what a log and a tracer need (§4, "Logs and traces"), logins with a token or with a password that
-changes (§10, "Tokens and passwords that change"), and reads from replicas (§9, "Replicas").
+changes (§10, "Tokens and passwords that change"), reads from replicas (§9, "Replicas"), and Unix sockets (§4, "A server
+on the same machine").
 
-Left out: replication, an ORM, MD5, GSSAPI, client certificates and Unix sockets. §15 decision 14 says how the design
-leaves room for the first one.
+Left out: replication, an ORM, MD5, GSSAPI and client certificates. §15 decision 14 says how the design leaves room for
+the first one.
 
 ## 2. What the libraries give today
 
@@ -61,7 +62,7 @@ Each was read at its main branch on 2026-12-22, and stdx at the commit that coli
 | Library | Read at | What trompa uses | What is missing |
 | --- | --- | --- | --- |
 | stdx | `942d4fc`, 0.13.0 | `stdx.crypto.tls.Client`, `stdx.crypto.scram`, `stdx.crypto.hash`, `stdx.unicode.utf8` | Unicode normalization (NFKC), which SCRAM needs for a password outside ASCII |
-| rotor | `e37c751`, and `02004e5`, which colibri pins and trompa's own tests use | `rotor.Loop`: connect, receive, send, close and the stored limit | Unix sockets, and an option for TCP keepalive |
+| rotor | `e37c751`, and since 0.2.0 `8079d23`, the first with Unix sockets | `rotor.Loop`: connect, receive, send, close and the stored limit | an option for TCP keepalive |
 | cocuyo | `1695d41`, 0.10.0 | `cocuyo_rotor`'s `Resolver` and `resolv_conf`, in the rotor layer alone | `/etc/hosts`, which the client reads itself (§4) |
 | colibri | `2b7a9ec`, 0.30.0 | its rules and its layout | its TLS client does not give the server's certificate to the program |
 | pepegrillo | `6421376` | lint, the complexity score at 15, the commit linter, and the TLA+ and coverage tools | nothing |
@@ -609,6 +610,7 @@ pub const LogEntry = struct {
 ```zig
 pub const ConnectionUrl = struct {
     pub fn parse(text: []const u8, buffer: []u8) Error!ConnectionUrl;
+    pub fn needs_anchors(url: *const ConnectionUrl) bool;
     pub fn config(url: *const ConnectionUrl, anchors: []const tls.Anchor) Config;
 };
 ```
@@ -625,6 +627,21 @@ pub const ConnectionUrl = struct {
 5. `sslrootcert` is a path, or the word `system`. The core opens no file, so the program reads the anchors.
 6. A URL without a password means `Auth.trust`: a server that asks for one is refused.
 
+### A server on the same machine
+
+An endpoint can be the directory of a Unix socket, as `.{ .host = .{ .socket_directory = "/var/run/postgresql" } }`. The
+name of the socket's file has the port in it, so `port` still counts.
+
+1. PostgreSQL has no TLS on such a socket. So the pool uses none there, whatever `Config.tls` says. `Config.tls` still
+   holds for the other endpoints.
+2. A server that knows the user by `peer` asks for no password, and `Auth.trust` fits it. A password with SCRAM works too,
+   without the channel binding. A token does not: `init` gives `error.TokenNeedsTls`.
+3. Nothing proves the server with `Auth.trust`. The permissions of the directory alone say which program can listen
+   there, so a program names a directory that no other user can write to.
+4. In a URL the directory stands for the host, with `%2F` for each slash: `postgres://app@%2Fvar%2Frun%2Fpostgresql/shop`.
+   The settings `host` and `port` do the same for a URL of one host: `postgres://app@/shop?host=/var/run/postgresql`.
+5. The path has 103 bytes at most, because macOS takes no longer one.
+
 ### The core without rotor
 
 The pool asks for I/O with values, so another loop, or a test, can run it:
@@ -639,6 +656,7 @@ pub const operations_max, sockets_max, addresses_max: usize; // what one `turn` 
 pub const Operation = struct { id: OperationId, kind: union(enum) {
     resolve: []const u8,
     connect: struct { address: Address, port: u16 },
+    connect_unix: UnixSocket,   // `write_path` gives the path; it ends as a `connect` does
     receive: []u8,
     send: []const u8,
     close,
@@ -1198,6 +1216,7 @@ measured, unless the reason says otherwise.
 | `endpoints_max` | 8 | |
 | `addresses_max` | 16 | cocuyo's own limit for one name |
 | `host_bytes_max` | 253 | the longest DNS name in text |
+| `socket_path_bytes_max` | 103 | the longest path of a Unix socket on macOS; Linux takes 107 |
 | `password_bytes_max` | 1,024 | |
 | `token_bytes` | 8,192, option | the longest token; `output_bytes` must hold it. At most 65,471, because PostgreSQL takes 65,535 bytes in a message of a login |
 | `token_demand_bytes_max` | 512 | what the pool keeps of the server's word on a token |
@@ -1562,6 +1581,10 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
 43. **One receive for many short answers, and a copy.** A receive for each answer puts the bytes in their last place, and
     needs no memory. But the kernel then starts and ends a wait for each one. For long answers that is the cheaper way, so
     each connection has the way that fits its last answers. A switch of the program's would have to be known and set.
+44. **A Unix socket as the directory, and not the path of its file.** PostgreSQL makes the name of the file from its port,
+    and a request to cancel goes to the same place. The other libraries and `PGHOST` take the directory too.
+45. **No error for `Config.tls` with a Unix socket.** One configuration can hold a socket and a server behind a network. An
+    error would need a TLS setting for each endpoint. PostgreSQL's own libpq passes over `sslmode` there too.
 
 ## 16. The owner's rulings
 

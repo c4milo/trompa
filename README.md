@@ -156,12 +156,16 @@ The settings can also come from a `postgres://` URL. `anchors` are the certifica
 
 ```zig
 settings.url = try trompa.ConnectionUrl.parse(text, &settings.url_texts);
-const anchors = if (settings.url.is_cleartext) &.{} else try settings.read_anchors(init, settings.url.root_certificates);
+const anchors = if (settings.url.needs_anchors()) try settings.read_anchors(init, settings.url.root_certificates) else &.{};
 settings.config = settings.url.config(anchors);
 ```
 
 trompa checks the server's certificate unless the URL says `sslmode=disable`. It refuses `sslmode=prefer`, which lets
 a client fall back to cleartext.
+
+A server on the same machine can be reached through its Unix socket. Its directory then stands for the host, as in
+`postgres://app@/shop?host=/var/run/postgresql`. PostgreSQL has no TLS there, so trompa uses none. Give it a directory
+that no other user can write to, because nothing else proves which program listens there.
 
 **Submit a request.** The call copies the parameters and returns at once. A request without a `timeout` has 30
 seconds:
@@ -444,7 +448,7 @@ design](docs/design.md#4-the-public-api) has the rules.
 - **You need logical replication.** trompa does not have it yet.
 - **You read a type that is not [in the table](#types),** such as a range or a type of PostGIS. Cast it to `text`
   in the SQL, or use another client.
-- **Your server is reached through a Unix socket,** or it logs in with GSSAPI or a client certificate.
+- **Your server logs in with GSSAPI or a client certificate.**
 - **Your program runs on Windows.** rotor has no backend for it.
 
 ## How it is tested

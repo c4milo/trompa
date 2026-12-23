@@ -14,6 +14,9 @@ pub const tick_ns_max: u64 = 20_000_000;
 /// The descriptors that a test looks at to see that each one is closed. No test has as many.
 pub const descriptors_max: usize = 64;
 
+/// The path of the directory that a test makes for its Unix socket.
+pub const directory_bytes_max: usize = 64;
+
 /// What one end of a pair of sockets receives at most.
 pub const pair_bytes_max: usize = 4;
 /// What the pool of a receive test has space for.

@@ -96,6 +96,11 @@ fn start(state: *State, slot: *ConnectionSlot, endpoint: u8) void {
             slot.address_count = 1;
             slot.phase = .connecting;
         },
+        // There is one place to try, as with one address.
+        .socket_directory => {
+            slot.address_count = 1;
+            slot.phase = .connecting;
+        },
     }
 }
 

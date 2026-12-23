@@ -103,7 +103,7 @@ pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
 const Socket = struct {
     descriptor: ?rotor.Descriptor = null,
     /// The loop reads it until the connect ends.
-    address: rotor.Address = undefined,
+    address: union { ip: rotor.Address, unix: rotor.UnixAddress } = undefined,
     /// Whether the loop has the close.
     is_closing: bool = false,
     /// Whether the close came before the end of a receive.
@@ -156,9 +156,15 @@ fn start_operation(self: anytype, operation: *const trompa.Operation, now: tromp
         .resolve => |text| start_name(self, id, text, now),
         .connect => |*to| {
             assert(socket.descriptor == null);
-            socket.address = address_of(&to.address, to.port);
-            socket.descriptor = open(socket.address.family) catch return complete(self, id, .failed, now);
-            submit(self, .connect(user_data, socket.descriptor.?, &socket.address));
+            socket.address = .{ .ip = address_of(&to.address, to.port) };
+            socket.descriptor = open(socket.address.ip.family) catch return complete(self, id, .failed, now);
+            submit(self, .connect(user_data, socket.descriptor.?, &socket.address.ip));
+        },
+        .connect_unix => |*to| {
+            assert(socket.descriptor == null);
+            socket.address = .{ .unix = unix_address_of(to) };
+            socket.descriptor = rotor.sync.open_unix_socket() catch return complete(self, id, .failed, now);
+            submit(self, .connect_unix(user_data, socket.descriptor.?, &socket.address.unix));
         },
         .receive => |bytes| {
             assert(socket.receiving.wanted == null and bytes.len > 0);
@@ -231,6 +237,17 @@ fn address_of(address: *const trompa.Address, port: u16) rotor.Address {
         .ipv4 => .ipv4(address.bytes[0..rotor.Address.ipv4_bytes].*, port),
         .ipv6 => .ipv6(address.bytes, port, 0),
     };
+}
+
+comptime {
+    assert(trompa.UnixSocket.path_bytes_max <= rotor.constants.unix_path_bytes_max);
+}
+
+/// The pool checked the length and the bytes of the path when it started.
+fn unix_address_of(socket: *const trompa.UnixSocket) rotor.UnixAddress {
+    var buffer: [trompa.UnixSocket.path_bytes_max]u8 = undefined;
+    const path = socket.write_path(&buffer) catch unreachable;
+    return rotor.UnixAddress.init(path) catch unreachable;
 }
 
 /// A new socket, which sends each piece at once: the pool writes whole messages.

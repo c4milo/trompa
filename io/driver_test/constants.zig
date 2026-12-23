@@ -15,6 +15,9 @@ pub const address_bytes: usize = @typeInfo(@FieldType(trompa.Address, "bytes")).
 pub const loopback_ipv4: trompa.Address = .{ .family = .ipv4, .bytes = loopback.constants.loopback_ipv4 ++ .{0} ** (address_bytes - loopback.constants.loopback_ipv4.len) };
 pub const loopback_ipv6: trompa.Address = .{ .family = .ipv6, .bytes = loopback.constants.loopback_ipv6 };
 
+/// The port in the name of a Unix socket. Each test has a directory of its own.
+pub const unix_port: u16 = 5432;
+
 /// The tag of a second client on one loop.
 pub const other_tag: u16 = 0x7068;
 

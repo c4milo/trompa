@@ -337,6 +337,32 @@ test "each session and each cancel uses TLS, and each has a handshake of its own
     }
 }
 
+test "a Unix socket gets no TLS, its cancel uses it too, and the next endpoint has TLS" {
+    var trusted: Trusted = undefined;
+    try trusted.load(.good);
+    var config = fixtures.config;
+    trusted.configure(&config);
+    config.endpoints = &.{ .{ .host = .{ .socket_directory = "/run/pg0" } }, .{ .host = .{ .name = "db1" }, .server_name = sim.certificates.host } };
+    var bench: Bench = undefined;
+    try bench.init(&config);
+    trusted.serve(&bench.network);
+    try bench.run_for(0);
+    try testing.expect(!bench.network.sessions[0].has_tls);
+    const handle = try bench.submit(InsertSlow, .{ .id = 1 }, second_ns);
+    try bench.run_for(2 * second_ns);
+    try bench.expect_finals(&.{.{ .handle = handle, .cause = .deadline, .outcome = .not_committed }});
+    try testing.expectEqual(1, bench.network.cancels);
+    try testing.expectEqual(2, bench.network.hosts[0].connections);
+    // The server on this machine stops.
+    bench.network.hosts[0].kind = .down;
+    bench.network.session_of(1).crash();
+    try bench.run_for(2 * second_ns);
+    try testing.expectEqual(1, bench.pool.status().idle);
+    try testing.expectEqual(1, bench.network.hosts[1].connections);
+    try testing.expect(bench.network.session_of(bench.network.last_process_id).has_tls);
+    try bench.finish(0);
+}
+
 test "a cancel that never asked leaves the connection to the next request" {
     var trusted: Trusted = undefined;
     try trusted.load(.good);

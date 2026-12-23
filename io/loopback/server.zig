@@ -1,4 +1,4 @@
-//! A simulated PostgreSQL server on a TCP socket of the loopback.
+//! A simulated PostgreSQL server on a TCP socket of the loopback, or on a Unix socket.
 const std = @import("std");
 const assert = std.debug.assert;
 const rotor = @import("rotor");
@@ -17,6 +17,8 @@ pub const Options = struct {
     database: ?*sim.Database = null,
     /// A port of 0 is one that the kernel chooses.
     address: rotor.Address = .ipv4(constants.loopback_ipv4, 0),
+    /// The path of a Unix socket, which then stands for the address. The test removes the file after the server stops.
+    unix_path: ?[]const u8 = null,
     /// The high half of the `user_data` of its operations. Two servers on one loop have two.
     tag: u32 = constants.server_tag,
 };
@@ -54,9 +56,9 @@ pub const Server = struct {
     pub fn init(self: *Server, loop: *rotor.Loop, options: Options) !void {
         self.loop = loop;
         self.options = options;
-        self.listener = try rotor.sync.listen(&options.address, .{ .backlog = limits.backlog_max, .reuse_port = false });
+        self.listener = try listen(&options);
         errdefer rotor.sync.close_now(self.listener);
-        self.port = (try rotor.sync.local_address(self.listener)).port;
+        self.port = if (options.unix_path == null) (try rotor.sync.local_address(self.listener)).port else 0;
         self.database = .{};
         for (&self.peers) |*peer| peer.descriptor = null;
         self.connections = 0;
@@ -64,6 +66,11 @@ pub const Server = struct {
         self.is_stopping = false;
         self.in_flight = 0;
         try self.submit(.accept_multishot(self.user_data(.accept, 0), self.listener));
+    }
+
+    fn listen(options: *const Options) !rotor.Descriptor {
+        const path = options.unix_path orelse return rotor.sync.listen(&options.address, .{ .backlog = limits.backlog_max, .reuse_port = false });
+        return rotor.sync.listen_unix(&try .init(path), .{ .backlog = limits.backlog_max });
     }
 
     /// Ends each connection, and takes no more. The loop has work until `has_stopped`.

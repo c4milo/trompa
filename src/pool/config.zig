@@ -8,7 +8,16 @@ const limits = @import("limits.zig");
 pub const Address = @import("core").Address;
 
 pub const Endpoint = struct {
-    host: union(enum) { name: []const u8, address: Address },
+    host: union(enum) {
+        name: []const u8,
+        address: Address,
+        /// The directory of the Unix socket of a server on the same machine, such as `/var/run/postgresql`. PostgreSQL has
+        /// no TLS on such a socket. So the pool uses none there, and `Config.tls` says nothing of this endpoint.
+        /// `Auth.trust` fits a server that knows the user by `peer`. The permissions of the directory alone say which program
+        /// can listen there.
+        socket_directory: []const u8,
+    },
+    /// It is also a part of the name of a Unix socket.
     port: u16 = constants.port,
     /// The DNS name that the certificate must carry, when it is not `host`.
     server_name: ?[]const u8 = null,
@@ -16,8 +25,22 @@ pub const Endpoint = struct {
     pub fn certificate_name(self: *const Endpoint) ?[]const u8 {
         return self.server_name orelse switch (self.host) {
             .name => |name| name,
-            .address => null,
+            .address, .socket_directory => null,
         };
+    }
+};
+
+/// Where a server listens on its own machine.
+pub const UnixSocket = struct {
+    directory: []const u8,
+    port: u16,
+
+    /// The longest path that a pool takes. A program that runs the operations itself makes its buffer from it.
+    pub const path_bytes_max = limits.socket_path_bytes_max;
+
+    /// Writes the path of the socket's file: `UNIXSOCK_PATH` of PostgreSQL's pqcomm.h.
+    pub fn write_path(self: *const UnixSocket, buffer: []u8) error{NoSpaceLeft}![]const u8 {
+        return std.fmt.bufPrint(buffer, "{s}/.s.PGSQL.{d}", .{ self.directory, self.port });
     }
 };
 
@@ -100,8 +123,13 @@ pub const Config = struct {
                 if (login.password) |password| try scram.check_password(password);
                 if (login.iterations_min == 0 or login.iterations_min > login.iterations_max) return error.InvalidLimit;
             },
-            .token => if (self.tls == .cleartext) return error.TokenNeedsTls,
+            .token => if (self.tls == .cleartext or self.has_socket_directory()) return error.TokenNeedsTls,
         }
+    }
+
+    fn has_socket_directory(self: *const Config) bool {
+        for (self.endpoints) |*endpoint| if (endpoint.host == .socket_directory) return true;
+        return false;
     }
 
     /// The same, for a pool that has `count` connections to replicas.
@@ -128,12 +156,20 @@ pub const Config = struct {
         switch (endpoint.host) {
             .name => |name| if (name.len == 0 or name.len > limits.host_bytes_max) return error.InvalidEndpoints,
             .address => {},
+            .socket_directory => |directory| return check_socket(&.{ .directory = directory, .port = endpoint.port }),
         }
         if (self.tls == .verify and endpoint.certificate_name() == null) return error.MissingServerName;
     }
 
+    fn check_socket(socket: *const UnixSocket) InitError!void {
+        if (socket.directory.len == 0 or std.mem.indexOfScalar(u8, socket.directory, 0) != null) return error.InvalidEndpoints;
+        var path: [limits.socket_path_bytes_max]u8 = undefined;
+        _ = socket.write_path(&path) catch return error.InvalidEndpoints;
+    }
+
     /// What a TLS session with `endpoint` trusts. Null in cleartext.
     pub fn trust(self: *const Config, endpoint: *const Endpoint) ?tls.Trust {
+        if (endpoint.host == .socket_directory) return null;
         return switch (self.tls) {
             .cleartext => null,
             .verify => |*verify| .{ .verify = .{ .anchors = verify.anchors, .pins = verify.pins, .server_name = endpoint.certificate_name().? } },
@@ -143,7 +179,7 @@ pub const Config = struct {
 };
 
 pub const InitError = error{
-    /// No endpoint, more than `endpoints_max`, or a name that is empty or too long.
+    /// No endpoint, more than `endpoints_max`, or a name or a directory that is empty or too long.
     InvalidEndpoints,
     /// An endpoint is an address, and nothing says which name its certificate must carry.
     MissingServerName,
@@ -157,7 +193,7 @@ pub const InitError = error{
     TextsTooLong,
     PasswordNotAscii,
     PasswordTooLong,
-    /// `Config.auth` is `token`, and `Config.tls` is `cleartext`.
+    /// `Config.auth` is `token`, and `Config.tls` is `cleartext` or an endpoint is a Unix socket.
     TokenNeedsTls,
     /// The pool has connections to replicas, and `Config.require` is `any`, so that it does not know a primary.
     ReplicaNeedsPrimary,
@@ -213,6 +249,26 @@ test "a pool with replicas knows its primary, and one without them waits for non
     config.without_replica = .wait;
     try config.check_replicas(1);
     try testing.expectError(error.MissingReplicaConnections, config.check_replicas(0));
+}
+
+test "a Unix socket has its path from its directory and its port, and no TLS" {
+    const longest = "/" ++ "d" ** (limits.socket_path_bytes_max - "//.s.PGSQL.5432".len);
+    var path: [limits.socket_path_bytes_max]u8 = undefined;
+    const socket: UnixSocket = .{ .directory = "/run/pg", .port = 6432 };
+    try testing.expectEqualStrings("/run/pg/.s.PGSQL.6432", try socket.write_path(&path));
+    var config = cleartext(&.{.{ .host = .{ .socket_directory = longest } }});
+    try config.check();
+    config.auth = .{ .token = .{ .form = .oauth } };
+    config.tls = .{ .verify = .{ .anchors = &.{} } };
+    try testing.expectError(error.TokenNeedsTls, config.check());
+    config.auth = .trust;
+    // No certificate has to name this endpoint.
+    try config.check();
+    try testing.expectEqual(null, config.trust(&config.endpoints[0]));
+    for ([_][]const u8{ "", longest ++ "d", "/run\x00/pg" }) |directory| {
+        config.endpoints = &.{.{ .host = .{ .socket_directory = directory } }};
+        try testing.expectError(error.InvalidEndpoints, config.check());
+    }
 }
 
 test "an endpoint that is an address must say the name of its certificate" {

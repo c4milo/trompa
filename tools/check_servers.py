@@ -36,6 +36,8 @@ PART_SECONDS_MAX = 180
 LOG_LINES = 10
 
 RULES = """
+local all by_peer peer map=anyone
+local all by_password scram-sha-256
 local all all trust
 hostssl all clear_text 127.0.0.1/32 password
 hostssl all all 127.0.0.1/32 scram-sha-256
@@ -45,8 +47,12 @@ hostnossl app app 127.0.0.1/32 scram-sha-256
 OAUTH_RULE = """
 hostssl all bearer 127.0.0.1/32 oauth issuer="https://issuer.example" scope="read_items" delegate_ident_mapping=1
 """
-# The users of `server_check login`.
+# `peer` compares the user with that of the machine, and this map takes each one.
+PEERS = "anyone /^.*$ by_peer\n"
+# The users of `server_check login` and `server_check socket`.
 USERS = f"""
+CREATE ROLE by_peer LOGIN;
+CREATE ROLE by_password LOGIN PASSWORD '{PASSWORD}';
 CREATE ROLE asked_password LOGIN PASSWORD '{PASSWORD}';
 CREATE ROLE clear_text LOGIN PASSWORD '{PASSWORD}';
 CREATE ROLE bearer LOGIN;
@@ -79,6 +85,8 @@ class Server:
         self.run("initdb", "-D", self.data, "-U", "app", "--pwfile", password, "-A", "scram-sha-256", "--locale=C", "-E", "UTF8", "--no-sync")
         with open(os.path.join(self.data, "pg_hba.conf"), "w") as file:
             file.write((OAUTH_RULE if self.has_oauth else "") + RULES)
+        with open(os.path.join(self.data, "pg_ident.conf"), "w") as file:
+            file.write(PEERS)
         if self.has_oauth:
             with open(os.path.join(self.data, "postgresql.conf"), "a") as file:
                 file.write(f"oauth_validator_libraries = '{self.build_validator()}'\n")
@@ -173,9 +181,17 @@ def environment(**more):
 
 def check(server, *arguments, orders=None):
     """Runs one part of the checks. Each line of its output is an order, whose name `orders` holds."""
-    variables = environment(
+    return run_part(arguments, orders, environment(
         PGHOST=HOST_NAME, PGHOSTADDR="127.0.0.1", PGPORT=str(server.port), PGUSER="app", PGDATABASE="app", PGPASSWORD=PASSWORD,
-        PGSSLROOTCERT=os.path.join(CERTIFICATES, "root.pem"))
+        PGSSLROOTCERT=os.path.join(CERTIFICATES, "root.pem")))
+
+
+def check_socket(server, user, **password):
+    """The same over the Unix socket, which needs no certificate."""
+    return run_part(("socket", user), None, environment(PGHOST=server.sockets, PGPORT=str(server.port), PGUSER=user, PGDATABASE="app", **password))
+
+
+def run_part(arguments, orders, variables):
     begin = time.monotonic()
     with subprocess.Popen([PROGRAM, *arguments], stdout=subprocess.PIPE, text=True, env=variables) as program:
         for line in program.stdout:
@@ -229,6 +245,7 @@ def check_version(programs):
             results += [check(primary, part) for part in ("tables", "types", "requests", "copies", "channels", "logs", "idle")]
             logins = ("asked_password", "clear_text") + (("bearer",) if version >= OAUTH_VERSION else ())
             results += [check(primary, "login", kind) for kind in logins]
+            results += [check_socket(primary, "app"), check_socket(primary, "by_peer"), check_socket(primary, "by_password", PGPASSWORD=PASSWORD)]
             results.append(check(primary, "losses", orders={"restart": primary.restart_after_kill}))
             standby.copy_from(primary)
 

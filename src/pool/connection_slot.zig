@@ -27,6 +27,8 @@ pub const Operation = struct {
         /// Asks for the addresses of a DNS name.
         resolve: []const u8,
         connect: struct { address: config.Address, port: u16 },
+        /// The same, to a server on this machine. It ends as an operation of the kind `connect`.
+        connect_unix: config.UnixSocket,
         receive: []u8,
         send: []const u8,
         /// Ends each other operation of the connection, and closes its socket when it has one. The others say
@@ -289,7 +291,10 @@ pub const ConnectionSlot = struct {
             },
             .connecting => {
                 if (!self.start_opening(now_ns, connect_ns)) return null;
-                return .{ .id = .{ .connection = index, .kind = .connect }, .kind = .{ .connect = .{ .address = self.current_address(), .port = endpoint.port } } };
+                return .{ .id = .{ .connection = index, .kind = .connect }, .kind = switch (endpoint.host) {
+                    .name, .address => .{ .connect = .{ .address = self.current_address(), .port = endpoint.port } },
+                    .socket_directory => |directory| .{ .connect_unix = .{ .directory = directory, .port = endpoint.port } },
+                } };
             },
             .open => return self.next_send(index) orelse self.next_receive(index),
             .closing => return self.next_farewell(index, now_ns),

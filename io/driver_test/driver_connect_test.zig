@@ -43,6 +43,27 @@ test "a server on IPv6 takes the connections" {
     try program.deinit();
 }
 
+test "a server with a Unix socket takes the connections, and checks the password with no TLS" {
+    var directory = testing.tmpDir(.{});
+    defer directory.cleanup();
+    var text: [limits.directory_bytes_max]u8 = undefined;
+    const path = try std.fmt.bufPrint(&text, ".zig-cache/tmp/{s}", .{&directory.sub_path});
+    try program.init(.{ .socket_directory = path, .is_secure = true });
+    try program.expect_items(try program.submit(fixtures.Select, .{}));
+    try program.wait_for_connections(3);
+    try program.close_with_goodbyes(3);
+    try program.deinit();
+    try testing.expectEqual(3, program.server.connections);
+}
+
+test "a directory with no Unix socket in it is a failure of the connect" {
+    try program.init(.{});
+    program.endpoints[0] = .{ .host = .{ .socket_directory = "/no/such/directory" } };
+    const failure = try program.wait_for_failure();
+    try testing.expectEqual(trompa.ConnectCause.connect, failure.cause);
+    try program.deinit();
+}
+
 test "a name with no address, and a text that is no name, are failures of the resolve" {
     for ([_][]const u8{ "other.test", "a..b" }) |name| {
         try program.init(.{ .has_name = true, .name = name });

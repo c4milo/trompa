@@ -104,7 +104,7 @@ fn start(link: anytype, operation: *const pool_module.Operation) void {
             link.pool.complete(operation.id, &.{ .sent = bytes.len }, now);
         },
         // The endpoints are addresses, and no connection ends.
-        .resolve, .close => unreachable,
+        .resolve, .connect_unix, .close => unreachable,
     }
 }
 

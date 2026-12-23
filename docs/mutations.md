@@ -847,6 +847,18 @@ several tests fail, the table names the first.
 | Q308 | `rows.zig` | after the first row, the rows are those of each statement | "the rows of a statement read as its type, and as no other" |
 | Q309 | `pool_state.zig` | the next request takes the slot that is unused the longest | "the next request takes the slot of the one that ended last" |
 | Q310 | `pool.zig` | the buffers of two connections have nothing between them | "two buffers of a kind do not begin at one place of the processor's cache" |
+| Q311 | `config.zig` | a Unix socket gets the TLS of `Config.tls` | "a Unix socket has its path from its directory and its port, and no TLS" |
+| Q312 | `config.zig` | a token goes to a Unix socket | "a Unix socket has its path from its directory and its port, and no TLS" |
+| Q313 | `config.zig` | a directory can be empty | "a Unix socket has its path from its directory and its port, and no TLS" |
+| Q314 | `config.zig` | a directory can have a zero byte | "a Unix socket has its path from its directory and its port, and no TLS" |
+| Q315 | `config.zig` | the name of a socket has the default port | "a Unix socket has its path from its directory and its port, and no TLS" |
+| Q316 | `config.zig` | a Unix socket needs the name of a certificate | "a Unix socket has its path from its directory and its port, and no TLS" |
+| Q317 | `config.zig` | a path can be longer than the system takes | "a Unix socket has its path from its directory and its port, and no TLS" |
+| Q318 | `connection_url.zig` | a directory in a URL is the name of a host | "a URL can name the directory of a Unix socket" |
+| Q319 | `connection_url.zig` | the setting `host` or `port` is a list | "a URL can name the directory of a Unix socket" |
+| Q320 | `connection_url.zig` | the setting `host` or `port` changes the first of several hosts | "a URL can name the directory of a Unix socket" |
+| Q321 | `connection_url.zig` | one Unix socket is enough for a URL to need no anchors | "a URL can name the directory of a Unix socket" |
+| Q322 | `connection_url.zig` | a URL with `sslmode=disable` needs anchors | "a URL can name the directory of a Unix socket" |
 
 ## io
 
