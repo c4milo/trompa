@@ -201,14 +201,10 @@ the evidence behind each outcome.
 trompa's core opens no socket, reads no clock and starts no thread. It asks for each operation with a value, and
 the driver runs that operation on rotor.
 
-```mermaid
-flowchart LR
-    program["Your program"] -->|"submit, cancel"| pool["trompa.Pool<br/>no I/O"]
-    pool -->|"events"| program
-    pool <-->|"operations, results"| driver["trompa_rotor.Driver"]
-    driver <--> loop["rotor.Loop"]
-    loop <-->|"TLS 1.3"| server[("PostgreSQL")]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-it-fits-dark.png">
+  <img alt="Your program submits requests to trompa.Pool and takes events from it. The pool asks trompa_rotor for operations and gets their results. trompa_rotor runs them on rotor.Loop, which talks to PostgreSQL over TLS. All but PostgreSQL is in one thread of your process." src="docs/images/how-it-fits-light.png" width="840">
+</picture>
 
 So another event loop can run trompa too: it does what the driver does, with `turn`, `complete` and `deadline`. A
 test can also replay a session byte for byte, because time and random bytes are arguments.
