@@ -1,27 +1,42 @@
-"""The parts that each chart is made of: the colors, the heading and the shapes."""
+"""The parts that each chart is made of: the colors, the heading, the rows and the shapes.
+
+A chart is as wide as the screen of a phone. The README puts two of them side by side when the page has space.
+"""
 
 from html import escape
 
-from libraries import TROMPA
+from libraries import LIBRARIES, TROMPA
 
-WIDTH = 840
-PAD = 24
-TITLE_BASE = 34
-LINE_FIRST = 56
-LINE_PITCH = 18
+WIDTH = 410
+PAD = 14
+TITLE_BASE = 28
+LINE_FIRST = 48
+LINE_PITCH = 16
+
+NAMES_WIDTH = 92
+# The two columns of numbers at the right of a panel.
+VALUES_WIDTH = 118
+SECOND_WIDTH = 50
+PANEL_HEAD = 26
+PANEL_GAP = 40
+ROW_PITCH = 22
+PLOT_LEFT = PAD + NAMES_WIDTH + 8
+PLOT_WIDTH = WIDTH - PAD - VALUES_WIDTH - PLOT_LEFT
+DOT_RADIUS = 4.5
 
 # The colors have the contrast that a reader needs on each background, in light and in dark.
 STYLE = """<style>
 svg { --surface:#fcfcfb; --ink:#0b0b0b; --ink2:#52514e; --muted:#73726c; --grid:#e4e3df; --other:#a3a29c; --own:#2a78d6; }
 @media (prefers-color-scheme: dark) {
-  svg { --surface:#1a1a19; --ink:#f0efec; --ink2:#c3c2b7; --muted:#9a998f; --grid:#33332f; --other:#6b6a64; --own:#3987e5; }
+  svg { --surface:#1a1a19; --ink:#f0efec; --ink2:#c3c2b7; --muted:#9a998f; --grid:#33332f; --other:#7d7c75; --own:#3987e5; }
 }
 text { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: var(--ink); }
 .title { font-size: 16px; font-weight: 600; }
-.line, .row { font-size: 12.5px; fill: var(--ink2); }
-.panel { font-size: 14px; font-weight: 600; }
-.value { font-size: 11px; font-weight: 600; }
-.tick { font-size: 11px; fill: var(--muted); }
+.line, .row { font-size: 12px; fill: var(--ink2); }
+.own { font-size: 12px; font-weight: 600; fill: var(--own); }
+.panel { font-size: 13.5px; font-weight: 600; }
+.value { font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.tick, .lack { font-size: 11px; fill: var(--muted); }
 </style>"""
 
 
@@ -29,26 +44,78 @@ def text(kind, x, y, words, anchor="start"):
     return f'<text class="{kind}" x="{x:.1f}" y="{y:.1f}" text-anchor="{anchor}">{escape(words)}</text>'
 
 
-def bar(x, y, width, height, color):
+def line_down(x, top, bottom, color="--grid"):
+    return f'<path d="M{x:.1f} {top:.1f}V{bottom:.1f}" stroke="var({color})"/>'
+
+
+def color_of(name):
+    return "--own" if name == TROMPA else "--other"
+
+
+def dot(x, y, color, is_full=True):
+    """A full dot, or a ring."""
+    inside, edge = (f"var({color})", "var(--surface)") if is_full else ("var(--surface)", f"var({color})")
+    return f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{DOT_RADIUS}" fill="{inside}" stroke="{edge}" stroke-width="1.75"/>'
+
+
+def span(low, high, y, color):
+    """A thin line from one value to another."""
+    return f'<path d="M{low:.1f} {y:.1f}H{high:.1f}" stroke="var({color})" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>'
+
+
+def bar(y, width, height, color, is_pale):
     """A bar whose far end is round."""
-    radius = min(4, width / 2)
-    return (f'<path d="M{x:.1f} {y}h{width - radius:.1f}a{radius:.1f} {radius:.1f} 0 0 1 {radius:.1f} {radius:.1f}v{height - 2 * radius:.1f}'
-            f'a{radius:.1f} {radius:.1f} 0 0 1 {-radius:.1f} {radius:.1f}h{radius - width:.1f}z" fill="var({color})"/>')
+    radius = min(3, width / 2)
+    return (f'<path d="M{PLOT_LEFT} {y:.1f}h{width - radius:.1f}a{radius:.1f} {radius:.1f} 0 0 1 {radius:.1f} {radius:.1f}v{height - 2 * radius:.1f}'
+            f'a{radius:.1f} {radius:.1f} 0 0 1 {-radius:.1f} {radius:.1f}h{radius - width:.1f}z" fill="var({color})"{" opacity=\".4\"" if is_pale else ""}/>')
 
 
-def facts(results, source):
-    """What a reader needs to judge a number: the versions, the machine and the run."""
-    machine = f"{results['processor']}, Linux {results['kernel']}, PostgreSQL {results['server'].split()[0]} on the same machine."
-    return [f"trompa {results['versions'][TROMPA]} on {results['backend']}. {source}".strip(), machine]
+def panel_height():
+    """Each panel has a row for each library, so the panels of two charts lie side by side."""
+    return PANEL_HEAD + len(LIBRARIES) * ROW_PITCH + PANEL_GAP
+
+
+def draw_names(label, names, top):
+    """The heading of a panel and the names of its rows. The libraries that cannot do the work come last."""
+    drawn = [text("panel", PAD, top + 12, label)]
+    for row, name in enumerate(names):
+        drawn.append(text("own" if name == TROMPA else "row", PLOT_LEFT - 8, row_middle(top, row) + 4, name, "end"))
+    missing = [library.name for library in LIBRARIES if library.name not in names]
+    for row, name in enumerate(missing, len(names)):
+        drawn.append(text("lack", PLOT_LEFT - 8, row_middle(top, row) + 4, name, "end"))
+        drawn.append(text("lack", WIDTH - PAD, row_middle(top, row) + 4, "no call for this", "end"))
+    return drawn
+
+
+def draw_values(top, heads, rows):
+    """The numbers of each row, under a word for each column."""
+    ends = (WIDTH - PAD - SECOND_WIDTH, WIDTH - PAD)
+    drawn = [text("tick", x, top + 12, head, "end") for x, head in zip(ends, heads)]
+    for row, values in enumerate(rows):
+        drawn += [text("value", x, row_middle(top, row) + 4, value, "end") for x, value in zip(ends, values)]
+    return drawn
+
+
+def row_middle(top, row):
+    return top + PANEL_HEAD + row * ROW_PITCH + ROW_PITCH / 2
+
+
+def rows_end(top):
+    return top + PANEL_HEAD + len(LIBRARIES) * ROW_PITCH
 
 
 def heading_height(lines):
     return LINE_FIRST + len(lines) * LINE_PITCH
 
 
-def document(height, title, lines, body):
-    head = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {height}" width="{WIDTH}" height="{height}" role="img" aria-labelledby="title">',
-            f'<title id="title">{escape(title)}</title>', STYLE, f'<rect width="{WIDTH}" height="{height}" rx="8" fill="var(--surface)"/>',
-            text("title", PAD, TITLE_BASE, title)]
-    head += [text("line", PAD, LINE_FIRST + index * LINE_PITCH, line) for index, line in enumerate(lines)]
-    return "\n".join([*head, *body, "</svg>"]) + "\n"
+def document(title, lines, panels):
+    """`panels` holds a function for each panel, which draws it from a height on."""
+    first = heading_height(lines) + 14
+    height = first + len(panels) * panel_height() - PANEL_GAP // 2
+    drawn = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {height}" width="{WIDTH}" height="{height}" role="img" aria-labelledby="title">',
+             f'<title id="title">{escape(title)}</title>', STYLE, f'<rect width="{WIDTH}" height="{height}" rx="8" fill="var(--surface)"/>',
+             text("title", PAD, TITLE_BASE, title)]
+    drawn += [text("line", PAD, LINE_FIRST + index * LINE_PITCH, line) for index, line in enumerate(lines)]
+    for index, draw in enumerate(panels):
+        drawn += draw(first + index * panel_height())
+    return "\n".join([*drawn, "</svg>"]) + "\n"

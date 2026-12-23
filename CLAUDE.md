@@ -130,7 +130,8 @@ consumer alone.
 - `zig build instructions`: each case, held to its count of instructions. It needs Linux and valgrind 3.22, which
   counted the files. `zig build instructions-rewrite` writes them anew, and the commit then says why they moved.
 - `python3 bench/competitors/compare.py --build <PostgreSQL's bin directory> <file>`: the comparison, on Linux with
-  four cores. `python3 bench/competitors/chart.py <file> <directory>` draws it. The workflow `bench` runs both.
+  four cores. `python3 bench/competitors/chart.py <directory> <file>...` draws it. The workflow `bench` runs both,
+  on three machines.
 - `zig build fuzz -- [<count> [<first seed>]]`: gives the decoder of `wire` broken messages. Run it for
   an hour after a change to `wire`. `zig build test` runs the first 20,000 seeds.
 - `zig build fuzz-connection -- [<count> [<first seed>]]`: joins a connection with the simulated server,

@@ -42,24 +42,30 @@ of its language. A load goes the other way: from values of the language to the t
 - **One core for each side.** The program has core 0 alone. The server has the other cores of the same machine, so no
   network is between them.
 - **In turns.** A round runs each library once. So a slow minute of the machine meets all of them. The charts show the
-  median of the rounds, and the tables also show how far the rounds lie apart.
+  median of the rounds, and a thin line from the lowest one to the highest one.
+- **On three machines.** GitHub's arm64 machines do not all have the same processor, and one can be half as fast as
+  another. So each run of a library is compared with trompa on the same machine. The charts show all of these ratios.
 - **CPU time and throughput.** Each connection sends its next statement when it has the answer of the last one. The CPU
   time is that of the program's process, in user space and in the kernel, from the first statement to the last one.
 - **Latency.** A load generator on a core of its own asks the program for statements at a fixed rate, as the callers of
   a server do. The time of a statement runs from the instant at which it was due. So a program that falls behind pays
   for the wait. The rate goes up until one library has a 99th percentile of 10 ms or more. The chart shows the last
   rate that every library held.
+- **The same choice of a connection.** PostgreSQL has a process for each connection. A process that worked a moment ago
+  answers faster, because its data is still in the caches of the processor. So each program gives a request to a
+  connection that was busy a short time ago, and not to each one in turns. trompa and Postgres.js have pools that choose
+  like this themselves. In the other programs, the program chooses.
 
 ## What the numbers do not say
 
-- **GitHub chooses the machine.** Its arm64 processors are not all the same, and one can be half as fast as another. So
-  compare the libraries of one run, and never the times of two runs.
 - **The server is on the same machine.** With a network between them, the time of each answer is longer, and the CPU
   time of the library is the smaller part of it.
 - **`fsync` is off** at the server, and only `copy` writes. Its table is `UNLOGGED`, so the server writes no log for it.
   With a log, each load takes the server longer.
 - **A library that used less than its core** waited for the server. Its throughput is then a lower bound, and the chart
-  marks it with ≥.
+  marks it with ≥ and a pale color. Two such numbers do not say which library is faster.
+- **A percentile needs enough answers.** The tables leave out the 99.9th percentile when a run has fewer than ten answers
+  beyond it.
 - **Programs differ in more than the library.** Node, Go and Python also run their own runtimes and collect garbage.
   That is a part of what their users pay, so it counts.
 - **A batch is not the same in each library.** In trompa, libpq, pgx and Postgres.js, the 16 statements are one
@@ -78,15 +84,16 @@ nothing else:
 
 ```bash
 PG_ZIG_ZIG=/path/to/zig-0.17/zig python3 bench/competitors/compare.py --build /usr/lib/postgresql/18/bin results.json
-python3 bench/competitors/chart.py results.json charts
+python3 bench/competitors/chart.py charts results.json
 ```
 
 It takes about 45 minutes. `--quick` takes about 5, and shows only that everything works. `--only` and `--panel` choose
 a library and a kind of work.
 
-The workflow [bench.yml](../.github/workflows/bench.yml) does the same on GitHub's arm64 machine, on each release tag
-and by hand. Its artifact holds the results, the tables and the charts. The charts of the README are the files
-`docs/images/performance-*.svg`, and the tables are `docs/performance-results.md`.
+`chart.py` takes the results of more than one machine. The workflow [bench.yml](../.github/workflows/bench.yml) does the
+same on three of GitHub's arm64 machines, on each release tag and by hand. Its artifact `charts` holds the results, the
+tables and the charts. The charts of the README are the files `docs/images/performance-*.svg`, and the tables are
+`docs/performance-results.md`.
 
 ## trompa alone
 

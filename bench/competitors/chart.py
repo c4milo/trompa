@@ -1,178 +1,151 @@
 #!/usr/bin/env python3
 """Draws the results of compare.py as the charts that the README shows (docs/performance.md).
 
-    python3 bench/competitors/chart.py <file of results> <directory> [--source <text>]
+    python3 bench/competitors/chart.py [--source <text>] <directory> <file of results>...
 
 The directory gets `cpu.svg`, `throughput.svg`, `latency.svg` and `results.md`, which has the same numbers in tables.
-`--source` says where the numbers come from, such as the number of a run in CI.
+Each file holds the runs of one machine. `--source` says where the numbers come from, such as a run in CI.
 """
 
 import argparse
-import json
 import math
 import os
-import statistics
 
 import chart_latency
 import chart_parts as parts
 from libraries import TROMPA
+from measures import Results
 
 PANELS = {
-    "one": "A statement with one row",
-    "batch": "A batch of 16 statements, for each statement",
-    "many": "A statement with 100 rows",
-    "copy": "A load of 1,000 rows with COPY",
-    "one_tls": "A statement with one row, over TLS",
+    "one": "One row",
+    "batch": "Batch of 16, for each statement",
+    "many": "100 rows",
+    "copy": "Load of 1,000 rows with COPY",
+    "one_tls": "One row, over TLS",
 }
-# Below this share of its core, a library waits for the server, so its rate is no limit of its own.
-FULL_CORE = 0.9
-
-COLUMNS = 2
-COLUMN_WIDTH = 384
-COLUMN_GAP = 24
-NAMES_WIDTH = 100
-WORDS_WIDTH = 124
-BAR_HEIGHT = 18
-BAR_PITCH = 27
-PANEL_HEAD = 28
-PANEL_FOOT = 34
-TICKS_MAX = 3
-
-
-def cost_of(run):
-    return run["cpu_us"] / run["statements"]
-
-
-def rate_of(run):
-    return run["statements"] / run["wall_ns"] * 1e9
-
-
-def core_of(run):
-    return run["cpu_us"] * 1000 / run["wall_ns"]
-
-
-def median_of(runs, value):
-    return statistics.median(value(run) for run in runs)
-
-
-def spread_of(runs, value):
-    """How far the runs lie apart, as a share of their median."""
-    values = [value(run) for run in runs]
-    return (max(values) - min(values)) / statistics.median(values)
+BAR_HEIGHT = 14
+# The places of a number that its spread supports.
+RATE_DIGITS = 3
 
 
 def microseconds(value):
-    digits = 0 if value >= 1000 else 1 if value >= 10 else 2
-    return f"{value:,.{digits}f} µs"
+    digits = 0 if value >= 100 else 1 if value >= 10 else 2
+    return f"{value:,.{digits}f}"
+
+
+def times(ratio):
+    return f"{ratio:.1f}×" if ratio >= 1.95 else f"{ratio:.2f}×"
+
+
+def compared(name, work, trompa):
+    """How the CPU time of a library compares with that of trompa."""
+    if name == TROMPA:
+        return ""
+    return "level" if work.ratio.overlaps(trompa.ratio) else times(work.ratio.middle)
 
 
 def rate(value):
-    return f"{value:,.0f}"
+    digits = RATE_DIGITS - 1 - math.floor(math.log10(value))
+    return f"{round(value, min(digits, 0)):,.0f}"
 
 
-class Bars:
-    """What one chart of bars shows: the value of a run, its words, and which way is better."""
+class RatioScale:
+    """Where a ratio lies, on an axis that doubles at each tick."""
 
-    def __init__(self, title, note, value, words, is_lower_better):
-        self.title = title
-        self.note = note
-        self.value = value
-        self.words = words
-        self.is_lower_better = is_lower_better
+    def __init__(self, panels):
+        ratios = [work.ratio for works in panels.values() for work in works.values()]
+        self.first = math.floor(math.log2(min(ratio.low for ratio in ratios)))
+        self.last = math.ceil(math.log2(max(ratio.high for ratio in ratios)))
 
-    def ratio(self, own, other):
-        """How many times better trompa is, so a number below 1 says that the other library is better."""
-        return other / own if self.is_lower_better else own / other
+    def ticks(self):
+        return [2.0**power for power in range(self.first, self.last + 1)]
 
-    def is_bound(self, runs):
-        return not self.is_lower_better and median_of(runs, core_of) < FULL_CORE
-
-    def label(self, name, runs, own):
-        value = median_of(runs, self.value)
-        words = ("≥ " if self.is_bound(runs) else "") + self.words(value)
-        return words if name == TROMPA else f"{words}, trompa {self.ratio(own, value):.2f}×"
+    def x(self, ratio):
+        return parts.PLOT_LEFT + (math.log2(ratio) - self.first) / (self.last - self.first) * parts.PLOT_WIDTH
 
 
-CPU = Bars("CPU time of a statement in each library", "Less is better. It is the time of the library's process, in user space and in the kernel.",
-           cost_of, microseconds, True)
-THROUGHPUT = Bars("Statements a second on one core with each library", "More is better. ≥ marks a library that waited for the server, so it can do more.",
-                  rate_of, rate, False)
+def draw_cpu(panels, facts):
+    lines = ["Left is better. Each dot compares a library with trompa, which is",
+             "the line at 1×. At 2×, it needs twice the CPU time. A thin line spans",
+             "all runs. “Level” says that the runs of both overlap.", *facts]
+    scale = RatioScale(panels)
+    return parts.document("CPU time, compared with trompa", lines,
+                          [lambda top, panel=panel, works=works: draw_ratios(PANELS[panel], works, scale, top) for panel, works in panels.items()])
 
 
-def tick_step(high):
-    """The smallest of 1, 2 and 5 times a power of ten that needs TICKS_MAX ticks or fewer."""
-    power = 10 ** math.floor(math.log10(high / TICKS_MAX))
-    return next(factor * power for factor in (1, 2, 5, 10) if high / (factor * power) <= TICKS_MAX)
+def draw_ratios(label, works, scale, top):
+    first, bottom = top + parts.PANEL_HEAD, parts.rows_end(top)
+    drawn = parts.draw_names(label, works, top)
+    for tick in scale.ticks():
+        drawn.append(parts.line_down(scale.x(tick), first, bottom, "--ink2" if tick == 1 else "--grid"))
+        drawn.append(parts.text("tick", scale.x(tick), bottom + 13, f"{tick:g}×", "middle"))
+    for row, (name, work) in enumerate(works.items()):
+        y, color = parts.row_middle(top, row), parts.color_of(name)
+        drawn.append(parts.span(scale.x(work.ratio.low), scale.x(work.ratio.high), y, color))
+        drawn.append(parts.dot(scale.x(work.ratio.middle), y, color))
+    return drawn + parts.draw_values(top, ("µs", "ratio"), [(microseconds(work.cost.middle), compared(name, work, works[TROMPA])) for name, work in works.items()])
 
 
-def draw_bars(results, bars, source):
-    panels = [(PANELS[panel], runs) for panel, runs in results["throughput"].items()]
-    lines = [bars.note, "The number behind each other library says how many times better trompa is. Below 1, the other library is better.",
-             *parts.facts(results, source),
-             f"{results['connections']} connections. The median of {rounds_of(results)} runs of {results['seconds']} s, in turns."]
-    body, top = [], parts.heading_height(lines) + 14
-    for first in range(0, len(panels), COLUMNS):
-        row = panels[first:first + COLUMNS]
-        for column, (label, runs) in enumerate(row):
-            body += draw_panel(bars, label, runs, parts.PAD + column * (COLUMN_WIDTH + COLUMN_GAP), top)
-        top += PANEL_HEAD + max(len(runs) for _, runs in row) * BAR_PITCH + PANEL_FOOT
-    return parts.document(top, bars.title, lines, body)
+def draw_throughput(panels, facts):
+    lines = ["Right is better. A pale bar with ≥ is a library that did not use all",
+             "of its core, because the server was slower. It can do more than",
+             "that, so pale bars do not say which library is faster.", *facts]
+    return parts.document("Statements a second on one core", lines,
+                          [lambda top, panel=panel, works=works: draw_rates(PANELS[panel], works, top) for panel, works in panels.items()])
 
 
-def rounds_of(results):
-    return len(next(iter(next(iter(results["throughput"].values())).values())))
-
-
-def draw_panel(bars, label, runs, left, top):
-    values = {name: median_of(own_runs, bars.value) for name, own_runs in runs.items()}
-    others = sorted((name for name in values if name != TROMPA), key=values.get, reverse=not bars.is_lower_better)
-    bars_left, first = left + NAMES_WIDTH, top + PANEL_HEAD
-    high = max(values.values())
-    scale = (COLUMN_WIDTH - NAMES_WIDTH - WORDS_WIDTH) / high
-    bottom = first + len(values) * BAR_PITCH
-    drawn = [parts.text("panel", left, top + 14, label)]
-    step = tick_step(high)
-    for index in range(math.floor(high / step) + 1):
-        x = bars_left + index * step * scale
-        drawn.append(f'<path d="M{x:.1f} {first - 4}V{bottom - 4}" stroke="var(--grid)"/>')
-        drawn.append(parts.text("tick", x, bottom + 10, f"{index * step:,.10g}", "middle"))
-    for row, name in enumerate([TROMPA, *others]):
-        y, width = first + row * BAR_PITCH, values[name] * scale
-        drawn.append(parts.text("row", bars_left - 8, y + 13, name, "end"))
-        drawn.append(parts.bar(bars_left, y, width, BAR_HEIGHT, "--own" if name == TROMPA else "--other"))
-        drawn.append(parts.text("value", bars_left + width + 6, y + 13, bars.label(name, runs[name], values[TROMPA])))
+def draw_rates(label, works, top):
+    high = max(work.rate.middle for work in works.values())
+    drawn = [*parts.draw_names(label, works, top), parts.line_down(parts.PLOT_LEFT, top + parts.PANEL_HEAD, parts.rows_end(top))]
+    for row, (name, work) in enumerate(works.items()):
+        y, width = parts.row_middle(top, row), work.rate.middle / high * parts.PLOT_WIDTH
+        drawn.append(parts.bar(y - BAR_HEIGHT / 2, width, BAR_HEIGHT, parts.color_of(name), work.waits_for_server()))
+        words = ("≥ " if work.waits_for_server() else "") + rate(work.rate.middle)
+        drawn.append(parts.text("value", parts.PLOT_LEFT + width + 6, y + 4, words))
     return drawn
 
 
-def write_tables(results, source):
+def facts_of(results, source):
+    """What a reader needs to judge a number: the versions, the machines and the run."""
+    first = results.first
+    return [f"trompa {first['versions'][TROMPA]} on {first['backend']}. {source}".strip(),
+            f"{results.processors()}. PostgreSQL {first['server'].split()[0]}."]
+
+
+def write_tables(results, panels, source):
     """The numbers of the charts, for a reader who wants them exactly."""
-    lines = ["# trompa and other PostgreSQL libraries", "", *(f"- {fact}" for fact in parts.facts(results, source)), "", "| Library | Version |", "| --- | --- |"]
-    lines += [f"| {name} | {version} |" for name, version in results["versions"].items()]
-    for panel, runs in results["throughput"].items():
-        lines += ["", f"## {PANELS[panel]}", "", "| Library | CPU time of a statement | Spread | Statements a second | Spread | Core |", "| --- | --- | --- | --- | --- | --- |"]
-        for name in sorted(runs, key=lambda name: median_of(runs[name], cost_of)):
-            own = runs[name]
-            lines.append(f"| {name} | {microseconds(median_of(own, cost_of))} | {spread_of(own, cost_of):.0%} | {rate(median_of(own, rate_of))} | {spread_of(own, rate_of):.0%} | {median_of(own, core_of):.0%} |")
-    for panel, runs in results["latency"].items():
-        lines += ["", *chart_latency.table(PANELS[panel], runs)]
+    first = results.first
+    lines = ["# trompa and other PostgreSQL libraries", "", *(f"- {fact}" for fact in facts_of(results, source)),
+             f"- Linux {first['kernel']}, with the server on the same machine. {first['connections']} connections.",
+             "- Each number is the median of all runs. The range has the lowest and the highest run.",
+             "", "| Library | Version |", "| --- | --- |"]
+    lines += [f"| {name} | {version} |" for name, version in first["versions"].items()]
+    for panel, works in panels.items():
+        lines += ["", f"## {PANELS[panel]}", "", "| Library | CPU time | Range | Compared with trompa | Range | A second | Core |", "| --- | --- | --- | --- | --- | --- | --- |"]
+        for name, work in works.items():
+            lines.append(f"| {name} | {microseconds(work.cost.middle)} µs | {microseconds(work.cost.low)} to {microseconds(work.cost.high)} | {times(work.ratio.middle)} "
+                         f"| {work.ratio.low:.2f} to {work.ratio.high:.2f} | {'≥ ' if work.waits_for_server() else ''}{rate(work.rate.middle)} | {work.core.middle:.0%} |")
+    for panel in first["latency"]:
+        lines += ["", *chart_latency.table(PANELS[panel], results, panel)]
     return "\n".join(lines) + "\n"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("results", help="the file that compare.py wrote")
     parser.add_argument("directory", help="where the charts go")
+    parser.add_argument("results", nargs="+", help="the files that compare.py wrote, one for each machine")
     parser.add_argument("--source", default="", help="where the numbers come from")
     options = parser.parse_args()
-    with open(options.results) as file:
-        results = json.load(file)
-    os.makedirs(options.directory, exist_ok=True)
+    results = Results(options.results)
+    panels = {panel: results.work(panel) for panel in results.first["throughput"]}
+    facts = facts_of(results, options.source)
     documents = {
-        "cpu.svg": draw_bars(results, CPU, options.source),
-        "throughput.svg": draw_bars(results, THROUGHPUT, options.source),
-        "latency.svg": chart_latency.draw(results, PANELS, options.source),
-        "results.md": write_tables(results, options.source),
+        "cpu.svg": draw_cpu(panels, facts),
+        "throughput.svg": draw_throughput(panels, facts),
+        "latency.svg": chart_latency.draw(results, PANELS, facts),
+        "results.md": write_tables(results, panels, options.source),
     }
+    os.makedirs(options.directory, exist_ok=True)
     for name, document in documents.items():
         with open(os.path.join(options.directory, name), "w") as file:
             file.write(document)
