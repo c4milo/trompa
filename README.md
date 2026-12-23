@@ -13,7 +13,9 @@ When a connection dies in the middle of a commit, the commit may or may not have
 of these it knows: `committed`, `not_committed` or `unknown`. It never sends a request again by itself.
 
 > [!NOTE]
-> 0.1.0 is the first release. Until 1.0, a minor version can change the API.
+> 0.1.0 is the first release. Until 1.0, a minor version can change the API. This page is about `main`, which also has
+> COPY, LISTEN and NOTIFY. They come with 0.2.0. The
+> [page of 0.1.0](https://github.com/c4milo/trompa/tree/v0.1.0#readme) is about that release.
 
 The name is Spanish for an elephant's trunk. The elephant is PostgreSQL's animal.
 
