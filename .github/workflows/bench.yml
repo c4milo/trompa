@@ -35,7 +35,10 @@ jobs:
         run: |
           lscpu | grep "Model name\|L1\|L2"; uname -r
           mkdir -p out
+          zig build-exe -OReleaseSafe bench/lab/clock.zig -femit-bin=out/clock && out/clock
+          zig build-exe -OReleaseSafe -lc bench/lab/clock.zig -femit-bin=out/clockc && out/clockc
           zig build competitors -Drelease --prefix out/0-base
+          zig build competitors -Drelease -Dlibc=true --prefix out/1-libc
           cc -O2 -o out/raw bench/lab/raw.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
           cc -O2 -o out/libpq_client bench/competitors/libpq/client.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
       - name: Measure clients
@@ -48,12 +51,6 @@ jobs:
             names+=("$name=$directory/bin/trompa_client")
           done
           export RAW_SQL='SELECT id, email, name, is_active, created_at FROM bench_users WHERE id = $1'
-          for cost in "0 64 0 64" "600 64 0 64" "600 320 0 64" "0 64 60 64" "0 64 60 576" "600 320 60 576"; do
-            read -r code code_stride data data_stride <<< "$cost"
-            name="raw-c$code-$code_stride-d$data-$data_stride"
-            printf '#!/bin/sh\nRAW=um RAW_CODE=%s RAW_CODE_STRIDE=%s RAW_DATA=%s RAW_DATA_STRIDE=%s exec "%s" "$@" 2>/dev/null\n' "$code" "$code_stride" "$data" "$data_stride" "$PWD/out/raw" > "out/$name"
-            chmod +x "out/$name"
-            epoll+=("$name=out/$name")
-          done
+          printf '#!/bin/sh\nRAW=um exec "%s" "$@" 2>/dev/null\n' "$PWD/out/raw" > out/raw-um; chmod +x out/raw-um; epoll+=("raw=out/raw-um")
           # shellcheck disable=SC2086 # Each word is a work.
           python3 bench/receive_cost/clients.py /usr/lib/postgresql/18/bin 13 1 $WORKS -- "${names[@]}" "${epoll[@]}" libpq=out/libpq_client
