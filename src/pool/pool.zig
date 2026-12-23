@@ -156,13 +156,13 @@ pub fn Pool(comptime options: Options) type {
             state: pool_state.State,
             connections: [connections]ConnectionSlot,
             inputs: [sessions][input_bytes]u8,
-            outputs: [sessions][options.output_bytes]u8,
+            outputs: [sessions][options.output_bytes + constants.buffer_gap_bytes]u8,
             cancel_inputs: [options.cancels][cancel_input_bytes]u8,
             cancel_outputs: [options.cancels][cancel_output_bytes]u8,
             rooms: [rooms_count]tls.Room,
             is_room_used: [rooms_count]bool,
             requests: [options.requests]RequestSlot,
-            request_memory: [options.requests][request_bytes]u8 align(@alignOf(u32)),
+            request_memory: [options.requests][request_bytes + constants.buffer_gap_bytes]u8 align(@alignOf(u32)),
             log_entries: [options.log_entries]LogEntry,
             credential: [@max(options.token_bytes, scram.limits.password_bytes_max)]u8,
         },
@@ -184,9 +184,9 @@ pub fn Pool(comptime options: Options) type {
         pub const endpoints_max: usize = limits.endpoints_max;
 
         pub fn init(self: *Self, config: *const Config, crypto: stdx.crypto.Context) InitError!void {
-            for (self.internal.connections[0..sessions], &self.internal.inputs, &self.internal.outputs) |*slot, *input, *output| slot.* = .init(input, output);
+            for (self.internal.connections[0..sessions], &self.internal.inputs, &self.internal.outputs) |*slot, *input, *output| slot.* = .init(input, output[0..options.output_bytes]);
             for (self.internal.connections[sessions..], &self.internal.cancel_inputs, &self.internal.cancel_outputs) |*slot, *input, *output| slot.* = .init(input, output);
-            for (&self.internal.requests, &self.internal.request_memory, 0..) |*slot, *memory, index| slot.* = .init(index, memory);
+            for (&self.internal.requests, &self.internal.request_memory, 0..) |*slot, *memory, index| slot.* = .init(index, memory[0..request_bytes]);
             return self.internal.state.init(&.{
                 .statements = &statements,
                 .cancels = options.cancels,

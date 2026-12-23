@@ -366,3 +366,34 @@ test "a transaction goes on when a connection before it takes the last request t
     try bench.run_for(0);
     try bench.finish(0);
 }
+
+/// The place of a request's slot in the pool: the low bits of its handle.
+fn place_of(handle: Handle) u16 {
+    return @truncate(@intFromEnum(handle));
+}
+
+test "the next request takes the slot of the one that ended last" {
+    var bench: Bench = undefined;
+    try bench.start(&fixtures.config);
+    const first = try bench.submit(Select, .{}, second_ns);
+    const second = try bench.submit(Select, .{}, second_ns);
+    try testing.expect(place_of(first) != place_of(second));
+    try bench.run_for(0);
+    const third = try bench.submit(Select, .{}, second_ns);
+    try testing.expectEqual(place_of(second), place_of(third));
+    try testing.expect(third != second);
+    try bench.run_for(0);
+    try bench.finish(0);
+}
+
+/// Two addresses with this distance are at one place of the first cache of each processor that trompa runs on.
+const cache_way_bytes: usize = 4096;
+
+test "two buffers of a kind do not begin at one place of the processor's cache" {
+    var bench: pool_bench.Bench(fixtures.wide) = undefined;
+    const outputs = &bench.pool.internal.outputs;
+    const memories = &bench.pool.internal.request_memory;
+    for ([_]usize{ @intFromPtr(&outputs[1]) - @intFromPtr(&outputs[0]), @intFromPtr(&memories[1]) - @intFromPtr(&memories[0]) }) |distance| {
+        try testing.expect(distance % cache_way_bytes >= std.atomic.cache_line);
+    }
+}
