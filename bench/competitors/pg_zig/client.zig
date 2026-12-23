@@ -53,12 +53,22 @@ fn keep_busy(connection: *pg.Conn, work: Work) void {
     }
 }
 
-/// Each thread waits for the next request on the same socket, and the kernel gives a request to one of them.
+/// Each thread waits for the next request on the same socket. A read that blocks would give the requests to the
+/// connections in turns. With an epoll of its own for each thread and EPOLLEXCLUSIVE, the kernel wakes the first thread
+/// that is idle. So the next request goes to a server process that is still in the caches, as in the other programs.
 fn answer(connection: *pg.Conn, work: Work, descriptor: i32) void {
+    const poll: i32 = @intCast(linux.epoll_create1(0));
+    var interest: linux.epoll_event = .{ .events = linux.EPOLL.IN | linux.EPOLL.EXCLUSIVE, .data = .{ .fd = descriptor } };
+    std.debug.assert(linux.epoll_ctl(poll, linux.EPOLL.CTL_ADD, descriptor, &interest) == 0);
     while (true) {
+        var ready: [1]linux.epoll_event = undefined;
+        if (linux.epoll_wait(poll, &ready, ready.len, -1) != ready.len) continue;
         var message: Message = undefined;
         const bytes = std.mem.asBytes(&message);
-        if (linux.read(descriptor, bytes, bytes.len) != bytes.len) std.process.exit(0);
+        const count = linux.recvfrom(descriptor, bytes, bytes.len, linux.MSG.DONTWAIT, null, null);
+        // Another thread was faster.
+        if (linux.errno(count) == .AGAIN) continue;
+        if (count != bytes.len) std.process.exit(0);
         run(connection, work, message.key) catch |err| std.debug.panic("{t}", .{err});
         if (linux.write(descriptor, bytes, bytes.len) != bytes.len) std.process.exit(0);
     }

@@ -1,7 +1,8 @@
 //! tokio-postgres's side of the comparison with other libraries. The header of ../../trompa/client.zig says what each
 //! program does. This one has a task for each connection, on tokio's runtime of one thread. A batch is 16 futures that
 //! run at one time, which tokio-postgres sends together, each with a Sync of its own.
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::env::{args, var};
 use std::os::fd::FromRawFd;
 use std::rc::Rc;
@@ -192,34 +193,48 @@ async fn run_closed(sessions: Vec<Session>, seconds: u64) {
     );
 }
 
-/// The requests that wait for a connection, in order.
+/// The requests that wait for a connection, in order, and the connections that wait for a request. The one that was busy
+/// last gets the next request, because its server process is still in the caches.
 #[derive(Default)]
 struct Queue {
-    requests: std::cell::RefCell<std::collections::VecDeque<Message>>,
+    requests: RefCell<VecDeque<Message>>,
+    idle: RefCell<Vec<usize>>,
+    seats: Vec<Seat>,
+}
+
+/// Where the task of one connection waits, and the request that it gets there.
+#[derive(Default)]
+struct Seat {
+    request: Cell<Option<Message>>,
     ready: Notify,
 }
 
 impl Queue {
-    async fn next(&self) -> Message {
-        loop {
-            if let Some(request) = self.requests.borrow_mut().pop_front() {
-                return request;
-            }
-            self.ready.notified().await;
+    async fn next(&self, index: usize) -> Message {
+        let first = self.requests.borrow_mut().pop_front();
+        if let Some(request) = first {
+            return request;
         }
+        self.idle.borrow_mut().push(index);
+        self.seats[index].ready.notified().await;
+        self.seats[index].request.take().expect("a task woke up with no request")
     }
 
     fn add(&self, bytes: &[u8]) {
         for request in bytes.as_chunks::<MESSAGE_BYTES>().0 {
-            self.requests.borrow_mut().push_back(*request);
-            self.ready.notify_one();
+            let Some(index) = self.idle.borrow_mut().pop() else {
+                self.requests.borrow_mut().push_back(*request);
+                continue;
+            };
+            self.seats[index].request.set(Some(*request));
+            self.seats[index].ready.notify_one();
         }
     }
 }
 
-async fn answer(session: Session, queue: Rc<Queue>, output: Rc<Mutex<OwnedWriteHalf>>) {
+async fn answer(session: Session, index: usize, queue: Rc<Queue>, output: Rc<Mutex<OwnedWriteHalf>>) {
     loop {
-        let request = queue.next().await;
+        let request = queue.next(index).await;
         session.run(u32::from_le_bytes(request[4..].try_into().unwrap())).await;
         if output.lock().await.write_all(&request).await.is_err() {
             return;
@@ -230,9 +245,10 @@ async fn answer(session: Session, queue: Rc<Queue>, output: Rc<Mutex<OwnedWriteH
 /// Answers the load generator, which ends the program when it closes its end.
 async fn serve(sessions: Vec<Session>, mut input: OwnedReadHalf, mut output: OwnedWriteHalf) -> Result<(), Failure> {
     output.write_all(&[0; MESSAGE_BYTES]).await?;
-    let (queue, output) = (Rc::new(Queue::default()), Rc::new(Mutex::new(output)));
-    for session in sessions {
-        spawn_local(answer(session, queue.clone(), output.clone()));
+    let seats = sessions.iter().map(|_| Seat::default()).collect();
+    let (queue, output) = (Rc::new(Queue { seats, ..Queue::default() }), Rc::new(Mutex::new(output)));
+    for (index, session) in sessions.into_iter().enumerate() {
+        spawn_local(answer(session, index, queue.clone(), output.clone()));
     }
     let mut buffer = [0; IN_FLIGHT_MAX * MESSAGE_BYTES];
     loop {

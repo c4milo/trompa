@@ -113,11 +113,12 @@ async def run_closed(work, statements, seconds):
 
 
 class Load(asyncio.Protocol):
-    """The end of the load generator's socket. An idle connection takes a request at once, and others wait in order."""
+    """The end of the load generator's socket. The connection that was busy last takes the next request, because its server
+    process is still in the caches. When none is idle, the requests wait in order."""
 
     def __init__(self, work, statements):
         self.work = work
-        self.idle = collections.deque(statements)
+        self.idle = list(statements)
         self.waiting = collections.deque()
         self.tasks = set()
         self.ended = asyncio.get_running_loop().create_future()
@@ -133,7 +134,7 @@ class Load(asyncio.Protocol):
         for start in range(0, len(data), MESSAGE_BYTES):
             self.waiting.append(data[start : start + MESSAGE_BYTES])
         while self.idle and self.waiting:
-            task = asyncio.create_task(self.answer(self.idle.popleft()))
+            task = asyncio.create_task(self.answer(self.idle.pop()))
             self.tasks.add(task)
             task.add_done_callback(self.tasks.discard)
 

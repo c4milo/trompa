@@ -202,6 +202,48 @@ func runClosed(connections []*pgx.Conn, work func(*pgx.Conn, uint32), statements
 		end.completed-start.completed, end.wall.Sub(start.wall).Nanoseconds(), (end.cpu - start.cpu).Microseconds())
 }
 
+// queue has the requests that wait for a connection, in order, and the connections that wait for a request. The one that
+// was busy last gets the next request, because its server process is still in the caches.
+type queue struct {
+	mutex   sync.Mutex
+	waiting [][messageBytes]byte
+	idle    []int
+	seats   []chan [messageBytes]byte
+}
+
+func newQueue(connections int) *queue {
+	made := &queue{seats: make([]chan [messageBytes]byte, connections)}
+	for index := range made.seats {
+		made.seats[index] = make(chan [messageBytes]byte, 1)
+	}
+	return made
+}
+
+func (q *queue) next(index int) [messageBytes]byte {
+	q.mutex.Lock()
+	if len(q.waiting) > 0 {
+		request := q.waiting[0]
+		q.waiting = q.waiting[1:]
+		q.mutex.Unlock()
+		return request
+	}
+	q.idle = append(q.idle, index)
+	q.mutex.Unlock()
+	return <-q.seats[index]
+}
+
+func (q *queue) add(request [messageBytes]byte) {
+	q.mutex.Lock()
+	defer q.mutex.Unlock()
+	last := len(q.idle) - 1
+	if last < 0 {
+		q.waiting = append(q.waiting, request)
+		return
+	}
+	q.seats[q.idle[last]] <- request
+	q.idle = q.idle[:last]
+}
+
 // serve answers the load generator. Each goroutine writes its own answers.
 func serve(connections []*pgx.Conn, work func(*pgx.Conn, uint32), descriptor int) {
 	// Go then waits for the socket with its poller, and not with a thread.
@@ -209,11 +251,12 @@ func serve(connections []*pgx.Conn, work func(*pgx.Conn, uint32), descriptor int
 		log.Fatal(err)
 	}
 	load := os.NewFile(uintptr(descriptor), "load")
-	requests := make(chan [messageBytes]byte, inFlightMax)
+	requests := newQueue(len(connections))
 	var writing sync.Mutex
-	for _, connection := range connections {
+	for index, connection := range connections {
 		go func() {
-			for request := range requests {
+			for {
+				request := requests.next(index)
 				work(connection, binary.LittleEndian.Uint32(request[4:]))
 				writing.Lock()
 				_, err := load.Write(request[:])
@@ -237,7 +280,7 @@ func serve(connections []*pgx.Conn, work func(*pgx.Conn, uint32), descriptor int
 			log.Fatal(err)
 		}
 		for start := 0; start < count; start += messageBytes {
-			requests <- [messageBytes]byte(input[start : start+messageBytes])
+			requests.add([messageBytes]byte(input[start : start+messageBytes]))
 		}
 	}
 }
