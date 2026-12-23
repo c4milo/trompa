@@ -8,6 +8,7 @@ import time
 NAME = "localhost"
 USER = "bench"
 PASSWORD = "bench"
+LOG_LINES = 20
 
 # Each key of the comparison has 100 rows from it on, and 16 keys after it.
 TABLE = """
@@ -53,6 +54,7 @@ class Server:
         self.directory = directory
         self.data = os.path.join(directory, "data")
         self.root_certificate = os.path.join(directory, "root.pem")
+        self.log = os.path.join(directory, "log")
         self.port = free_port()
 
     def program(self, name):
@@ -88,7 +90,12 @@ class Server:
             "-extfile", extensions, "-out", os.path.join(self.data, "server.crt"))
 
     def start(self, cores):
-        run("taskset", "-c", cores, self.program("pg_ctl"), "-D", self.data, "-w", "-l", os.path.join(self.directory, "log"), "start")
+        run("taskset", "-c", cores, self.program("pg_ctl"), "-D", self.data, "-w", "-l", self.log, "start")
+
+    def log_end(self):
+        """What the server said last, for a program that failed."""
+        with open(self.log, errors="replace") as file:
+            return "".join(file.readlines()[-LOG_LINES:])
 
     def stop(self):
         subprocess.run([self.program("pg_ctl"), "-D", self.data, "-w", "-m", "immediate", "stop"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

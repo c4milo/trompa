@@ -133,7 +133,7 @@ def draw_panel(bars, label, runs, left, top):
     for index in range(math.floor(high / step) + 1):
         x = bars_left + index * step * scale
         drawn.append(f'<path d="M{x:.1f} {first - 4}V{bottom - 4}" stroke="var(--grid)"/>')
-        drawn.append(parts.text("tick", x, bottom + 10, f"{index * step:,g}", "middle"))
+        drawn.append(parts.text("tick", x, bottom + 10, f"{index * step:,.10g}", "middle"))
     for row, name in enumerate([TROMPA, *others]):
         y, width = first + row * BAR_PITCH, values[name] * scale
         drawn.append(parts.text("row", bars_left - 8, y + 13, name, "end"))

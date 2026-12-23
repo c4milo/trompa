@@ -78,11 +78,30 @@ const Client = struct {
         try common.start_loop(&client.loop, process);
         try client.settings.read(process);
         try client.inner.init(.{ .io = client.io, .loop = &client.loop, .config = client.settings.config });
+        try client.open();
+    }
+
+    fn open(client: *Client) !void {
+        const end_ns = client.now_ns() + constants.open_ns_max;
         for (0..limits.ticks_max) |_| {
+            // `drive` reads what the last tick brought, so the status is of now after it.
+            client.loop.wait_until(client.inner.drive());
             if (client.inner.status().idle == limits.connections_max) return;
-            for (try client.tick()) |event| if (!client.inner.apply(event)) return error.UnexpectedEvent;
+            if (client.now_ns() > end_ns) break;
+            const count = try client.loop.tick(&client.events, constants.open_tick_ns);
+            for (client.events[0..count]) |event| if (!client.inner.apply(event)) return error.UnexpectedEvent;
         }
+        client.print_status();
         return error.NoConnection;
+    }
+
+    /// Says what stopped the connections, for the log of a run.
+    fn print_status(client: *const Client) void {
+        const status = client.inner.status();
+        std.debug.print("{d} of {d} connections are open, and {d} start, on {t}\n", .{ status.idle, limits.connections_max, status.starting, rotor.backend() });
+        const failure = status.last_failure orelse return;
+        const text = if (failure.server) |server_error| server_error.message else "";
+        std.debug.print("the last failure: {t} {s}\n", .{ failure.cause, text });
     }
 
     /// One round of the loop. The caller gives each event to its owner.
@@ -219,8 +238,8 @@ fn run_closed(client: *Client, seconds: u32) !void {
     const end = Mark.of(client);
 
     var buffer: [limits.line_bytes_max]u8 = undefined;
-    const line = try std.fmt.bufPrint(&buffer, "{{\"statements\": {d}, \"wall_ns\": {d}, \"cpu_us\": {d}}}\n", .{
-        end.completed - start.completed, end.wall_ns - start.wall_ns, end.cpu_us - start.cpu_us,
+    const line = try std.fmt.bufPrint(&buffer, "{{\"statements\": {d}, \"wall_ns\": {d}, \"cpu_us\": {d}, \"backend\": \"{t}\"}}\n", .{
+        end.completed - start.completed, end.wall_ns - start.wall_ns, end.cpu_us - start.cpu_us, rotor.backend(),
     });
     try std.Io.File.stdout().writeStreamingAll(client.io, line);
 }

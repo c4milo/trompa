@@ -14,3 +14,7 @@ pub const text_bytes: u64 = 33;
 pub const first_second: i64 = 1_767_225_600;
 /// No request takes as long.
 pub const request_timeout: std.Io.Duration = .fromSeconds(60);
+/// The connections open within this, or the program ends.
+pub const open_ns_max: u64 = 20 * std.time.ns_per_s;
+/// A tick ends after this, so that the program sees that time has passed.
+pub const open_tick_ns: u64 = 100 * std.time.ns_per_ms;

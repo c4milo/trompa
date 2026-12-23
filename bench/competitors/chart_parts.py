@@ -39,7 +39,7 @@ def bar(x, y, width, height, color):
 def facts(results, source):
     """What a reader needs to judge a number: the versions, the machine and the run."""
     machine = f"{results['processor']}, Linux {results['kernel']}, PostgreSQL {results['server'].split()[0]} on the same machine."
-    return [f"trompa {results['versions'][TROMPA]}. {source}".strip(), machine]
+    return [f"trompa {results['versions'][TROMPA]} on {results['backend']}. {source}".strip(), machine]
 
 
 def heading_height(lines):

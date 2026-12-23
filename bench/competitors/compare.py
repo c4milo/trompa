@@ -43,6 +43,8 @@ class Comparison:
         self.server = server
         self.options = options
         self.libraries = [library for library in LIBRARIES if not options.only or library.name in options.only]
+        # What moves the bytes of trompa's program: io_uring or epoll.
+        self.backend = None
 
     def panels(self, known):
         return {name: panel for name, panel in known.items() if not self.options.panel or name in self.options.panel}
@@ -62,13 +64,15 @@ class Comparison:
 
     def run_closed(self, library, work, is_secure):
         command = ["taskset", "-c", CLIENT_CORE, *library.command, "closed", work, str(CONNECTIONS), str(self.options.seconds)]
-        done = subprocess.run(command, env=self.server.environment(is_secure), stdout=subprocess.PIPE, text=True, timeout=RUN_SECONDS_MAX)
-        if done.returncode != 0:
-            raise SystemExit(f"{library.name} failed at {work}")
+        try:
+            done = subprocess.run(command, env=self.server.environment(is_secure), stdout=subprocess.PIPE, text=True, timeout=RUN_SECONDS_MAX, check=True)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            raise SystemExit(f"{library.name} failed at {work}, TLS {is_secure}: {error}\nThe end of the server's log:\n{self.server.log_end()}") from error
         self.server.wait_until_idle()
         result = json.loads(done.stdout)
         if result["statements"] == 0:
             raise SystemExit(f"{library.name} ran nothing at {work}")
+        self.backend = result.get("backend", self.backend)
         return result
 
     def measure_latency(self):
@@ -144,6 +148,7 @@ def main():
     if options.quick:
         options.rounds = options.latency_rounds = options.seconds = 1
 
+    print(f"{processor()}, Linux {platform.release()}", flush=True)
     if options.build:
         libraries_module.build(LIBRARIES)
     with tempfile.TemporaryDirectory(prefix="bench") as directory:
@@ -160,6 +165,7 @@ def main():
                 "seconds": options.seconds,
                 "throughput": comparison.measure_throughput(),
             }
+            results["backend"] = comparison.backend
             print_table(results)
             server.stop()
             server.start(SERVER_CORES["latency"])
