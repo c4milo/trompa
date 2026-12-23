@@ -71,6 +71,32 @@ test "a client puts its thread in the mode that AES needs on arm64" {
     try program.deinit(.{&client});
 }
 
+/// A clock that stands still, but for what a test adds. It counts the reads of the date.
+threadlocal var clock_ns: i96 = 0;
+threadlocal var dates_read: usize = 0;
+
+fn give_time(_: ?*anyopaque, clock: std.Io.Clock) std.Io.Timestamp {
+    if (clock == .real) dates_read += 1;
+    return .{ .nanoseconds = clock_ns };
+}
+
+test "a client reads the date once a second, and not in each round" {
+    try program.init();
+    var vtable = testing.io.vtable.*;
+    vtable.now = give_time;
+    var options = program.client_options();
+    options.io.vtable = &vtable;
+    clock_ns = std.Io.Clock.awake.now(testing.io).nanoseconds;
+    dates_read = 0;
+    try client.init(options);
+    for ([_]i96{ 0, 0, std.time.ns_per_s - 1, 1, 0 }, [_]usize{ 1, 1, 1, 2, 2 }) |passed_ns, dates| {
+        clock_ns += passed_ns;
+        try program.tick(.{&client});
+        try testing.expectEqual(dates, dates_read);
+    }
+    try program.deinit(.{&client});
+}
+
 test "each kind of request reaches the server" {
     try program.init();
     try client.init(program.client_options());

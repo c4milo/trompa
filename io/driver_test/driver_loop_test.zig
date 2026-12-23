@@ -129,6 +129,11 @@ test "a stream that breaks fails the receive and the send" {
     try pair.run(.receive, .{ .receive = &pair.bytes });
     try testing.expectEqual(null, pair.pool.received);
     try testing.expectEqual(1, pair.pool.failed);
+    // A program can have the signal of a broken stream, which ends it. Zig's start code turns that off.
+    const ends_program: std.posix.Sigaction = .{ .handler = .{ .handler = std.posix.SIG.DFL }, .mask = std.posix.sigemptyset(), .flags = 0 };
+    var before: std.posix.Sigaction = undefined;
+    std.posix.sigaction(.PIPE, &ends_program, &before);
+    defer std.posix.sigaction(.PIPE, &before, null);
     try pair.run(.send, .{ .send = "four" });
     try testing.expectEqual(null, pair.pool.sent);
     try testing.expectEqual(2, pair.pool.failed);

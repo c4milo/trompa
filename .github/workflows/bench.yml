@@ -37,7 +37,9 @@ jobs:
           mkdir -p out
           zig build-exe -OReleaseSafe bench/lab/clock.zig -femit-bin=out/clock && out/clock
           zig build-exe -OReleaseSafe -lc bench/lab/clock.zig -femit-bin=out/clockc && out/clockc
-          zig build competitors -Drelease --prefix out/0-base
+          zig build competitors -Drelease --prefix out/0-now
+          python3 bench/lab/big.py .
+          zig build competitors -Drelease --prefix out/1-big
           cc -O2 -o out/raw bench/lab/raw.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
           cc -O2 -o out/libpq_client bench/competitors/libpq/client.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
       - name: Measure clients
