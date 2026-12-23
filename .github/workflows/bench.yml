@@ -38,13 +38,10 @@ jobs:
           zig build-exe -OReleaseSafe bench/lab/clock.zig -femit-bin=out/clock && out/clock
           zig build-exe -OReleaseSafe -lc bench/lab/clock.zig -femit-bin=out/clockc && out/clockc
           zig build competitors -Drelease --prefix out/0-now
-          here="$PWD"
-          for tree in old mixed; do
-            mkdir "../$tree"; git archive HEAD | tar x -C "../$tree"
-            (cd "../$tree"; rm -rf src io build build.zig examples; cp -r bench/lab/old/. .; python3 bench/lab/direct.py
-             if [ "$tree" = mixed ]; then cp "$here/build.zig.zon" .; fi
-             zig build competitors -Drelease --prefix "$here/out/$tree")
-          done
+          cp -r io kept_io
+          python3 bench/lab/nodit.py; zig build competitors -Drelease --prefix out/nodit
+          python3 bench/lab/big.py .; zig build competitors -Drelease --prefix out/nodit-big
+          rm -rf io; mv kept_io io
           cp -r out/0-now out/z-now
           cc -O2 -o out/raw bench/lab/raw.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
           cc -O2 -o out/libpq_client bench/competitors/libpq/client.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
