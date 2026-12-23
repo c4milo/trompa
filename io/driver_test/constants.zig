@@ -30,3 +30,18 @@ pub const quiet_ticks: usize = 20;
 
 /// The session that notifies, as the server names it.
 pub const other_process: u32 = 99;
+
+/// What the driver does with short answers: the limits of `io/limits.zig`.
+pub const answers_before_shared: usize = 4;
+pub const shared_buffers: usize = 32;
+pub const shared_buffer_bytes: usize = 2048;
+
+/// An answer that does not fit in all shared buffers. No two pieces of it are the same.
+pub const long_answer: [(shared_buffers + 2) * shared_buffer_bytes + 1]u8 = blk: {
+    @setEvalBranchQuota(1_000_000);
+    var bytes: [(shared_buffers + 2) * shared_buffer_bytes + 1]u8 = undefined;
+    for (&bytes, 0..) |*byte, index| byte.* = @truncate(index ^ index >> 8);
+    break :blk bytes;
+};
+/// The long answers of a test. Each one takes shared buffers, which must all come back.
+pub const answers_long: usize = 3;

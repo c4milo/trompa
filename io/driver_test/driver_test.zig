@@ -6,5 +6,6 @@ test {
     _ = @import("driver_connect_test.zig");
     _ = @import("driver_loop_test.zig");
     _ = @import("driver_names_test.zig");
+    _ = @import("driver_receive_test.zig");
     _ = @import("driver_request_test.zig");
 }

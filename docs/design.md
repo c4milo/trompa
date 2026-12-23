@@ -693,6 +693,12 @@ pub const DriverOptions = struct {
 4. In a loop without enough room, an operation waits in the driver until a later `drive`.
 5. The program's clock and the loop's can differ, so `limit` counts only the time that is left.
 6. The driver needs no end. Once the pool has `closed`, the loop holds nothing of it.
+7. A connection whose last four answers were short leaves one receive in the loop for all that come. The kernel writes
+   each answer into one of 32 buffers that the connections share, and the driver copies it into the connection's input.
+   The kernel then starts no wait for each answer, and the copy of a short one costs less than that.
+   - An answer that fills a buffer is a long one. The connection then receives into its own input again, with no copy.
+   - A connection whose program is behind gives its receive up too, so it keeps no buffers from the others.
+   - When the loop has no buffers for the driver, or the others have all of them, a connection receives by itself.
 
 ## 5. Three example programs
 
@@ -1222,6 +1228,8 @@ measured, unless the reason says otherwise.
 | `buffer_gap_bytes` | 192 | the space behind each output and each request's parameters. Without it, those buffers begin at one place of the processor's first cache, which has 4 to 8 places for them |
 | `log_entries` | 64, option | at most 4,096; more is dropped and counted |
 | `log_message_bytes_max` | 256 | the server's words in an entry of the log, then cut |
+| `shared_buffers_max`, `shared_buffer_bytes_max` | 32 and 2,048 | the driver's, for short answers (§4) |
+| `short_answers_min` | 4 | the short answers in a row before a connection uses them |
 | `events_per_tick_max` | 64 | what `wait` takes from the loop at one time |
 
 **Memory at the defaults, measured.** `Pool(.{})` takes 2,104,576 bytes, which is 2.01 MiB:
@@ -1239,6 +1247,8 @@ measured, unless the reason says otherwise.
 | The rest of the pool | | | 11,102 |
 
 A connection to a replica takes 156,869 bytes more. For their handshakes, the pool has up to `handshakes` rooms more.
+The shared buffers of a driver take 131,616 bytes. Half of them are lost, because the kernel wants the buffers at a
+multiple of 64 KiB, and a program cannot give that to each variable.
 
 TLS opens a record where it lies in the input buffer. The plaintext then moves down to join the part
 of the message before it. That is one copy for each byte, and rows are read in place after it.
@@ -1549,6 +1559,9 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
 42. **Marks on the connections, and no search.** The first pool asked each connection on each turn whether it had work.
     That can forget none, but with eight connections it took more than a quarter of the instructions of a query. A mark can
     be forgotten, so a second pool without marks checks the first one in the tests (§9).
+43. **One receive for many short answers, and a copy.** A receive for each answer puts the bytes in their last place, and
+    needs no memory. But the kernel then starts and ends a wait for each one. For long answers that is the cheaper way, so
+    each connection has the way that fits its last answers. A switch of the program's would have to be known and set.
 
 ## 16. The owner's rulings
 

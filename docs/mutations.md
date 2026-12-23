@@ -936,6 +936,27 @@ With the change, the comparison of `bench/competitors/` failed on such a machine
 | D78 | `client.zig` | a COPY goes to the primary, whatever `server` says | "a client reads from a replica, and after its own write" |
 | D79 | `client.zig` | a transaction starts on the primary, whatever `server` says | "a client reads from a replica, and after its own write" |
 | D80 | `client.zig` | a transaction drops its position | "a client reads from a replica, and after its own write" |
+| D81 | `shared_buffers.zig` | a connection that is behind keeps its receive in the loop | "a connection that is behind does not take the buffers of the others" |
+| D82 | `shared_buffers.zig` | a long answer keeps the receive in the loop | "a long answer comes whole and in order, and then each receive is one of its own" |
+| D83 | `shared_buffers.zig` | a buffer does not go back to the loop | "a connection with short answers leaves one receive in the loop" |
+| D84 | `driver.zig` | a connection that closes keeps its buffers | "a connection closes while its receive stays" |
+| D85 | `driver.zig` | the loop keeps the buffers when each connection has ended | "a connection with short answers leaves one receive in the loop" |
+| D86 | `shared_buffers.zig` | the last buffer comes first | "a long answer comes whole and in order, and then each receive is one of its own" |
+| D87 | `shared_buffers.zig` | the rest of a buffer is read from its start | "a connection with short answers leaves one receive in the loop" |
+| D88 | `driver.zig` | a connection ends at its close, before its receive ends | "a connection closes while its receive stays" |
+| D89 | `shared_buffers.zig` | a receive with no buffer left breaks the connection | "a connection receives by itself while the others have each shared buffer" |
+| D90 | `shared_buffers.zig` | a long answer in the connection's own input does not end the count of short ones | "a long answer that comes by itself starts the count of the short ones again" |
+| D91 | `driver.zig` | a connection that breaks does not say so | "a stream ends or breaks while the receive stays" |
+| D92 | `shared_buffers.zig` | a receive that the loop did not take counts as one that stays | "a receive that is to stay waits in the driver while the loop is full, as each other one" |
+| D93 | `driver.zig` | the pool does not hear that a receive ended with its connection | "a connection closes while its receive stays" |
+| D94 | `shared_buffers.zig` | a connection that got no buffer asks for the shared ones again at once | "a connection receives by itself while the others have each shared buffer" |
+| D95 | `shared_buffers.zig` | the driver asks for buffers again after the loop refused them | "a loop that has no buffers for the driver gives each answer its own receive" |
+| D96 | `shared_buffers.zig` | the driver's own cancel breaks the connection | "a long answer comes whole and in order, and then each receive is one of its own" |
+| D97 | `shared_buffers.zig` | a receive that the loop ended starts again after a long answer | "a long answer ends the short ones, also when the loop has ended the receive" |
+| D98 | `shared_buffers.zig` | the last buffer is remembered after it went back | "a connection with short answers leaves one receive in the loop" |
+| D99 | `driver.zig` | what came before the pool asked is not given to it | "a connection with short answers leaves one receive in the loop" |
+| D100 | `shared_buffers.zig` | the driver forgets that the loop has the buffers | "a long answer comes whole and in order, and then each receive is one of its own" |
+| D101 | `driver.zig` | a connection whose receive ended with nothing does not receive again | "a connection receives by itself while the others have each shared buffer" |
 
 ## Real servers
 

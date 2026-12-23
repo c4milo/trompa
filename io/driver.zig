@@ -15,6 +15,7 @@ const constants = @import("constants.zig");
 const KnownNames = @import("known_names.zig").KnownNames;
 const limits = @import("limits.zig");
 const names_module = @import("names.zig");
+const shared_buffers = @import("shared_buffers.zig");
 const Kind = @FieldType(trompa.OperationId, "kind");
 
 pub const DriverOptions = struct {
@@ -55,6 +56,7 @@ pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
             /// What the loop has not taken yet, in order.
             waiting: [Pool.operations_max]rotor.Operation = undefined,
             waiting_count: usize = 0,
+            shared: shared_buffers.SharedBuffers = .{},
             /// The time of the last `drive`, on the program's clock and on the loop's.
             seen_ns: u64 = 0,
             seen_loop_ns: u64 = 0,
@@ -104,6 +106,9 @@ const Socket = struct {
     address: rotor.Address = undefined,
     /// Whether the loop has the close.
     is_closing: bool = false,
+    /// Whether the close came before the end of a receive.
+    is_closed: bool = false,
+    receiving: shared_buffers.Receiving = .{},
 };
 
 fn user_data_of(tag: u32, id: trompa.OperationId) u64 {
@@ -155,7 +160,11 @@ fn start_operation(self: anytype, operation: *const trompa.Operation, now: tromp
             socket.descriptor = open(socket.address.family) catch return complete(self, id, .failed, now);
             submit(self, .connect(user_data, socket.descriptor.?, &socket.address));
         },
-        .receive => |bytes| submit(self, .receive(user_data, socket.descriptor.?, bytes)),
+        .receive => |bytes| {
+            assert(socket.receiving.wanted == null and bytes.len > 0);
+            socket.receiving.wanted = bytes;
+            if (!give(self, id, now) and socket.receiving.staying == null) start_receive(self, id);
+        },
         .send => |bytes| submit(self, .send(user_data, socket.descriptor.?, bytes)),
         .close => {
             // The pool closes a connection without a socket only while it waits for a name.
@@ -165,6 +174,56 @@ fn start_operation(self: anytype, operation: *const trompa.Operation, now: tromp
             submit(self, .close(user_data, descriptor));
         },
     }
+}
+
+/// Starts a receive for a connection that has none in the loop.
+fn start_receive(self: anytype, id: trompa.OperationId) void {
+    const socket = &self.sockets[id.connection];
+    const receiving = &socket.receiving;
+    const user_data = user_data_of(@TypeOf(self.*).tag, id);
+    if (receiving.has_short_answers() and self.shared.start(self.loop, receiving, user_data, socket.descriptor.?)) return;
+    submit(self, .receive(user_data, socket.descriptor.?, receiving.wanted.?));
+}
+
+/// Gives the pool what it wants from the shared buffers, or the end of the stream. False when neither is there.
+fn give(self: anytype, id: trompa.OperationId, now: trompa.Now) bool {
+    const receiving = &self.sockets[id.connection].receiving;
+    const wanted = receiving.wanted orelse return false;
+    const count = self.shared.take(self.loop, receiving, wanted);
+    const result: trompa.Result = if (count > 0) .{ .received = count } else receiving.end orelse return false;
+    receiving.wanted = null;
+    complete(self, id, result, now);
+    return true;
+}
+
+fn end_receive(self: anytype, id: trompa.OperationId, event: rotor.Event, now: trompa.Now) void {
+    const socket = &self.sockets[id.connection];
+    const receiving = &socket.receiving;
+    if (receiving.staying == null) {
+        const count: ?usize = if (event.outcome()) |found| found else |_| null;
+        receiving.note(count);
+        receiving.wanted = null;
+        return complete(self, id, if (count) |bytes| .{ .received = bytes } else .failed, now);
+    }
+    self.shared.apply(self.loop, receiving, event);
+    const has_given = give(self, id, now);
+    if (receiving.staying != null) return;
+    if (!has_given and receiving.wanted != null) {
+        if (!socket.is_closing) return start_receive(self, id);
+        receiving.wanted = null;
+        complete(self, id, .failed, now);
+    }
+    if (socket.is_closed) end_socket(self, .{ .connection = id.connection, .kind = .close }, now);
+}
+
+fn end_socket(self: anytype, id: trompa.OperationId, now: trompa.Now) void {
+    self.shared.drop(self.loop, &self.sockets[id.connection].receiving);
+    self.sockets[id.connection] = .{};
+    // The loop holds nothing of the driver once each connection has ended.
+    for (&self.sockets) |*socket| {
+        if (socket.descriptor != null) break;
+    } else self.shared.release(self.loop);
+    complete(self, id, .closed, now);
 }
 
 fn address_of(address: *const trompa.Address, port: u16) rotor.Address {
@@ -202,12 +261,13 @@ fn submit_waiting(self: anytype) void {
 }
 
 fn end_operation(self: anytype, id: trompa.OperationId, event: rotor.Event, now: trompa.Now) void {
+    if (id.kind == .receive) return end_receive(self, id, event, now);
     assert(event.is_final());
     const socket = &self.sockets[id.connection];
     const count: ?usize = if (event.outcome()) |found| found else |_| null;
     switch (id.kind) {
         // A resolve is no operation of the loop.
-        .resolve => unreachable,
+        .resolve, .receive => unreachable,
         .connect => {
             if (count != null) return complete(self, id, .connected, now);
             // The next address gets a new socket. A close that the loop has ends this one.
@@ -217,11 +277,10 @@ fn end_operation(self: anytype, id: trompa.OperationId, event: rotor.Event, now:
             }
             complete(self, id, .failed, now);
         },
-        .receive => complete(self, id, if (count) |bytes| .{ .received = bytes } else .failed, now),
         .send => complete(self, id, if (count) |bytes| .{ .sent = bytes } else .failed, now),
         .close => {
-            socket.* = .{};
-            complete(self, id, .closed, now);
+            // The end of the receive that stays can come after the close.
+            if (socket.receiving.staying != null) socket.is_closed = true else end_socket(self, id, now);
         },
     }
 }
