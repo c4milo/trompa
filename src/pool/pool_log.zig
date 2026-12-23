@@ -45,17 +45,22 @@ pub fn on_start_failed(state: *State, index: u8, cause: ConnectCause, closed: ?*
     add(state, index, .{ .start_failed = .{
         .cause = cause,
         .tls = if (closed) |end| end.tls else null,
-        .retry_wait_ns = retry_wait(state),
+        .retry_wait_ns = retry_wait(state, &state.memory.connections[index]),
     } }, if (closed) |end| text_of(end.server) else null);
 }
 
 pub fn on_ended(state: *State, index: u8, closed: *const connection_module.Closed) void {
     const slot = &state.memory.connections[index];
-    add(state, index, .{ .ended = .{ .cause = end_cause(state, slot, closed.cause), .retry_wait_ns = retry_wait(state) } }, text_of(closed.server));
+    add(state, index, .{ .ended = .{ .cause = end_cause(state, slot, closed.cause), .retry_wait_ns = retry_wait(state, slot) } }, text_of(closed.server));
 }
 
-fn retry_wait(state: *const State) u64 {
-    return state.reconnect.retry_at_ns -| state.now.monotonic_ns;
+/// How long the pool waits before its next try of this kind.
+fn retry_wait(state: *const State, slot: *const ConnectionSlot) u64 {
+    const retry_at_ns = switch (slot.role) {
+        .primary => state.reconnect.retry_at_ns,
+        .replica => state.replicas.endpoints[slot.endpoint].retry_at_ns,
+    };
+    return retry_at_ns -| state.now.monotonic_ns;
 }
 
 fn end_cause(state: *const State, slot: *const ConnectionSlot, cause: connection_module.CloseCause) log.EndCause {
@@ -91,8 +96,10 @@ pub fn on_sent(state: *const State, index: u8, request: *RequestSlot) void {
     const span = &request.span;
     // A LISTEN goes out again after each reconnect.
     if (span.sent_ns == null) span.sent_ns = state.now.monotonic_ns;
-    span.endpoint = state.memory.connections[index].endpoint;
-    span.process_id = process_of(&state.memory.connections[index]);
+    const slot = &state.memory.connections[index];
+    span.endpoint = slot.endpoint;
+    span.server = if (slot.connection.settings.is_standby) .replica else .primary;
+    span.process_id = process_of(slot);
 }
 
 /// The server answered the request.

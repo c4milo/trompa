@@ -50,12 +50,15 @@ pub const EndCause = log_module.EndCause;
 pub const LogEntry = log_module.LogEntry;
 pub const Notification = connection.Notification;
 pub const Now = event_module.Now;
+pub const Position = core.Position;
 pub const RequestOptions = event_module.RequestOptions;
+pub const ServerRole = event_module.ServerRole;
 pub const Span = event_module.Span;
 pub const SubmitError = event_module.SubmitError;
 pub const Transaction = event_module.Transaction;
 pub const ConnectFailure = pool_state.ConnectFailure;
 pub const Status = pool_state.Status;
+pub const ReplicaStatus = pool_state.ReplicaStatus;
 pub const CopyWriter = connection.CopyWriter;
 pub const CopyWriterError = connection.CopyWriterError;
 pub const Rows = @import("rows.zig").Rows;
@@ -65,7 +68,11 @@ pub const RowsError = @import("rows.zig").Error;
 pub const Options = struct {
     /// Each `Statement` that the program submits by its type.
     statements: []const type = &.{},
+    /// Those to the primary.
     connections: usize = 8,
+    /// Those to read-only replicas, for the requests with `.server = .replica`. Each one takes a server of
+    /// `Config.endpoints` that is a standby.
+    replica_connections: usize = 0,
     /// The requests that the pool holds, those that wait and those that run. A transaction takes one more, for
     /// its end.
     requests: usize = 64,
@@ -75,7 +82,8 @@ pub const Options = struct {
     message_bytes: usize = 65_536,
     /// What one connection keeps for its socket. It holds the longest statement with its parameters.
     output_bytes: usize = 32_768,
-    /// The connections that log in at one time. A pool with fewer connections has no more than those.
+    /// The connections that log in at one time. A pool with fewer connections has no more than those. As many connections
+    /// to replicas can log in beside them.
     handshakes: usize = 2,
     /// The connections that carry a cancel at one time. Another cancel waits.
     cancels: usize = 1,
@@ -88,7 +96,7 @@ pub const Options = struct {
     token_bytes: usize = 8192,
 
     fn check(comptime self: Options) void {
-        if (self.connections == 0 or self.connections > limits.connections_max) @compileError("trompa: a pool has from 1 to `connections_max` connections");
+        if (self.connections == 0 or self.connections + self.replica_connections > limits.connections_max) @compileError("trompa: a pool has from 1 to `connections_max` connections, with those to replicas");
         if (self.requests == 0 or self.requests > limits.requests_max) @compileError("trompa: a pool has from 1 to `requests_max` requests");
         if (self.cancels == 0 or self.cancels > limits.cancels_max) @compileError("trompa: a pool has from 1 to `cancels_max` cancels");
         if (self.log_entries > limits.log_entries_max) @compileError("trompa: a log has `log_entries_max` entries at most");
@@ -119,7 +127,7 @@ pub const Options = struct {
 
     /// The place of the connection that listens, behind those of the queue.
     fn listener_index(comptime self: Options) ?u8 {
-        return if (self.listener) self.connections else null;
+        return if (self.listener) self.connections + self.replica_connections else null;
     }
 };
 
@@ -132,9 +140,11 @@ fn output_bytes_least(bytes: usize) usize {
 /// promises.
 pub fn Pool(comptime options: Options) type {
     options.check();
-    const sessions = options.connections + @intFromBool(options.listener);
+    const sessions = options.connections + options.replica_connections + @intFromBool(options.listener);
     const connections = sessions + options.cancels;
-    const rooms_count = @min(options.handshakes, options.connections) + options.cancels;
+    const primary_rooms: usize = @min(options.handshakes, options.connections);
+    const replica_rooms: usize = @min(options.handshakes, options.replica_connections);
+    const rooms_count = primary_rooms + replica_rooms + options.cancels;
     const input_bytes = options.message_bytes + tls.limits.record_bytes_max;
     const cancel_input_bytes = tls.limits.record_bytes_max + limits.cancel_message_bytes_max;
     const cancel_output_bytes = tls.limits.flight_bytes_max + limits.cancel_message_bytes_max;
@@ -182,7 +192,9 @@ pub fn Pool(comptime options: Options) type {
                 .connections = &self.internal.connections,
                 .cancels = options.cancels,
                 .listener = comptime options.listener_index(),
+                .replica_count = options.replica_connections,
                 .rooms = &self.internal.rooms,
+                .replica_rooms = replica_rooms,
                 .is_room_used = &self.internal.is_room_used,
                 .requests = &self.internal.requests,
                 .log_entries = &self.internal.log_entries,
@@ -415,5 +427,8 @@ test {
     _ = log_module;
     _ = request_slot;
     _ = @import("reconnect.zig");
+    _ = @import("replica_choice.zig");
+    _ = @import("pool_replica.zig");
+    _ = @import("pool_position.zig");
     _ = @import("rows.zig");
 }

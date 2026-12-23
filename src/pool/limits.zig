@@ -2,7 +2,7 @@
 
 const connection_limits = @import("connection").limits;
 
-/// The most connections of a pool, and the most of them that log in at one time.
+/// The most connections of a pool, with those to replicas, and the most of them that log in at one time.
 pub const connections_max: usize = 64;
 
 /// The most connections that carry a cancel at one time.
@@ -28,8 +28,9 @@ pub const operations_per_connection_max: usize = 3;
 /// How long the last words of a connection can wait for the socket.
 pub const farewell_ns_max: u64 = 1_000_000_000;
 
-/// The requests that a connection has at one time: the statements of a transaction, and its end.
-pub const connection_requests_max: usize = 2;
+/// The requests that a connection has at one time: the statements of a transaction, its end, and then one that asks for the
+/// server's position. A request that is a transaction of its own can have one of those before it too.
+pub const connection_requests_max: usize = 3;
 
 /// The most times that the wait before a new try doubles. The bound of the wait stops it earlier.
 pub const backoff_doublings_max: u32 = 32;

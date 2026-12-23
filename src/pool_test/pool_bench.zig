@@ -30,6 +30,12 @@ pub const Record = struct {
     constraint: [limits.name_bytes_max]u8 = undefined,
     constraint_len: usize = 0,
     warnings: usize = 0,
+    /// Where the last server was after its request, how much of the log it saw, and what it is.
+    position: ?pool_module.Position = null,
+    place: i64 = 0,
+    server: ?pool_module.ServerRole = null,
+    span: pool_module.Span = undefined,
+    endpoint: ?u8 = null,
     /// The count of the `copy_writable` events, and what the program writes at each.
     writable_count: usize = 0,
     give: ?*const fn (*Record, *pool_module.CopyWriter) anyerror!void = null,
@@ -82,10 +88,13 @@ pub const Record = struct {
             .done => |*done| {
                 final.* = .{ .handle = event.handle, .outcome = done.outcome };
                 self.rows_affected = done.rows_affected;
+                self.position = done.position;
+                self.keep_server(done.span);
                 self.warnings += @intFromBool(done.warning != null);
             },
             .failed => |*failed| {
                 final.* = .{ .handle = event.handle, .cause = failed.cause, .outcome = failed.outcome };
+                self.keep_server(failed.span);
                 if (failed.server) |*server| self.keep_constraint(server.constraint orelse "");
             },
         }
@@ -93,7 +102,17 @@ pub const Record = struct {
         self.finals_count += 1;
     }
 
+    fn keep_server(self: *Record, span: *const pool_module.Span) void {
+        self.span = span.*;
+        self.server = span.server;
+        self.endpoint = span.endpoint;
+    }
+
     fn count_rows(self: *Record, rows: *pool_module.Rows) !void {
+        if (rows.internal.statement) |statement| if (statement.sql.ptr == fixtures.SelectPlace.description.sql.ptr) {
+            self.place = (try rows.next(fixtures.SelectPlace)).?.place;
+            return testing.expectEqual(null, try rows.next(fixtures.SelectPlace));
+        };
         for (0..limits.event_rows_max) |_| {
             const row = if (rows.internal.statement == null)
                 if (rows.advance()) fixtures.Select.Row{ .id = try rows.get(i64, 0) } else null
@@ -155,6 +174,7 @@ pub fn Bench(comptime options: pool_module.Options) type {
             try self.init(config);
             try self.run_for(0);
             try testing.expectEqual(options.connections, self.pool.status().idle);
+            try testing.expectEqual(options.replica_connections, self.pool.status().replicas.idle);
         }
 
         /// Runs until nothing more happens in the next `ns`.

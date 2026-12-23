@@ -27,7 +27,7 @@ pub const EndCause = enum {
     unusable,
     /// It came to `Config.connection_age_ns`.
     age,
-    /// Its server became a standby, or a cancel that came late could hit the next request.
+    /// Its server became a standby, or its replica became a primary, or a cancel that came late could hit the next request.
     retired,
     /// The program closed the pool.
     closed,
@@ -101,7 +101,9 @@ pub const LogEntry = struct {
     pub fn level(self: *const LogEntry) std.log.Level {
         const is_expected = switch (self.kind) {
             .opened, .cancel_sent => true,
-            .start_failed, .cancel_failed => false,
+            // The pool looks for the replicas among all endpoints, so it finds the primary too.
+            .start_failed => |*failed| failed.cause == .not_replica,
+            .cancel_failed => false,
             .ended => |*ended| ended.cause.is_expected(),
             .notice => |severity| switch (severity) {
                 .notice, .debug, .info, .log => true,
@@ -256,7 +258,7 @@ test "a message is cut between two characters" {
 }
 
 test "what a program expects has another level than a problem" {
-    for ([_]LogEntry.Kind{ .{ .opened = .{ .took_ns = 1 } }, .{ .ended = .{ .cause = .age, .retry_wait_ns = 0 } }, .{ .notice = .notice }, .cancel_sent }) |kind| {
+    for ([_]LogEntry.Kind{ .{ .opened = .{ .took_ns = 1 } }, .{ .ended = .{ .cause = .age, .retry_wait_ns = 0 } }, .{ .notice = .notice }, .cancel_sent, .{ .start_failed = .{ .cause = .not_replica, .tls = null, .retry_wait_ns = 0 } } }) |kind| {
         try testing.expectEqual(.info, entry_of(kind).level());
     }
     for ([_]LogEntry.Kind{ .{ .start_failed = .{ .cause = .connect, .tls = null, .retry_wait_ns = 0 } }, .{ .ended = .{ .cause = .lost, .retry_wait_ns = 0 } }, .{ .notice = .warning }, .{ .notice = .other }, .{ .cancel_failed = .connect } }) |kind| {

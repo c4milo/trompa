@@ -8,6 +8,7 @@ const tls = @import("tls");
 const config_module = @import("config.zig");
 const connection_slot = @import("connection_slot.zig");
 const constants = @import("constants.zig");
+const event = @import("event.zig");
 const listen = @import("pool_listen.zig");
 const pool_log = @import("pool_log.zig");
 const request_slot = @import("request_slot.zig");
@@ -17,27 +18,46 @@ const ConnectionSlot = connection_slot.ConnectionSlot;
 const State = @import("pool_state.zig").State;
 const never = request_slot.never;
 
-/// Starts the connections that the pool lacks. While no server works, one connection tries at a time.
+/// Starts the connections to the primary that the pool lacks. While no server works, one connection tries at a time.
+/// `pool_replica.zig` starts those to the replicas.
 pub fn start_connections(state: *State) void {
     if (state.is_closing or state.now.monotonic_ns < state.reconnect.retry_at_ns) return;
-    const starting_max = if (state.reconnect.failures > 0) 1 else state.memory.rooms.len - state.memory.cancels;
+    const starting_max = if (state.reconnect.failures > 0) 1 else state.memory.rooms.len;
     var starting: usize = 0;
-    for (state.sessions()) |*slot| starting += @intFromBool(slot.is_starting());
+    for (state.sessions()) |*slot| starting += @intFromBool(slot.role == .primary and slot.is_starting());
     for (state.sessions()) |*slot| {
         if (starting >= starting_max) return;
-        if (!slot.is_free()) continue;
-        if (!state.credential.is_ready(state.now.monotonic_ns)) return state.credential.want();
-        free_room(state, slot);
-        slot.reset();
-        slot.room = claim_room(state) orelse return;
-        slot.round = state.reconnect.round;
-        start(state, slot, state.reconnect.endpoint);
+        if (slot.role != .primary or !slot.is_free()) continue;
+        if (!start_slot(state, slot, state.reconnect.endpoint, state.reconnect.round)) return;
         starting += 1;
     }
 }
 
-fn claim_room(state: *State) ?u8 {
-    for (state.memory.is_room_used[0 .. state.memory.rooms.len - state.memory.cancels], 0..) |*is_used, index| {
+/// Starts the connection of a free slot. False when the pool has nothing to log in with, or no memory for one more
+/// handshake.
+pub fn start_slot(state: *State, slot: *ConnectionSlot, endpoint: u8, round: u32) bool {
+    if (!state.credential.is_ready(state.now.monotonic_ns)) {
+        state.credential.want();
+        return false;
+    }
+    free_room(state, slot);
+    slot.reset();
+    slot.room = claim_room(state, slot.role) orelse return false;
+    slot.round = round;
+    start(state, slot, endpoint);
+    return true;
+}
+
+/// Each kind of connection has its own memory for handshakes. So a server that does not answer holds up only its own kind.
+fn claim_room(state: *State, role: event.ServerRole) ?u8 {
+    const memory = &state.memory;
+    const end = memory.rooms.len - memory.cancels;
+    const middle = end - memory.replica_rooms;
+    const first, const last = switch (role) {
+        .primary => .{ 0, middle },
+        .replica => .{ middle, end },
+    };
+    for (memory.is_room_used[first..last], first..) |*is_used, index| {
         if (is_used.*) continue;
         is_used.* = true;
         return @intCast(index);
@@ -184,6 +204,7 @@ pub fn check_start(state: *State) config_module.InitError!void {
         };
         slot.connection.close(.closed);
         slot.* = .init(slot.input, slot.output);
+        assert(slot.role == .primary);
     }
 }
 
@@ -193,21 +214,33 @@ fn fail_start(state: *State, index: u8, cause: ConnectCause, closed: ?*const con
     if (slot.is_canceler) {
         pool_log.on_cancel_over(state, index, cause);
     } else if (!state.is_closing) {
-        state.last_failure = .{ .endpoint = slot.endpoint, .cause = cause, .has_error = false, .tls = null };
+        state.last_failures.getPtr(slot.role).found = .{ .endpoint = slot.endpoint, .cause = cause, .has_error = false, .tls = null };
         if (closed) |end| keep_reason(state, slot, end);
-        state.reconnect.fail(slot.round, state.crypto.random.int(u64), state.now.monotonic_ns);
+        const random = state.crypto.random.int(u64);
+        switch (slot.role) {
+            .primary => state.reconnect.fail(slot.round, random, state.now.monotonic_ns),
+            .replica => state.replicas.fail(slot.endpoint, slot.round, random, state.now.monotonic_ns),
+        }
         pool_log.on_start_failed(state, index, cause, closed);
     }
     slot.start_closing(state.now.monotonic_ns);
+}
+
+/// Why the server is not the one that the connection is for, or null.
+fn refuse_server(state: *const State, slot: *const ConnectionSlot) ?ConnectCause {
+    const settings = &slot.connection.settings;
+    return switch (slot.role) {
+        .primary => if (state.config.require == .primary and (settings.is_standby or settings.is_read_only)) .not_primary else null,
+        .replica => if (settings.is_standby) null else .not_replica,
+    };
 }
 
 /// The session takes requests from now on, when its server is the right one.
 pub fn on_started(state: *State, index: u8) void {
     const slot = &state.memory.connections[index];
     assert(!slot.is_canceler);
-    const settings = &slot.connection.settings;
-    if (state.config.require == .primary and (settings.is_standby or settings.is_read_only)) {
-        fail_start(state, index, .not_primary, null);
+    if (refuse_server(state, slot)) |cause| {
+        fail_start(state, index, cause, null);
         return slot.connection.close(.closed);
     }
     free_room(state, slot);
@@ -218,8 +251,11 @@ pub fn on_started(state: *State, index: u8) void {
     const jitter_ns = state.crypto.random.int(u64) % (age_ns / constants.age_jitter_divisor + 1);
     // A new session loses the notifications that come before it listens.
     if (!is_listener(state, slot)) slot.retire_at_ns = state.now.monotonic_ns +| (age_ns - jitter_ns);
-    state.last_failure = null;
-    state.reconnect.succeed();
+    state.last_failures.getPtr(slot.role).found = null;
+    switch (slot.role) {
+        .primary => state.reconnect.succeed(),
+        .replica => state.replicas.succeed(slot.endpoint),
+    }
     pool_log.on_opened(state, index);
 }
 
@@ -244,13 +280,27 @@ pub fn on_closed(state: *State, index: u8, closed: *const connection.Closed) voi
     if (is_listener(state, slot)) listen.lose(state);
     if (slot.is_ready) {
         slot.is_ready = false;
-        if (closed.cause != .closed) state.reconnect.lose(state.crypto.random.int(u64), state.now.monotonic_ns);
+        if (closed.cause != .closed) lose(state, slot);
         pool_log.on_ended(state, index, closed);
     } else if (closed.cause != .closed) {
         if (is_credential_refused(slot, closed)) state.credential.refuse(slot.credential_generation);
         fail_start(state, index, cause_of(closed.cause), closed);
     }
     slot.start_closing(state.now.monotonic_ns);
+}
+
+/// Whether the replica of the connection became a primary.
+pub fn is_promoted(slot: *const ConnectionSlot) bool {
+    return slot.role == .replica and !slot.connection.settings.is_standby;
+}
+
+/// The session does not say any more that its endpoint works.
+fn lose(state: *State, slot: *const ConnectionSlot) void {
+    const random = state.crypto.random.int(u64);
+    switch (slot.role) {
+        .primary => state.reconnect.lose(random, state.now.monotonic_ns),
+        .replica => state.replicas.lose(slot.endpoint, random, state.now.monotonic_ns),
+    }
 }
 
 /// Whether the server ended the login because of what the client showed. `auth_failed` in PostgreSQL's auth.c gives
@@ -262,10 +312,10 @@ fn is_credential_refused(slot: *const ConnectionSlot, closed: *const connection.
 }
 
 fn keep_reason(state: *State, slot: *const ConnectionSlot, closed: *const connection.Closed) void {
-    const last = &state.last_failure.?;
-    last.tls = closed.tls;
-    last.has_error = closed.server != null;
-    if (last.has_error) state.last_error = slot.connection.server_error;
+    const last = state.last_failures.getPtr(slot.role);
+    last.found.?.tls = closed.tls;
+    last.found.?.has_error = closed.server != null;
+    if (closed.server != null) last.server_error = slot.connection.server_error;
 }
 
 fn cause_of(cause: connection.CloseCause) ConnectCause {
@@ -323,8 +373,8 @@ fn start_cancel(state: *State, index: u8) void {
     } else return;
     const canceled = &state.memory.connections[target];
     slot.reset();
-    const handshakes = state.memory.rooms.len - state.memory.cancels;
-    slot.room = @intCast(handshakes + index - state.sessions().len);
+    const first = state.memory.rooms.len - state.memory.cancels;
+    slot.room = @intCast(first + index - state.sessions().len);
     slot.is_canceler = true;
     slot.cancels = @intCast(target);
     canceled.cancel = .{ .carried_by = index };

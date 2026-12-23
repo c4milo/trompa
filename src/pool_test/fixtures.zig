@@ -72,13 +72,17 @@ pub const InsertReadOnly = Statement("INSERT read only", struct {}, struct {});
 pub const Select = Statement("SELECT items", struct {}, struct { id: i64 });
 pub const SelectSlow = Statement("SELECT slow", struct {}, struct { id: i64 });
 
+/// It says how much of the log the server sees.
+pub const SelectPlace = Statement("SELECT place", struct {}, struct { place: i64 });
+
 /// The place of each write is its index.
 pub const statements: []const type = list: {
-    var found: [writes_count + 3]type = undefined;
+    var found: [writes_count + 4]type = undefined;
     for (found[0..writes_count], 0..) |*S, index| S.* = WriteStatement(index);
     found[writes_count] = Select;
     found[writes_count + 1] = SelectSlow;
     found[writes_count + 2] = InsertReadOnly;
+    found[writes_count + 3] = SelectPlace;
     const list = found;
     break :list &list;
 };
@@ -105,6 +109,32 @@ fn write_answer(comptime index: usize) Answer {
     return answer;
 }
 
+/// What a pool asks a server for its place in the log.
+const position_answer: Answer = .{
+    .sql = "SELECT (CASE WHEN pg_is_in_recovery() THEN pg_last_wal_replay_lsn() ELSE pg_current_wal_insert_lsn() END - '0/0'::pg_lsn)::int8",
+    .columns = &.{.{ .name = "int8", .type_id = int8_id }},
+    .gives_position = true,
+    .tag = "SELECT 1",
+};
+
+/// The same script, but no server tells its place before `slow_ns`, which is longer than a probe can take.
+pub const answers_with_slow_position = answers_with_position_after(slow_ns);
+/// The same script, and each server needs `late_ns` to tell its place, which a probe allows.
+pub const answers_with_late_position = answers_with_position_after(late_ns);
+const late_ns: u64 = second_ns / 4;
+
+fn answers_with_position_after(comptime delay_ns: u64) []const Answer {
+    comptime {
+        var found: [answers.len]Answer = undefined;
+        @memcpy(&found, answers);
+        for (&found) |*answer| if (std.mem.eql(u8, answer.sql, position_answer.sql)) {
+            answer.delay_ns = delay_ns;
+        };
+        const list = found;
+        return &list;
+    }
+}
+
 /// The answer to each write has the place of the write, and so has that to each COPY.
 pub const answers: []const Answer = list: {
     var found: [writes_count]Answer = undefined;
@@ -112,6 +142,8 @@ pub const answers: []const Answer = list: {
     const list = found ++ copy_fixtures.answers ++ copy_fixtures.other_answers ++ [_]Answer{
         .{ .sql = "SELECT items", .columns = id_columns, .rows = &rows, .tag = "SELECT 3" },
         .{ .sql = "SELECT slow", .columns = id_columns, .rows = &rows, .tag = "SELECT 3", .delay_ns = slow_ns },
+        .{ .sql = "SELECT place", .columns = &.{.{ .name = "place", .type_id = int8_id }}, .gives_position = true, .tag = "SELECT 1" },
+        position_answer,
         .{ .sql = "BEGIN ISOLATION LEVEL SERIALIZABLE", .failure = .{ .stage = .execute, .report = .{ .code = "0A000", .message = "cannot use serializable mode in a hot standby" } } },
         .{ .sql = "INSERT read only", .failure = .{ .stage = .execute, .report = .{ .code = "25006", .message = "cannot execute INSERT in a read-only transaction" } } },
     };
@@ -127,6 +159,19 @@ pub const token_bytes: usize = 1024;
 pub const small: pool.Options = .{
     .statements = statements,
     .connections = 1,
+    .requests = 6,
+    .request_bytes = 256,
+    .message_bytes = 1024,
+    .output_bytes = 8192,
+    .token_bytes = token_bytes,
+    .handshakes = 1,
+};
+
+/// One connection to the primary and two to replicas.
+pub const replicated: pool.Options = .{
+    .statements = statements,
+    .connections = 1,
+    .replica_connections = 2,
     .requests = 6,
     .request_bytes = 256,
     .message_bytes = 1024,
@@ -191,6 +236,14 @@ pub const random: pool.Options = .{
     .output_bytes = 8192,
     .token_bytes = token_bytes,
     .handshakes = 2,
+};
+
+/// The same with replicas.
+pub const random_with_replicas: pool.Options = options: {
+    var found = random;
+    found.connections = 2;
+    found.replica_connections = 2;
+    break :options found;
 };
 
 /// An age that a random program reaches.

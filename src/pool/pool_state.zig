@@ -2,6 +2,7 @@
 //!
 //! - `pool_submit.zig` takes requests and transactions, and `pool_work.zig` gives them to the connections.
 //! - `pool_connect.zig` starts and ends connections, and `pool_stop.zig` ends requests before their time.
+//! - `pool_replica.zig` has what is for replicas alone, and `pool_position.zig` asks a server for its place in the log.
 //! - `complete` notes what the socket did. `turn` and `take` do the work that follows.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -19,6 +20,7 @@ const event_module = @import("event.zig");
 const limits = @import("limits.zig");
 const log_module = @import("log.zig");
 const pool_log = @import("pool_log.zig");
+const replica = @import("pool_replica.zig");
 const request_slot = @import("request_slot.zig");
 const stop = @import("pool_stop.zig");
 const work = @import("pool_work.zig");
@@ -30,7 +32,9 @@ const List = request_slot.List;
 const Now = event_module.Now;
 const Operation = connection_slot.Operation;
 const Reconnect = @import("reconnect.zig").Reconnect;
+const ReplicaChoice = @import("replica_choice.zig").ReplicaChoice;
 const RequestSlot = request_slot.RequestSlot;
+const ServerRole = event_module.ServerRole;
 const never = request_slot.never;
 
 /// The last connection that did not start.
@@ -42,11 +46,23 @@ pub const ConnectFailure = struct {
     tls: ?tls.Failure,
 };
 
+/// The connections to replicas.
+pub const ReplicaStatus = struct {
+    /// Those that can take a request, that run one, and that start.
+    idle: usize = 0,
+    busy: usize = 0,
+    starting: usize = 0,
+    /// The last one that did not start. Null once another one has. It can be `not_replica`, for the endpoint of the primary.
+    /// Its slices are valid until the next `turn` or `take`.
+    last_failure: ?ConnectFailure = null,
+};
+
 pub const Status = struct {
-    /// The connections that can take a request, that run one, and that start.
+    /// The connections to the primary that can take a request, that run one, and that start.
     idle: usize,
     busy: usize,
     starting: usize,
+    replicas: ReplicaStatus = .{},
     /// Whether the connection that hears notifications has a session. While it has none, the program hears nothing.
     is_listener_ready: bool = false,
     /// The requests and the transactions that wait for a connection.
@@ -58,7 +74,8 @@ pub const Status = struct {
     /// Which token the server wants, after it refused one: JSON with the issuer and the scope (RFC 7628 §3.2.2).
     /// It is as the server sent it, and cut at 512 bytes. It goes with the next `set_token`.
     token_demand: ?[]const u8 = null,
-    /// Null once a connection has started. Its slices are valid until the next `turn` or `take`.
+    /// The last connection to the primary that did not start. Null once another one has. Its slices are valid until the
+    /// next `turn` or `take`.
     last_failure: ?ConnectFailure,
 };
 
@@ -69,12 +86,32 @@ pub const Memory = struct {
     cancels: usize,
     /// The connection that hears notifications, which is the last of those before the cancels.
     listener: ?u8 = null,
-    /// One for each connection that can start at one time, and then one for each that carries a cancel.
+    /// The connections to replicas, behind those to the primary.
+    replica_count: usize = 0,
+    /// One for each connection to the primary that can start at one time, then those for the replicas, and then one for
+    /// each connection that carries a cancel.
     rooms: []tls.Room,
+    replica_rooms: usize = 0,
     is_room_used: []bool,
     requests: []RequestSlot,
     log_entries: []log_module.LogEntry,
     credential: []u8,
+};
+
+/// The last connection of its kind that did not start.
+const LastFailure = struct {
+    found: ?struct { endpoint: u8, cause: connection_slot.ConnectCause, has_error: bool, tls: ?tls.Failure } = null,
+    server_error: connection.StoredError = .{},
+
+    fn view(self: *const LastFailure) ?ConnectFailure {
+        const last = if (self.found) |*found| found else return null;
+        return .{
+            .endpoint = last.endpoint,
+            .cause = last.cause,
+            .server = if (last.has_error) self.server_error.view() else null,
+            .tls = last.tls,
+        };
+    }
 };
 
 pub const State = struct {
@@ -84,12 +121,15 @@ pub const State = struct {
     credential: credential_module.Credential,
     keys: scram.KeyCache = .{},
     reconnect: Reconnect,
+    replicas: ReplicaChoice,
     now: Now = .{ .monotonic_ns = 0, .unix_seconds = 0 },
     is_closing: bool = false,
 
     /// The slots that no request uses, those that wait for a connection, and those that ended without one.
     unused: List = .{},
     queue: List = .{},
+    /// Those that wait for a replica.
+    replica_queue: List = .{},
     /// The requests that wait for their LISTEN or their UNLISTEN.
     commands: List = .{},
     ended: List = .{},
@@ -102,13 +142,13 @@ pub const State = struct {
     /// How many events the pool has made. The program gets them in that order.
     events_made: u64 = 0,
 
-    last_failure: ?struct { endpoint: u8, cause: connection_slot.ConnectCause, has_error: bool, tls: ?tls.Failure } = null,
-    last_error: connection.StoredError = .{},
+    last_failures: std.EnumArray(ServerRole, LastFailure) = .initFill(.{}),
     log: log_module.Log,
 
     /// Starts where it lies, and does not move after this. The first `turn` starts the connections.
     pub fn init(self: *State, memory: *const Memory, config: *const Config, crypto: stdx.crypto.Context) config_module.InitError!void {
         try config.check();
+        try config.check_replicas(memory.replica_count);
         self.* = .{
             .memory = memory.*,
             .config = config.*,
@@ -116,8 +156,12 @@ pub const State = struct {
             .log = .{ .entries = memory.log_entries },
             .credential = .init(memory.credential, &config.auth),
             .reconnect = .{ .endpoint_count = @intCast(config.endpoints.len), .wait_ns_min = config.backoff_ns_min, .wait_ns_max = config.backoff_ns_max },
+            .replicas = .{ .endpoint_count = @intCast(config.endpoints.len), .wait_ns_min = config.backoff_ns_min, .wait_ns_max = config.backoff_ns_max },
         };
         @memset(memory.is_room_used, false);
+        // They lie before the connection that listens.
+        const replicas_end = memory.listener orelse self.sessions().len;
+        for (memory.connections[replicas_end - memory.replica_count .. replicas_end]) |*slot| slot.role = .replica;
         for (memory.requests, 0..) |_, index| self.unused.push(memory.requests, @intCast(index));
         try connect.check_start(self);
     }
@@ -153,6 +197,14 @@ pub const State = struct {
         return self.memory.connections[0 .. self.memory.connections.len - self.memory.cancels];
     }
 
+    /// The requests that wait for a server of this kind.
+    pub fn queue_of(self: *State, role: ServerRole) *List {
+        return switch (role) {
+            .primary => &self.queue,
+            .replica => &self.replica_queue,
+        };
+    }
+
     /// Does what is due, and writes the operations that the pool needs. The caller starts each of them.
     pub fn turn(self: *State, now: Now, operations: []Operation) usize {
         self.see(now.monotonic_ns);
@@ -161,8 +213,10 @@ pub const State = struct {
         for (0..self.memory.connections.len) |index| work.advance(self, @intCast(index));
         self.derive();
         connect.run_cancels(self);
+        replica.use_primary(self);
         work.dispatch(self);
         connect.start_connections(self);
+        replica.start_connections(self);
         self.awake = .initFull();
         return self.write_operations(operations);
     }
@@ -204,15 +258,23 @@ pub const State = struct {
     pub fn deadline(self: *const State) ?u64 {
         if (self.has_event()) return self.now.monotonic_ns;
         var least = self.deadline_ns;
-        var can_start = false;
+        var can_start: std.EnumSet(ServerRole) = .initEmpty();
         for (self.memory.connections, 0..) |*slot, index| {
             if (slot.has_session and slot.connection.is_deriving()) return self.now.monotonic_ns;
             least = @min(least, slot.limit_ns, slot.stop_at_ns, self.idle_limit(slot));
-            can_start = can_start or (index < self.sessions().len and slot.is_free());
+            if (index < self.sessions().len and slot.is_free()) can_start.insert(slot.role);
         }
-        const is_waiting = self.reconnect.retry_at_ns > self.now.monotonic_ns;
-        if (can_start and is_waiting and !self.is_closing) least = @min(least, self.reconnect.retry_at_ns);
+        if (!self.is_closing) least = @min(least, self.next_start(can_start));
         return if (least == never) null else least;
+    }
+
+    /// When a connection can start that waits for its time.
+    fn next_start(self: *const State, can_start: std.EnumSet(ServerRole)) u64 {
+        const now_ns = self.now.monotonic_ns;
+        const retry_at_ns = self.reconnect.retry_at_ns;
+        const primary_ns = if (can_start.contains(.primary) and retry_at_ns > now_ns) retry_at_ns else never;
+        const replica_ns = if (can_start.contains(.replica)) self.replicas.next_try(now_ns) orelse never else never;
+        return @min(primary_ns, replica_ns);
     }
 
     /// Whether an event waits that the program does not have.
@@ -387,17 +449,18 @@ pub const State = struct {
             .transactions = 0,
             .wants_credential = self.credential.ask != .none,
             .token_demand = self.credential.demand.view(),
-            .last_failure = self.failure(),
+            .last_failure = self.last_failures.getPtrConst(.primary).view(),
         };
+        found.replicas.last_failure = self.last_failures.getPtrConst(.replica).view();
         for (self.sessions(), 0..) |*slot, index| {
             if (self.is_listener(index)) {
                 found.is_listener_ready = slot.is_ready and slot.phase == .open;
                 continue;
             }
-            const is_idle = work.is_available(slot);
-            found.idle += @intFromBool(is_idle);
-            found.busy += @intFromBool(slot.is_ready and slot.phase == .open and !is_idle);
-            found.starting += @intFromBool(slot.is_starting());
+            switch (slot.role) {
+                .primary => add_connection(&found, slot),
+                .replica => add_connection(&found.replicas, slot),
+            }
         }
         for (self.memory.requests) |*slot| {
             found.queued += @intFromBool(slot.is_in_queue());
@@ -406,13 +469,10 @@ pub const State = struct {
         return found;
     }
 
-    fn failure(self: *const State) ?ConnectFailure {
-        const last = if (self.last_failure) |*last| last else return null;
-        return .{
-            .endpoint = last.endpoint,
-            .cause = last.cause,
-            .server = if (last.has_error) self.last_error.view() else null,
-            .tls = last.tls,
-        };
+    fn add_connection(found: anytype, slot: *const ConnectionSlot) void {
+        const is_idle = work.is_available(slot);
+        found.idle += @intFromBool(is_idle);
+        found.busy += @intFromBool(slot.is_ready and slot.phase == .open and !is_idle);
+        found.starting += @intFromBool(slot.is_starting());
     }
 };

@@ -2,6 +2,7 @@
 const connection = @import("connection");
 const core = @import("core");
 const Rows = @import("rows.zig").Rows;
+const Position = core.Position;
 const ServerError = connection.ServerError;
 
 /// Names one request, and no other one later.
@@ -18,12 +19,25 @@ pub const Flow = enum {
     manual,
 };
 
+/// What a server is for its clients. The primary takes writes. A replica applies the log of the primary, so it can be late,
+/// and it only reads.
+pub const ServerRole = enum { primary, replica };
+
 pub const RequestOptions = struct {
     /// The caller's own value, which each event of the request carries.
     token: u64 = 0,
     /// On the clock of `Now.monotonic_ns`. It covers the queue, the connection and the server.
     deadline_ns: u64,
     flow: Flow = .automatic,
+    /// Which server runs the request. A write on a replica fails. When no replica works, `Config.without_replica` says who
+    /// answers. In a transaction, the server is the one of `begin`.
+    server: ServerRole = .primary,
+    /// The request must see each change before this place in the log. A replica that is not there yet does not answer, and
+    /// the primary does. In a transaction, the place is the one of `begin`.
+    after: ?Position = null,
+    /// Whether `Done.position` says where the server was after the request. It is for a commit, and for a request that is a
+    /// transaction of its own.
+    wants_position: bool = false,
 };
 
 pub const CopyOptions = struct {
@@ -32,11 +46,13 @@ pub const CopyOptions = struct {
     deadline_ns: u64,
     /// With `manual`, the next `copy_writable` or `copy_data` event comes after the program calls `more`.
     flow: Flow = .automatic,
+    /// Which server runs the COPY, when it has a transaction of its own. A replica gives data, and it takes none.
+    server: ServerRole = .primary,
     /// The transaction that the COPY belongs to. With `none`, it is a transaction of its own.
     transaction: Transaction = .none,
 
     pub fn request(self: *const CopyOptions) RequestOptions {
-        return .{ .token = self.token, .deadline_ns = self.deadline_ns, .flow = self.flow };
+        return .{ .token = self.token, .deadline_ns = self.deadline_ns, .flow = self.flow, .server = self.server };
     }
 };
 
@@ -48,6 +64,11 @@ pub const ListenOptions = struct {
 pub const BeginOptions = struct {
     /// When it passes, the pool rolls the transaction back.
     deadline_ns: u64,
+    /// Which server runs the transaction. One for a replica only reads, also when the primary runs it.
+    server: ServerRole = .primary,
+    /// The transaction must see each change before this place in the log. The pool asks a replica for its place first,
+    /// which is one more round trip.
+    after: ?Position = null,
     isolation: enum { default, read_committed, repeatable_read, serializable } = .default,
     is_read_only: bool = false,
     /// With `serializable` and `is_read_only`, the transaction waits for a snapshot that cannot fail.
@@ -62,8 +83,12 @@ pub const BeginOptions = struct {
             .repeatable_read => " ISOLATION LEVEL REPEATABLE READ",
             .serializable => " ISOLATION LEVEL SERIALIZABLE",
         });
-        if (self.is_read_only) try writer.put(" READ ONLY");
+        if (self.only_reads()) try writer.put(" READ ONLY");
         if (self.is_deferrable) try writer.put(" DEFERRABLE");
+    }
+
+    pub fn only_reads(self: *const BeginOptions) bool {
+        return self.is_read_only or self.server == .replica;
     }
 };
 
@@ -113,6 +138,8 @@ pub const Span = struct {
     rows: u64 = 0,
     /// The place in `Config.endpoints` of the server that had the request.
     endpoint: ?u8 = null,
+    /// What that server was when it got the request.
+    server: ?ServerRole = null,
     /// The process of that server, which the server's own log names too.
     process_id: ?u32 = null,
 };
@@ -122,6 +149,9 @@ pub const Done = struct {
     rows_affected: u64,
     /// The last warning of the server. It can say that a commit is on no standby.
     warning: ?ServerError,
+    /// Where the server was in its log after the request, when `RequestOptions.wants_position` asks for it. The change of
+    /// the request is before that place. Null when the server did not say it, or when there is a warning.
+    position: ?Position = null,
     span: *const Span,
 };
 
@@ -154,6 +184,8 @@ pub const SubmitError = error{
     NotCopy,
     /// The program has ended the transaction before.
     TransactionEnded,
+    /// The request has `after`, and the pool knows no primary that has each change: `Config.require` is `any`.
+    PositionNeedsPrimary,
     /// The pool is closed.
     Closed,
 };
@@ -177,6 +209,9 @@ test "each BEGIN fits in its limit" {
     var writer: core.Writer = .init(&buffer);
     try (BeginOptions{ .deadline_ns = 0 }).write(&writer);
     try testing.expectEqualStrings("BEGIN", writer.written());
+    writer.index = 0;
+    try (BeginOptions{ .deadline_ns = 0, .server = .replica }).write(&writer);
+    try testing.expectEqualStrings("BEGIN READ ONLY", writer.written());
     writer.index = 0;
     try (BeginOptions{ .deadline_ns = 0, .isolation = .repeatable_read, .is_read_only = true, .is_deferrable = true }).write(&writer);
     try testing.expectEqualStrings("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY DEFERRABLE", writer.written());

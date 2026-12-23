@@ -35,12 +35,25 @@ pub fn use(state: *State, slot: *RequestSlot, options: *const RequestOptions) In
 }
 
 /// Puts the request into the queue. The slot has its request.
-pub fn add(state: *State, slot: *RequestSlot, options: *const RequestOptions) Handle {
+pub fn add(state: *State, slot: *RequestSlot, options: *const RequestOptions) SubmitError!Handle {
     slot.request.check();
+    try check_position(state, options.after);
     const index = use(state, slot, options);
     slot.phase = .queued;
-    state.queue.push(state.memory.requests, index);
+    set_server(slot, options.server, options.after);
+    slot.wants_position = options.wants_position;
+    state.queue_of(slot.server).push(state.memory.requests, index);
     return @enumFromInt(slot.id);
+}
+
+/// The primary has each change that a program knows of. A pool that takes any server does not know which one that is.
+fn check_position(state: *const State, after: ?core.Position) error{PositionNeedsPrimary}!void {
+    if (after != null and state.config.require == .any) return error.PositionNeedsPrimary;
+}
+
+fn set_server(slot: *RequestSlot, server: event.ServerRole, after: ?core.Position) void {
+    slot.server = server;
+    slot.after = if (server == .replica) after else null;
 }
 
 /// The slot of a transaction that the program has not ended.
@@ -64,7 +77,7 @@ pub fn add_in(state: *State, owner: *RequestSlot, slot: *RequestSlot, options: *
     transaction.waiting.push(state.memory.requests, index);
     if (owner.connection == null and !transaction.is_queued) {
         transaction.is_queued = true;
-        state.queue.push(state.memory.requests, owner_index);
+        state.queue_of(owner.server).push(state.memory.requests, owner_index);
     }
     return @enumFromInt(slot.id);
 }
@@ -137,9 +150,11 @@ pub fn submit_error(err: value.WriteError) SubmitError {
 /// statement.
 pub fn begin(state: *State, options: *const event.BeginOptions, now_ns: u64) SubmitError!Transaction {
     const slot = try claim(state, now_ns);
+    try check_position(state, options.after);
     var writer: core.Writer = .init(slot.memory);
     options.write(&writer) catch return error.RequestTooLarge;
-    slot.transaction = .{ .begin = writer.written(), .is_read_only = options.is_read_only };
+    slot.transaction = .{ .begin = writer.written(), .is_read_only = options.only_reads() };
+    set_server(slot, options.server, options.after);
     _ = use(state, slot, &.{ .deadline_ns = options.deadline_ns });
     slot.phase = .open;
     return @enumFromInt(slot.id);
@@ -156,6 +171,7 @@ pub fn end(state: *State, id: Transaction, kind: TransactionEnd, options: *const
     slot.token = options.token;
     slot.deadline_ns = options.deadline_ns;
     slot.request = .{ .kind = if (kind == .commit) .commit else .rollback, .is_in_transaction = true };
+    slot.wants_position = options.wants_position and kind == .commit;
     slot.phase = .ending;
     slot.span.submitted_ns = state.now.monotonic_ns;
     const transaction = &slot.transaction;
@@ -163,7 +179,7 @@ pub fn end(state: *State, id: Transaction, kind: TransactionEnd, options: *const
     if (transaction.loss) |cause| {
         state.end_request(index, if (kind == .commit) cause else null, .not_committed);
     } else if (slot.connection == null and transaction.waiting.is_empty()) {
-        end_unheard(state, slot, kind);
+        end_unheard(state, slot);
     } else {
         state.deadline_ns = @min(state.deadline_ns, slot.deadline_ns);
     }
@@ -171,10 +187,10 @@ pub fn end(state: *State, id: Transaction, kind: TransactionEnd, options: *const
 }
 
 /// Ends a transaction that the server never heard of. Nothing can be wrong but a statement that did not run.
-fn end_unheard(state: *State, slot: *RequestSlot, kind: TransactionEnd) void {
+pub fn end_unheard(state: *State, slot: *RequestSlot) void {
     const index = RequestSlot.index_of(slot.id);
     if (slot.transaction.is_queued) stop.leave_queue(state, slot);
-    if (kind == .rollback) return state.end_request(index, null, .not_committed);
+    if (slot.request.kind == .rollback) return state.end_request(index, null, .not_committed);
     if (slot.transaction.is_spoiled) return state.end_request(index, .transaction_aborted, .not_committed);
     state.end_request(index, null, .committed);
 }

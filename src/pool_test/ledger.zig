@@ -26,6 +26,11 @@ pub const Request = struct {
     selects: usize = 0,
     rows: usize = 0,
     is_slow_select: bool = false,
+    /// Whether it asks how much of the log the server sees, which must be `after` at least, and what came.
+    asks_place: bool = false,
+    after: ?pool_module.Position = null,
+    place: ?u64 = null,
+    wants_position: bool = false,
     /// A COPY from the client: which one, what the program gave, and whether it said that this was all.
     copy: ?usize = null,
     given: usize = 0,
@@ -60,6 +65,7 @@ pub const Transaction = struct {
     state: enum { open, committing, rolled_back } = .open,
     /// Its deadline, until the program ends it. The end has one of its own.
     stops_at_ns: u64,
+    after: ?pool_module.Position = null,
 };
 
 pub const Ledger = struct {
@@ -68,6 +74,8 @@ pub const Ledger = struct {
     transactions: [limits.program_transactions_max]Transaction = undefined,
     transactions_count: usize = 0,
     write_owners: [fixtures.changes_count]?usize = @splat(null),
+    /// The last place in the log that the program heard of.
+    position: ?pool_module.Position = null,
     /// Changes with each event, so two runs of one seed can be compared.
     trace: u64 = 0,
 
@@ -137,6 +145,7 @@ pub const Ledger = struct {
         switch (event.kind) {
             .rows => |rows| {
                 try testing.expect(request.stops_at_ns > now_ns);
+                if (request.asks_place) return see_place(request, rows, database);
                 request.rows += try count_rows(rows);
             },
             .copy_data => |reader| {
@@ -161,6 +170,7 @@ pub const Ledger = struct {
             .copy_writable => try testing.expect(request.stops_at_ns > now_ns and request.copy != null and !request.is_finished),
             .done => |*done| {
                 request.final = .{ .cause = null, .outcome = done.outcome, .at_ns = now_ns };
+                if (done.position) |position| try self.check_position(request, position, database);
                 if (request.copy == null) return;
                 try testing.expect(request.is_finished);
                 try testing.expectEqual(request.given, done.rows_affected);
@@ -170,6 +180,27 @@ pub const Ledger = struct {
                 if (failed.server) |*server| try testing.expect(server.message.len > 0);
             },
         }
+    }
+
+    /// A read sees each change that it asks for, whatever server has it.
+    fn see_place(request: *Request, rows: *pool_module.Rows, database: *const sim.Database) !void {
+        try testing.expectEqual(null, request.place);
+        const place: u64 = @intCast((try rows.next(fixtures.SelectPlace)).?.place);
+        try testing.expect(place <= database.position);
+        if (request.after) |after| try testing.expect(place >= @intFromEnum(after));
+        request.place = place;
+    }
+
+    /// The changes of a request are before the position that it comes with.
+    fn check_position(self: *Ledger, request: *const Request, position: pool_module.Position, database: *const sim.Database) !void {
+        const place = @intFromEnum(position);
+        try testing.expect(request.wants_position and place <= database.position);
+        for (self.all_requests()) |*other| {
+            const is_same = if (request.is_end) other.transaction == request.transaction else other == request;
+            if (!is_same) continue;
+            for (other.writes[0..other.writes_count]) |write| try testing.expect(database.committed_at[write] <= place);
+        }
+        self.position = position;
     }
 
     fn know(request: *Request, database: *const sim.Database, now_ns: u64) !void {
@@ -233,6 +264,7 @@ pub const Ledger = struct {
         const all = request.selects * fixtures.rows_count;
         try testing.expect(request.rows <= all);
         if (final.cause == null) try testing.expectEqual(all, request.rows);
+        if (final.cause == null) try testing.expectEqual(request.asks_place, request.place != null);
     }
 
     fn check_claim(request: *const Request, outcome: core.Outcome, database: *const sim.Database) !void {

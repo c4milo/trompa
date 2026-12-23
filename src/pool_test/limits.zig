@@ -1,7 +1,7 @@
 //! The bounds of the tests of a pool.
 
 /// The sessions of the simulated servers at one time: those of the pool, and those that it left and that still run.
-pub const sessions_max: usize = 12;
+pub const sessions_max: usize = 20;
 
 /// The connections of the largest pool of a test, those with a cancel too.
 pub const sockets_max: usize = 8;

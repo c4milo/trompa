@@ -60,7 +60,8 @@ pub const Tls = union(enum) {
 
 /// Each slice stays where it is until the pool has closed, but for the password, which the pool copies.
 pub const Config = struct {
-    /// The pool stays with the one that works, and tries the next one when it fails.
+    /// The pool stays with the one that works, and tries the next one when it fails. A connection to a replica takes each
+    /// endpoint that is one. So each replica needs an endpoint of its own.
     endpoints: []const Endpoint,
     user: []const u8,
     /// Null for the database that has the name of the user.
@@ -71,6 +72,8 @@ pub const Config = struct {
     tls_start: tls.Start = .request,
     /// Which servers the pool takes. A primary is one that takes writes.
     require: enum { primary, any } = .primary,
+    /// Who answers a request for a replica while no replica works. `wait` keeps it until one works or until its deadline.
+    without_replica: enum { use_primary, wait } = .use_primary,
     protocol_min: enum(u32) { v3_0 = 0x0003_0000, v3_2 = 0x0003_0002 } = .v3_0,
     /// The server ends a statement that takes longer, also when this program has died. Zero sets no limit.
     statement_timeout_ms: u32 = constants.statement_timeout_ms_default,
@@ -99,6 +102,12 @@ pub const Config = struct {
             },
             .token => if (self.tls == .cleartext) return error.TokenNeedsTls,
         }
+    }
+
+    /// The same, for a pool that has `count` connections to replicas.
+    pub fn check_replicas(self: *const Config, count: usize) InitError!void {
+        if (count > 0 and self.require == .any) return error.ReplicaNeedsPrimary;
+        if (count == 0 and self.without_replica == .wait) return error.MissingReplicaConnections;
     }
 
     fn check_texts(self: *const Config) InitError!void {
@@ -150,6 +159,10 @@ pub const InitError = error{
     PasswordTooLong,
     /// `Config.auth` is `token`, and `Config.tls` is `cleartext`.
     TokenNeedsTls,
+    /// The pool has connections to replicas, and `Config.require` is `any`, so that it does not know a primary.
+    ReplicaNeedsPrimary,
+    /// `Config.without_replica` is `wait`, and the pool has no connection to a replica.
+    MissingReplicaConnections,
 };
 
 // Tests.
@@ -187,6 +200,19 @@ test "a configuration that cannot work is refused" {
         @field(config, case[0]) = case[1];
         try testing.expectError(case[2], config.check());
     }
+}
+
+test "a pool with replicas knows its primary, and one without them waits for none" {
+    var config = cleartext(&.{});
+    try config.check_replicas(0);
+    try config.check_replicas(1);
+    config.require = .any;
+    try config.check_replicas(0);
+    try testing.expectError(error.ReplicaNeedsPrimary, config.check_replicas(1));
+    config.require = .primary;
+    config.without_replica = .wait;
+    try config.check_replicas(1);
+    try testing.expectError(error.MissingReplicaConnections, config.check_replicas(0));
 }
 
 test "an endpoint that is an address must say the name of its certificate" {

@@ -3,6 +3,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const connection = @import("connection");
+const core = @import("core");
 const scram = @import("scram");
 const tls = @import("tls");
 const config = @import("config.zig");
@@ -69,12 +70,19 @@ pub const ConnectCause = enum {
     ended,
     /// The server is a standby, or its sessions only read.
     not_primary,
+    /// The connection is for a replica, and the server is no standby.
+    not_replica,
 };
 
 /// An event that waits for the program. `order` is its place among all events of the pool.
 pub const Stash = struct { event: event.Event, request: Index, is_final: bool, order: u64 };
 
+/// A request that did what it was for, and that waits for the server's position.
+pub const Held = struct { request: Index, outcome: core.Outcome, rows_affected: u64 };
+
 pub const ConnectionSlot = struct {
+    /// Which server the connection is for. One that carries a cancel goes where the canceled one is.
+    role: event.ServerRole = .primary,
     phase: enum { closed, resolving, connecting, open, closing } = .closed,
     connection: Connection = undefined,
     session: tls.Session = undefined,
@@ -98,7 +106,7 @@ pub const ConnectionSlot = struct {
     addresses: [limits.addresses_max]config.Address = undefined,
     address_count: u8 = 0,
     address: u8 = 0,
-    /// The round of `Reconnect` in which it started.
+    /// The round of `Reconnect`, or of the endpoint in `ReplicaChoice`, in which it started.
     round: u32 = 0,
     /// The one of `Credential` in which it logged in.
     credential_generation: u32 = 0,
@@ -148,6 +156,13 @@ pub const ConnectionSlot = struct {
     /// Whether the program called `more` before it let go of the rows.
     wants_more: bool = false,
 
+    // The position.
+    /// The place in the log that the server told last, in answer to a request of the pool. Null: it did not say it.
+    position: ?core.Position = null,
+    /// Whether the server did not show that it has what the running request must see. The program hears nothing of it.
+    is_behind: bool = false,
+    held: ?Held = null,
+
     // The cancel.
     /// When the connection closes, because a request that was stopped has not ended.
     stop_at_ns: u64 = never,
@@ -176,8 +191,15 @@ pub const ConnectionSlot = struct {
 
     /// Makes the slot ready for its next connection.
     pub fn reset(self: *ConnectionSlot) void {
-        assert(self.is_free() and self.room == null and self.running_count == 0 and self.transaction == null);
+        assert(self.is_free() and self.room == null and self.running_count == 0 and self.transaction == null and self.held == null);
+        const role = self.role;
         self.* = .init(self.input, self.output);
+        self.role = role;
+    }
+
+    /// Whether a replica answers here. A server that became the primary is none.
+    pub fn has_replica(self: *const ConnectionSlot) bool {
+        return self.phase == .open and self.is_ready and self.role == .replica and self.connection.settings.is_standby;
     }
 
     pub fn current_address(self: *const ConnectionSlot) config.Address {

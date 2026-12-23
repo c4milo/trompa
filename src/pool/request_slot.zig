@@ -37,6 +37,11 @@ pub const RequestSlot = struct {
     token: u64 = 0,
     deadline_ns: u64 = never,
     flow: event.Flow = .automatic,
+    /// The server that the request or the transaction is for. It says which queue holds the slot.
+    server: event.ServerRole = .primary,
+    /// What a replica must have before it answers. Null once that is known, and for the primary.
+    after: ?core.Position = null,
+    wants_position: bool = false,
     request: connection.Request = undefined,
     parts: [connection.limits.batch_statements_max]connection.Part = undefined,
     /// The parameters, the text of SQL that is known only at run time, or the BEGIN of a transaction.
@@ -91,6 +96,12 @@ pub const RequestSlot = struct {
         assert(self.id >> index_bits != 0);
     }
 
+    /// The primary answers. It has each change.
+    pub fn use_primary(self: *RequestSlot) void {
+        self.server = .primary;
+        self.after = null;
+    }
+
     pub fn is_transaction(self: *const RequestSlot) bool {
         return self.phase == .open or self.phase == .ending;
     }
@@ -112,6 +123,15 @@ pub const List = struct {
         slot.previous = self.last;
         if (self.last) |last| slots[last].next = index else self.first = index;
         self.last = index;
+    }
+
+    /// Puts the slot before all others.
+    pub fn push_first(self: *List, slots: []RequestSlot, index: Index) void {
+        const slot = &slots[index];
+        assert(slot.previous == null and slot.next == null and self.first != index);
+        slot.next = self.first;
+        if (self.first) |first| slots[first].previous = index else self.last = index;
+        self.first = index;
     }
 
     pub fn remove(self: *List, slots: []RequestSlot, index: Index) void {
@@ -172,6 +192,8 @@ test "a list keeps its order when a slot leaves it at any place" {
         for (rest) |index| try testing.expectEqual(index, list.pop(&slots));
         try testing.expectEqual(@as(Index, @intCast(left)), list.pop(&slots));
         try testing.expect(list.is_empty() and list.pop(&slots) == null);
+        for (0..tested_slots) |index| list.push_first(&slots, @intCast(index));
+        try expect_list(&slots, &list, &.{ 3, 2, 1, 0 });
     }
 }
 

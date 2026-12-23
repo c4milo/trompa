@@ -1,4 +1,5 @@
-//! Which endpoint the pool tries next, and when (docs/design.md §9, "Reconnect" and "Failover").
+//! Which endpoint the pool tries next for its connections to the primary, and when (docs/design.md §9, "Reconnect" and
+//! "Failover"). `replica_choice.zig` is for those to the replicas.
 const std = @import("std");
 const assert = std.debug.assert;
 const limits = @import("limits.zig");
@@ -38,12 +39,17 @@ pub const Reconnect = struct {
     }
 
     fn wait(self: *Reconnect, doublings: u32, random: u64, now_ns: u64) void {
-        assert(self.wait_ns_min > 0 and self.wait_ns_min <= self.wait_ns_max);
-        var bound_ns = self.wait_ns_min;
-        for (0..@min(doublings, limits.backoff_doublings_max)) |_| bound_ns = @min(bound_ns +| bound_ns, self.wait_ns_max);
-        self.retry_at_ns = @max(self.retry_at_ns, now_ns +| 1 +| random % bound_ns);
+        self.retry_at_ns = @max(self.retry_at_ns, next_try(self.wait_ns_min, self.wait_ns_max, doublings, random, now_ns));
     }
 };
+
+/// The time of the next try. Its wait is random, up to a bound that doubles from `wait_ns_min` to `wait_ns_max`.
+pub fn next_try(wait_ns_min: u64, wait_ns_max: u64, doublings: u32, random: u64, now_ns: u64) u64 {
+    assert(wait_ns_min > 0 and wait_ns_min <= wait_ns_max);
+    var bound_ns = wait_ns_min;
+    for (0..@min(doublings, limits.backoff_doublings_max)) |_| bound_ns = @min(bound_ns +| bound_ns, wait_ns_max);
+    return now_ns +| 1 +| random % bound_ns;
+}
 
 // Tests.
 

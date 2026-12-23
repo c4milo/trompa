@@ -1,10 +1,14 @@
 //! What must be true of each span and of the order of a pool's log (docs/design.md §4, "Logs and traces").
 const std = @import("std");
 const testing = std.testing;
+const core = @import("core");
 const pool_module = @import("pool");
 const limits = @import("limits.zig");
 const LogEntry = pool_module.LogEntry;
 const Span = pool_module.Span;
+
+/// `no_active_sql_transaction`: "there is no transaction in progress".
+const no_transaction = core.SqlState.from_text("25P01").?;
 
 /// The log of a pool, whose program takes each entry before the queue is full.
 pub const LogCheck = struct {
@@ -45,7 +49,11 @@ pub const LogCheck = struct {
                 self.refused_logins += @intFromBool(is_refusal(entry));
             },
             .cancel_sent, .cancel_failed => try testing.expectEqual(session.*.?, entry.process_id),
-            .notice => if (session.*) |process_id| try testing.expectEqual(process_id, entry.process_id),
+            .notice => {
+                if (session.*) |process_id| try testing.expectEqual(process_id, entry.process_id);
+                // The pool sent the end of a transaction that it did not begin.
+                try testing.expect(entry.server.?.sqlstate != no_transaction);
+            },
         }
         if (self.count < self.entries.len) self.entries[self.count] = entry.*;
         self.count = @min(self.count + 1, self.entries.len);

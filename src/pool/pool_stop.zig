@@ -77,7 +77,7 @@ pub fn stop_request(state: *State, index: Index, cause: core.Cause) void {
 
 /// Takes the slot out of the list that it waits in.
 pub fn leave_queue(state: *State, slot: *RequestSlot) void {
-    const others = if (slot.channel == null) &state.queue else &state.commands;
+    const others = if (slot.channel == null) state.queue_of(slot.server) else &state.commands;
     const list = if (slot.waits_in) |owner| &state.memory.requests[owner].transaction.waiting else others;
     list.remove(state.memory.requests, RequestSlot.index_of(slot.id));
     slot.waits_in = null;
@@ -113,7 +113,8 @@ pub fn lose_transaction(state: *State, owner: *RequestSlot, cause: core.Cause) v
     if (owner.connection) |index| {
         const connection = &state.memory.connections[index];
         connection.transaction = null;
-        connection.owes_rollback = true;
+        // The server can still hear nothing of the transaction, while a replica says where it is.
+        connection.owes_rollback = owner.transaction.is_begun;
         owner.connection = null;
     }
     if (owner.phase == .ending) state.end_request(RequestSlot.index_of(owner.id), cause, .not_committed);

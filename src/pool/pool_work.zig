@@ -9,6 +9,7 @@ const event_module = @import("event.zig");
 const limits = @import("limits.zig");
 const listen = @import("pool_listen.zig");
 const pool_log = @import("pool_log.zig");
+const position = @import("pool_position.zig");
 const request_slot = @import("request_slot.zig");
 const stop = @import("pool_stop.zig");
 const ConnectionSlot = connection_slot.ConnectionSlot;
@@ -24,7 +25,7 @@ const rollback: connection_module.Request = .{ .kind = .rollback, .is_in_transac
 /// Whether nothing runs on the connection, and nothing can still hit what runs next. So it can take a request from
 /// the queue.
 pub fn is_available(slot: *const ConnectionSlot) bool {
-    return can_work(slot) and slot.transaction == null and slot.own == .none and slot.running_count == 0;
+    return can_work(slot) and slot.transaction == null and slot.own == .none and slot.running_count == 0 and slot.connection.is_idle();
 }
 
 /// Whether the connection can take one more request of its own transaction. A cancel that is on its way could
@@ -52,8 +53,9 @@ fn give_work(state: *State, index: u8) void {
     const slot = &state.memory.connections[index];
     assert(!slot.owes_rollback and slot.connection.is_idle());
     const now_ns = state.now.monotonic_ns;
+    slot.is_retired = slot.is_retired or connect.is_promoted(slot);
     if (slot.is_retired or now_ns >= slot.retire_at_ns) return slot.close(.closed, now_ns);
-    const request = state.queue.pop(state.memory.requests) orelse return probe_idle(state, slot);
+    const request = state.queue_of(slot.role).pop(state.memory.requests) orelse return probe_idle(state, slot);
     const next = &state.memory.requests[request];
     next.connection = index;
     if (next.is_transaction()) {
@@ -64,7 +66,10 @@ fn give_work(state: *State, index: u8) void {
     next.phase = .sent;
     pool_log.on_sent(state, index, next);
     start_running(slot, &.{request}, false);
+    // Each has a transaction of its own, so the request sees what the server had when it said its position.
+    if (next.after != null) slot.connection.submit(&position.request);
     slot.connection.submit(&next.request);
+    if (next.wants_position) slot.connection.submit(&position.request);
 }
 
 /// Asks the server for an answer when the connection had nothing to do for some time.
@@ -79,6 +84,7 @@ fn start_running(slot: *ConnectionSlot, requests: []const Index, is_bundle: bool
     slot.running_count = @intCast(requests.len);
     slot.ended_count = 0;
     slot.is_bundle = is_bundle;
+    slot.is_behind = false;
 }
 
 /// Submits a request of the pool, which must end in `wait_ns`.
@@ -93,6 +99,10 @@ pub fn submit_own(state: *State, slot: *ConnectionSlot, own: @FieldType(Connecti
 fn serve_transaction(state: *State, index: u8, owner: Index) void {
     const slot = &state.memory.connections[index];
     const transaction = &state.memory.requests[owner].transaction;
+    if (state.memory.requests[owner].after != null) {
+        if (slot.connection.is_idle()) position.ask(state, slot);
+        return;
+    }
     if (slot.running_count == 0 and !transaction.waiting.is_empty()) submit_bundle(state, index, owner);
     const is_end_due = state.memory.requests[owner].phase == .ending and transaction.waiting.is_empty();
     if (!is_end_due or slot.is_end_sent) return;
@@ -101,6 +111,7 @@ fn serve_transaction(state: *State, index: u8, owner: Index) void {
     pool_log.on_sent(state, index, &state.memory.requests[owner]);
     if (transaction.is_spoiled) slot.connection.spoil();
     slot.connection.submit(&state.memory.requests[owner].request);
+    if (state.memory.requests[owner].wants_position) slot.connection.submit(&position.request);
 }
 
 /// The statements share one Sync. So when BEGIN or one of them fails, the server runs none of those behind it. A COPY
@@ -176,10 +187,11 @@ fn on_event(state: *State, index: u8, event: *const connection_module.Event) voi
 
 fn on_rows(state: *State, index: u8, rows: *const connection_module.Rows) void {
     const slot = &state.memory.connections[index];
+    if (slot.connection.oldest().?.reads_position) return position.on_rows(slot, rows);
     const request = slot.running[if (slot.is_bundle) rows.part else 0];
     const running = &state.memory.requests[request];
     pool_log.on_answer(state, running);
-    if (running.stop != null) {
+    if (running.stop != null or slot.is_behind) {
         running.has_lost_rows = true;
         return;
     }
@@ -250,7 +262,9 @@ pub fn give_end(state: *State, index: u8, request: Index, kind: Event.Kind) void
 
 fn on_ended(state: *State, index: u8, ended: *const connection_module.Ended) void {
     const slot = &state.memory.connections[index];
-    if (slot.own != .none) {
+    if (ended.request.reads_position) {
+        position.on_ended(state, index, ended);
+    } else if (slot.own != .none) {
         const own = slot.own;
         slot.own = .none;
         switch (own) {
@@ -271,6 +285,7 @@ fn on_ended(state: *State, index: u8, ended: *const connection_module.Ended) voi
     if (slot.is_end_sent and state.memory.requests[slot.transaction.?].stop != null) return;
     slot.stop_at_ns = never;
     slot.idle_since_ns = state.now.monotonic_ns;
+    position.limit_wait(state, slot);
 }
 
 /// The end of one request, or of the statements of a transaction that have none of their own.
@@ -281,8 +296,9 @@ fn end_running(state: *State, index: u8, ended: *const connection_module.Ended) 
     slot.running_count = 0;
     slot.ended_count = 0;
     retire_standby(state, slot, ended);
+    if (slot.is_behind and position.ask_primary(state, slot, running[0], ended)) return;
     if (failed < running.len) hear_end(state, slot, &state.memory.requests[running[failed]], ended);
-    if (failed < running.len) give_end(state, index, running[failed], kind_of(&state.memory.requests[running[failed]], ended));
+    if (failed < running.len) give_last(state, index, running[failed], ended);
     // A COPY of a transaction is no bundle, but the statements behind it end with it too.
     if (slot.is_bundle or slot.transaction != null) if (ended.cause) |cause| end_bundle(state, slot, running, failed, cause, ended.outcome);
 }
@@ -299,6 +315,12 @@ fn end_bundle(state: *State, slot: *ConnectionSlot, running: []const Index, fail
     if (!is_lost) stop.spoil(state, &state.memory.requests[owner]);
 }
 
+/// The end of a request comes now, or once the position is there that the program asked for.
+fn give_last(state: *State, index: u8, request: Index, ended: *const connection_module.Ended) void {
+    const kind = kind_of(&state.memory.requests[request], ended);
+    if (!position.hold(&state.memory.connections[index], request, &kind)) give_end(state, index, request, kind);
+}
+
 fn end_transaction(state: *State, index: u8, ended: *const connection_module.Ended) void {
     const slot = &state.memory.connections[index];
     assert(slot.is_end_sent);
@@ -306,9 +328,8 @@ fn end_transaction(state: *State, index: u8, ended: *const connection_module.End
     const transaction = &state.memory.requests[owner];
     slot.is_end_sent = false;
     slot.transaction = null;
-    transaction.connection = null;
     hear_end(state, slot, transaction, ended);
-    if (!transaction.transaction.is_silent) return give_end(state, index, owner, kind_of(transaction, ended));
+    if (!transaction.transaction.is_silent) return give_last(state, index, owner, ended);
     transaction.phase = .ended;
     state.free(owner);
 }
@@ -324,9 +345,10 @@ fn kind_of(request: *const RequestSlot, ended: *const connection_module.Ended) E
     return .{ .failed = .{ .cause = cause_of(request, cause, ended), .outcome = ended.outcome, .server = if (ended.server) |server| server else null, .span = &request.span } };
 }
 
-/// The server ended the request before the pool could stop it, but the program does not have all rows.
+/// The server ended the request before the pool could stop it, but the program does not have all rows. When the pool did not
+/// stop it, a replica was behind, and it became a primary before the end: another server cannot run the request again.
 fn cause_of_lost_rows(request: *const RequestSlot) ?core.Cause {
-    return if (request.has_lost_rows) request.stop.? else null;
+    return if (request.has_lost_rows) request.stop orelse .connection else null;
 }
 
 /// A request that the pool stopped fails for that reason, unless the server had another one.
@@ -342,7 +364,7 @@ fn cause_of(request: *const RequestSlot, cause: core.Cause, ended: *const connec
 /// A primary that became a standby refuses each write. The pool then looks for the new primary.
 pub fn retire_standby(state: *State, slot: *ConnectionSlot, ended: *const connection_module.Ended) void {
     const server = if (ended.server) |*server| server else return;
-    if (server.sqlstate != .read_only_sql_transaction or state.config.require != .primary) return;
+    if (server.sqlstate != .read_only_sql_transaction or state.config.require != .primary or slot.role != .primary) return;
     if (slot.transaction) |owner| if (state.memory.requests[owner].transaction.is_read_only) return;
     slot.is_retired = true;
 }

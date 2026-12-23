@@ -26,6 +26,8 @@ pub const Host = struct {
         mute,
     } = .up,
     options: sim.server.Options = .{},
+    /// How far it has applied the log, while it is a standby. A new one has all of it.
+    applied: u64 = std.math.maxInt(u64),
     /// The connections that the pool tried, and those that the server took.
     attempts: usize = 0,
     connections: usize = 0,
@@ -103,6 +105,8 @@ pub const Network = struct {
     now_ns: u64 = 1,
     sockets: [limits.sockets_max]Socket = @splat(.{}),
     sessions: [limits.sessions_max]Session,
+    /// The host of each session.
+    session_hosts: [limits.sessions_max]usize = undefined,
     last_process_id: u32 = 0,
     /// The operations that started and those that ended, and the times when a server went on.
     steps: usize = 0,
@@ -309,6 +313,8 @@ pub const Network = struct {
         self.last_process_id += 1;
         var options = self.hosts[host].options;
         options.process_id = self.last_process_id;
+        options.applied = &self.hosts[host].applied;
+        self.session_hosts[place] = host;
         try session.init(self.script, &self.database, options, if (self.tls) |*tls| tls else null);
         self.hosts[host].connections += 1;
         self.sockets[index].session = place;
@@ -386,6 +392,19 @@ pub const Network = struct {
         if (has_receive) self.complete(index, .receive, .failed);
         if (has_send) self.complete(index, .send, .failed);
         self.complete(index, .close, .closed);
+    }
+
+    /// The host becomes the primary, also for the sessions that it has.
+    pub fn promote(self: *Network, host: usize) void {
+        self.hosts[host].options.is_standby = false;
+        for (&self.sessions, &self.session_hosts) |*session, session_host| {
+            if (session.is_used and session_host == host) session.server.promote();
+        }
+    }
+
+    /// The sessions of one host are gone.
+    pub fn crash_host(self: *Network, host: usize) void {
+        for (&self.sessions, &self.session_hosts) |*session, session_host| if (session.is_used and session_host == host) session.crash();
     }
 
     /// Each server is gone at once, and starts again.
