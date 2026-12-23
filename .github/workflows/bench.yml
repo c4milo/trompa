@@ -19,6 +19,10 @@ on:
         description: "Measure for one second each, to see that everything works"
         type: boolean
         default: false
+      only:
+        description: "Arguments of compare.py for a part of the comparison, such as: --only trompa --only libpq --panel one"
+        type: string
+        default: ""
       run:
         description: "Measure nothing, and take the results of this earlier run"
         type: string
@@ -66,8 +70,10 @@ jobs:
       - name: Build the programs, and run them in turns
         env:
           QUICK: ${{ inputs.quick && '--quick' || '' }}
+          ONLY: ${{ inputs.only }}
         run: |
-          python3 bench/competitors/compare.py --build $QUICK /usr/lib/postgresql/18/bin "results-${{ matrix.machine }}.json"
+          # shellcheck disable=SC2086 # Each word is an argument.
+          python3 bench/competitors/compare.py --build $QUICK $ONLY /usr/lib/postgresql/18/bin "results-${{ matrix.machine }}.json"
           # The log is there for a reader who cannot open the artifact.
           python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin)))' < "results-${{ matrix.machine }}.json"
       - uses: actions/upload-artifact@v7
@@ -79,7 +85,7 @@ jobs:
     name: bench/competitors/publish.py
     needs: compare
     # `compare` does not run when the results are of an earlier run, and this job then runs all the same.
-    if: ${{ !failure() && !cancelled() }}
+    if: ${{ !failure() && !cancelled() && !inputs.only }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:

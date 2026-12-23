@@ -12,13 +12,14 @@ import argparse
 import json
 import os
 import platform
+import resource
 import socket
 import statistics
 import subprocess
 import tempfile
 
 import libraries as libraries_module
-from libraries import LIBRARIES, OUTPUT
+from libraries import LIBRARIES, OUTPUT, TROMPA, VARIANTS
 from server import Server
 
 CONNECTIONS = 16
@@ -48,7 +49,7 @@ class Comparison:
     def __init__(self, server, options):
         self.server = server
         self.options = options
-        self.libraries = [library for library in LIBRARIES if not options.only or library.name in options.only]
+        self.libraries = chosen(options.only)
         # What moves the bytes of trompa's program: io_uring or epoll.
         self.backend = None
 
@@ -72,12 +73,17 @@ class Comparison:
         if work == "copy":
             self.server.empty_copied()
         command = ["taskset", "-c", CLIENT_CORE, *library.command, "closed", work, str(CONNECTIONS), str(self.options.seconds)]
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
         try:
             done = subprocess.run(command, env=self.server.environment(is_secure), stdout=subprocess.PIPE, text=True, timeout=RUN_SECONDS_MAX, check=True)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             raise SystemExit(f"{library.name} failed at {work}, TLS {is_secure}: {error}\nThe end of the server's log:\n{self.server.log_end()}") from error
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
         self.server.wait_until_idle()
         result = json.loads(done.stdout)
+        # The rest is the kernel's work for the program. The program's start is in the share, and it is short.
+        used = [getattr(after, name) - getattr(before, name) for name in ("ru_utime", "ru_stime")]
+        result["user_share"] = used[0] / sum(used)
         if result["statements"] == 0:
             raise SystemExit(f"{library.name} ran nothing at {work}")
         if work == "copy":
@@ -124,6 +130,17 @@ class Comparison:
         return json.loads(output) | {"cpu_seconds": busy_seconds}
 
 
+def chosen(names):
+    """The libraries of these names, or all of them."""
+    if not names:
+        return LIBRARIES
+    known = {library.name: library for library in [*LIBRARIES, *VARIANTS]}
+    unknown = [name for name in names if name not in known]
+    if unknown:
+        raise SystemExit(f"no library has the name {', '.join(unknown)}")
+    return [known[name] for name in names]
+
+
 def holds(run):
     """Whether each answer came, and the 99th percentile is under the bound."""
     return run["answered"] == run["planned"] and run["p99_ns"] < P99_NS_MAX
@@ -152,15 +169,18 @@ def main():
     parser.add_argument("--latency-rounds", type=int, default=3, help="the runs of each library at each rate")
     parser.add_argument("--seconds", type=int, default=3, help="the time of each run")
     parser.add_argument("--quick", action="store_true", help="one round of one second")
-    parser.add_argument("--only", action="append", help="a library to run; repeat it for more")
+    parser.add_argument("--only", action="append", help="a library to run; repeat it for more. trompa-epoll is trompa without io_uring")
     parser.add_argument("--panel", action="append", help="a panel to measure: one, batch, many, copy or one_tls")
+    parser.add_argument("--no-latency", action="store_true", help="measure the throughput alone")
     options = parser.parse_args()
     if options.quick:
         options.rounds = options.latency_rounds = options.seconds = 1
 
     print(f"{processor()}, Linux {platform.release()}", flush=True)
     if options.build:
-        libraries_module.build(LIBRARIES)
+        # The load generator is built with trompa.
+        named = chosen(options.only)
+        libraries_module.build([library for library in LIBRARIES if library.name == TROMPA or library in named])
     with tempfile.TemporaryDirectory(prefix="bench") as directory:
         server = Server(options.programs, directory)
         comparison = Comparison(server, options)
@@ -178,9 +198,10 @@ def main():
             }
             results["backend"] = comparison.backend
             print_table(results)
-            server.stop()
-            server.start(SERVER_CORES["latency"])
-            results["latency"] = comparison.measure_latency()
+            if not options.no_latency:
+                server.stop()
+                server.start(SERVER_CORES["latency"])
+                results["latency"] = comparison.measure_latency()
         finally:
             server.stop()
     with open(options.output, "w") as file:
@@ -193,7 +214,8 @@ def print_table(results):
             rate = statistics.median(part["statements"] / part["wall_ns"] * 1e9 for part in parts)
             cost = statistics.median(part["cpu_us"] / part["statements"] for part in parts)
             share = statistics.median(part["cpu_us"] * 1000 / part["wall_ns"] for part in parts)
-            print(f"{panel:8} {name:15} {rate:10,.0f} a second {cost:8.2f} µs of CPU each, core {share:.0%}")
+            own = statistics.median(part["user_share"] for part in parts)
+            print(f"{panel:8} {name:15} {rate:10,.0f} a second {cost:8.2f} µs of CPU each, {own:.0%} of it in user space, core {share:.0%}")
 
 
 if __name__ == "__main__":

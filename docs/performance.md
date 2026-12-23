@@ -88,7 +88,11 @@ python3 bench/competitors/chart.py charts results.json
 ```
 
 It takes about 45 minutes. `--quick` takes about 5, and shows only that everything works. `--only` and `--panel` choose
-a library and a kind of work.
+a library and a kind of work, and `--no-latency` leaves out the latency. `--only trompa-epoll` runs trompa on epoll, to
+show what io_uring is worth.
+
+The table that it prints says how much of the CPU time is in user space. The rest is the kernel's work, such as the
+network. The library changes the first part, and the count of its calls into the kernel changes the second one.
 
 `chart.py` takes the results of more than one machine. With `--previous <file>`, the results of an earlier release, it
 also shows what changed.
@@ -111,7 +115,13 @@ A change since the release before is shown like this:
 - Two processors do not compare, and neither do two ways to measure. When the processor or the method is another one,
   the chart shows no change. `METHOD` in `compare.py` numbers the method, and a change of what is measured raises it.
 
-By hand, `readme` shows the charts of `main` in the README, and `run` draws the results of an earlier run again:
+By hand, `only` measures a part, with the arguments of `compare.py`:
+
+```bash
+gh workflow run bench.yml -f only="--only trompa --only libpq --panel one --no-latency"
+```
+
+`readme` shows the charts of `main` in the README, and `run` draws the results of an earlier run again:
 
 ```bash
 gh workflow run bench.yml -f run=<number of the run> -f readme=true
@@ -124,9 +134,10 @@ on a cloud x86-64 machine:
 
 | Work | Time | Instructions |
 | --- | --- | --- |
-| A statement with one row of four columns | 0.45 µs | 7,548 |
-| A statement with 100 rows | 2.6 µs | 41,258 |
-| A transaction of two statements | 1.4 µs | 22,834 |
+| A statement with one row of four columns | 0.45 µs | 7,579 |
+| A statement with 100 rows | 2.6 µs | 41,289 |
+| A transaction of two statements | 1.4 µs | 22,797 |
+| A load of 500 rows of five columns | 6.5 µs | 159,771 |
 
 `zig build bench` measures them on your machine. CI fails when a count of instructions moves by 2%.
 [Section 12 of the design](design.md#12-named-limits-and-memory) has the whole table.

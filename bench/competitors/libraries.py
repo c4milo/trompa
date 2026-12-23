@@ -83,6 +83,13 @@ LIBRARIES = [
 ]
 
 
+# Other ways to run a library. Only `--only` names them, and no chart shows them.
+VARIANTS = [
+    # rotor takes io_uring where the kernel has it. This shows what that choice is worth.
+    Library("trompa-epoll", [], ["env", "ROTOR_BACKEND=epoll", os.path.join(OUTPUT, "bin", "trompa_client")], trompa_version),
+]
+
+
 def build(libraries):
     shutil.rmtree(SOURCE, ignore_errors=True)
     shutil.copytree(HERE, SOURCE)
