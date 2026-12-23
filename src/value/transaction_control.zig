@@ -22,6 +22,12 @@ pub fn controls_transaction(sql: []const u8) bool {
     return !std.ascii.eqlIgnoreCase(target, "TO");
 }
 
+/// Whether the first command of `sql` is `command`, such as `COPY`.
+pub fn starts_with_command(sql: []const u8, command: []const u8) bool {
+    var words: Words = .{ .sql = sql };
+    return std.ascii.eqlIgnoreCase(words.next(), command);
+}
+
 fn is_one_of(word: []const u8, list: []const []const u8) bool {
     for (list) |item| {
         if (std.ascii.eqlIgnoreCase(word, item)) return true;
@@ -152,5 +158,14 @@ test "other SQL is left alone" {
     for (texts) |text| {
         errdefer std.debug.print("{s}\n", .{text});
         try testing.expect(!controls_transaction(text));
+    }
+}
+
+test "the first command of the SQL is found behind blanks and comments" {
+    for ([_][]const u8{ "COPY a FROM STDIN", " -- a line\n/* a comment */ copy a TO STDOUT", ";Copy" }) |sql| {
+        try testing.expect(starts_with_command(sql, "COPY"));
+    }
+    for ([_][]const u8{ "", "SELECT 'COPY'", "COPYING", "-- COPY", "\"COPY\"" }) |sql| {
+        try testing.expect(!starts_with_command(sql, "COPY"));
     }
 }

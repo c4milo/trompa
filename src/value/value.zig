@@ -24,6 +24,7 @@ pub const Time = @import("time.zig").Time;
 pub const Timestamp = @import("timestamp.zig").Timestamp;
 pub const Uuid = @import("uuid.zig").Uuid;
 
+pub const Load = @import("load.zig").Load;
 pub const Statement = statement.Statement;
 pub const Description = statement.Description;
 pub const Field = field.Field;
@@ -31,6 +32,7 @@ pub const column_type_ids = field.column_type_ids;
 pub const read_column = field.read_column;
 pub const TypeId = @import("type_id.zig").TypeId;
 pub const controls_transaction = @import("transaction_control.zig").controls_transaction;
+pub const starts_with_command = @import("transaction_control.zig").starts_with_command;
 pub const Value = @import("dynamic_value.zig").Value;
 pub const ReadError = scalar.ReadError;
 pub const WriteError = scalar.WriteError;
@@ -50,6 +52,7 @@ test {
     _ = @import("dynamic_value.zig");
     _ = @import("field.zig");
     _ = @import("inet.zig");
+    _ = @import("load.zig");
     _ = numeric;
     _ = @import("time.zig");
     _ = @import("timestamp.zig");

@@ -63,7 +63,7 @@ fn check_sql(comptime sql_text: []const u8) void {
 
 /// The fields of a struct of parameters or of columns. It refuses a type that §11 does not list when the
 /// program compiles.
-fn fields_of(
+pub fn fields_of(
     comptime Struct: type,
     comptime part: []const u8,
     comptime type_ids: fn (comptime type) ?[]const TypeId,
@@ -82,9 +82,9 @@ fn fields_of(
 }
 
 fn struct_fields(comptime Struct: type, comptime part: []const u8, comptime count_max: usize) []const std.builtin.Type.StructField {
-    if (@typeInfo(Struct) != .@"struct") @compileError("trompa: a statement takes a struct with one field for each " ++ part);
+    if (@typeInfo(Struct) != .@"struct") @compileError("trompa: a struct has one field for each " ++ part ++ ", and this is none");
     const members = @typeInfo(Struct).@"struct".fields;
-    if (members.len > count_max) @compileError("trompa: a statement has more fields than its limit for each " ++ part);
+    if (members.len > count_max) @compileError("trompa: the struct has more fields than the limit for each " ++ part);
     return members;
 }
 

@@ -1,10 +1,10 @@
-//! Statements that must not compile (docs/design.md §4, "Statements"). Each one is a small file that uses
+//! Statements and loads that must not compile (docs/design.md §4, "Statements"). Each one is a small file that uses
 //! `value`, and the build expects the message of its compile error.
 const std = @import("std");
 
 const Refused = struct {
     name: []const u8,
-    /// What makes the statement.
+    /// What makes the statement or the load.
     statement: []const u8,
     message: []const u8,
 };
@@ -33,17 +33,17 @@ const all = [_]Refused{
     .{
         .name = "no_struct",
         .statement = "value.Statement(\"SELECT $1\", i64, struct {})",
-        .message = "trompa: a statement takes a struct with one field for each parameter",
+        .message = "trompa: a struct has one field for each parameter, and this is none",
     },
     .{
         .name = "too_many_parameters",
         .statement = "value.Statement(\"SELECT 1\", @Tuple(&@as([value.limits.parameters_max + 1]type, @splat(i64))), struct {})",
-        .message = "trompa: a statement has more fields than its limit for each parameter",
+        .message = "trompa: the struct has more fields than the limit for each parameter",
     },
     .{
         .name = "too_many_columns",
         .statement = "value.Statement(\"SELECT 1\", struct {}, @Tuple(&@as([value.limits.columns_max + 1]type, @splat(i64))))",
-        .message = "trompa: a statement has more fields than its limit for each column",
+        .message = "trompa: the struct has more fields than the limit for each column",
     },
     .{
         .name = "no_sql",
@@ -59,6 +59,26 @@ const all = [_]Refused{
         .name = "transaction_control",
         .statement = "value.Statement(\"commit\", struct {}, struct {})",
         .message = "trompa: a statement cannot start or end a transaction; the pool has calls for that",
+    },
+    .{
+        .name = "load_with_no_table",
+        .statement = "value.Load(\"\", struct { id: i64 })",
+        .message = "trompa: a load needs the name of a table",
+    },
+    .{
+        .name = "zero_byte_in_table",
+        .statement = "value.Load(\"items\\x00\", struct { id: i64 })",
+        .message = "trompa: the name of a table holds a zero byte",
+    },
+    .{
+        .name = "load_with_no_column",
+        .statement = "value.Load(\"items\", struct {})",
+        .message = "trompa: a load needs a column",
+    },
+    .{
+        .name = "load_column_type",
+        .statement = "value.Load(\"items\", struct { size: u64 })",
+        .message = "trompa: the column 'size' has the type u64, which docs/design.md §11 does not list",
     },
 };
 
