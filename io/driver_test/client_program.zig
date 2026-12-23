@@ -101,6 +101,15 @@ pub const ClientProgram = struct {
         try self.expect_done(clients, client, .committed);
     }
 
+    /// Runs until the database has the change of a statement, whatever the server has said.
+    pub fn wait_for_commit(self: *ClientProgram, clients: anytype, place: usize) !void {
+        for (0..limits.ticks_max) |_| {
+            if (self.server.database.committed[place] > 0) return;
+            try self.tick(clients);
+        }
+        return error.Stuck;
+    }
+
     pub fn expect_done(self: *ClientProgram, clients: anytype, client: anytype, outcome: trompa.Outcome) !void {
         const event = try self.next(clients, client);
         try testing.expectEqual(outcome, event.kind.done.outcome);

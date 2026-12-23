@@ -82,8 +82,11 @@ test "each kind of request reaches the server" {
     try program.expect_done(clients, &client, .committed);
     _ = try client.submit_batch(.{ .{ fixtures.Insert, .{ .text = "a" } }, .{ fixtures.Insert, .{ .text = "b" } } }, .{});
     try program.expect_done(clients, &client, .committed);
-    _ = try client.submit_script("INSERT standby", .{});
-    try testing.expect((try program.next(clients, &client)).kind != .rows);
+    const waiting = try client.submit_script("INSERT standby", .{});
+    try program.wait_for_commit(clients, fixtures.standby_place);
+    try testing.expect(client.cancel(waiting));
+    const committed = (try program.next(clients, &client)).kind.done;
+    try testing.expect(committed.outcome == .committed and committed.warning != null);
 
     const kept = try client.begin(.{ .isolation = .serializable, .is_read_only = false });
     _ = try client.submit_in(kept, fixtures.Insert, .{ .text = "c" }, .{});
@@ -169,6 +172,7 @@ test "a wait on a loop that has something else fails, and the time is that of th
     var events: [1]rotor.Event = undefined;
     const before_ns = for (0..limits.ticks_max) |_| {
         const tick_starts_ns = client_program.now_ns();
+        loop.wait_until(client.drive());
         const count = try loop.tick(&events, limits.tick_ns_max);
         if (count == 1 and !client.apply(events[0])) break tick_starts_ns;
     } else return error.Stuck;
