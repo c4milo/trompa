@@ -5,6 +5,7 @@ const std = @import("std");
 const connection = @import("connection");
 const core = @import("core");
 const pool = @import("pool");
+const scram = @import("scram");
 const tls_module = @import("tls");
 const value = @import("value");
 
@@ -53,6 +54,15 @@ pub const tls = struct {
     pub const read_anchors = tls_module.read_anchors;
 };
 
+/// What a server stores for a password, for a program that makes roles (docs/design.md §10).
+pub const stored_password = struct {
+    pub const Salt = scram.stored_password.Salt;
+    pub const Options = scram.stored_password.Options;
+    pub const Error = scram.stored_password.Error;
+    pub const text_bytes_max = scram.stored_password.text_bytes_max;
+    pub const write = scram.stored_password.write;
+};
+
 pub const RequestOptions = pool.RequestOptions;
 pub const BeginOptions = pool.BeginOptions;
 pub const CopyOptions = pool.CopyOptions;
@@ -96,7 +106,7 @@ comptime {
 
 test "the root exports each name of docs/design.md §4 that a step has built, and nothing else" {
     const expected = [_][]const u8{
-        "Cause", "Outcome", "ServerError", "SqlState", "Statement", "Load", "Notify", "Value", "Array", "Bytes", "CalendarDay", "Date", "Inet", "Interval", "Json", "Jsonb", "LocalTimestamp", "Numeric", "Time", "Timestamp", "Uuid", "Pool", "PoolOptions", "Config", "ConnectionUrl", "Endpoint", "UnixSocket", "Address", "Auth", "TokenForm", "Tls", "InitError", "PasswordError", "TokenError", "tls", "RequestOptions", "BeginOptions", "CopyOptions", "ListenOptions", "Flow", "Position", "ServerRole", "SubmitError", "ListenError", "Handle", "Transaction", "Event", "Done", "Failure", "Span", "LogEntry", "EndCause", "Severity", "Rows", "RowsError", "CopyWriter", "CopyWriterError", "CopyReader", "Notification", "Status", "ReplicaStatus", "ConnectCause", "ConnectFailure", "Now", "Operation", "OperationId", "Result",
+        "Cause", "Outcome", "ServerError", "SqlState", "Statement", "Load", "Notify", "Value", "Array", "Bytes", "CalendarDay", "Date", "Inet", "Interval", "Json", "Jsonb", "LocalTimestamp", "Numeric", "Time", "Timestamp", "Uuid", "Pool", "PoolOptions", "Config", "ConnectionUrl", "Endpoint", "UnixSocket", "Address", "Auth", "TokenForm", "Tls", "InitError", "PasswordError", "TokenError", "tls", "stored_password", "RequestOptions", "BeginOptions", "CopyOptions", "ListenOptions", "Flow", "Position", "ServerRole", "SubmitError", "ListenError", "Handle", "Transaction", "Event", "Done", "Failure", "Span", "LogEntry", "EndCause", "Severity", "Rows", "RowsError", "CopyWriter", "CopyWriterError", "CopyReader", "Notification", "Status", "ReplicaStatus", "ConnectCause", "ConnectFailure", "Now", "Operation", "OperationId", "Result",
     };
     const declarations = @typeInfo(@This()).@"struct".decls;
     try std.testing.expectEqual(expected.len, declarations.len);

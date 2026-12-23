@@ -301,8 +301,8 @@ Run on 2026-12-22, with `zig build test-sim`. Each one was caught.
 
 ## scram
 
-Run on 2026-12-22, with `zig build test-scram`, and from L21 on with `zig build test-connection_test`. Each
-one was caught.
+Run on 2026-12-22, with `zig build test-scram`, and L21 to L26 with `zig build test-connection_test`. L27 to L32
+were run on 2026-12-23. Each one was caught.
 
 | Id | File | Change | The test that fails |
 | --- | --- | --- | --- |
@@ -332,6 +332,12 @@ one was caught.
 | L24 | `session_start.zig` | a message during the work on the keys is dropped | "a login takes each message in its place alone" |
 | L25 | `connection.zig` | a message of the login that has no room is lost | "a login is bound over TLS, and an output with little room changes nothing" |
 | L26 | `session_start.zig` | a server that asks for the password in cleartext gets no answer | "a server that proves nothing starts no session, and gets no request" |
+| L27 | `stored_password.zig` | the text has the client's key, and not its hash | "the text is the one that another implementation of RFC 5802 makes" |
+| L28 | `stored_password.zig` | the two keys of the text are the same one | "the text is the one that another implementation of RFC 5802 makes" |
+| L29 | `stored_password.zig` | a count under 4,096 is taken | "a password or a count that no login can use is refused" |
+| L30 | `stored_password.zig` | a count over 100,000 is taken | "a password or a count that no login can use is refused" |
+| L31 | `stored_password.zig` | an empty password is taken | "a password or a count that no login can use is refused" |
+| L32 | `stored_password.zig` | a password outside ASCII is taken | "a password or a count that no login can use is refused" |
 
 ## tls
 

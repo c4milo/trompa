@@ -116,6 +116,7 @@ pub fn create(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     trompa.addImport("connection", connection);
     trompa.addImport("core", core);
     trompa.addImport("pool", pool);
+    trompa.addImport("scram", scram);
     trompa.addImport("tls", tls);
     trompa.addImport("value", value);
     return .{ .core = core, .wire = wire, .value = value, .scram = scram, .tls = tls, .connection = connection, .pool = pool, .sim = sim, .connection_test = connection_test, .pool_test = pool_test, .trompa = trompa };
