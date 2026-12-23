@@ -386,11 +386,14 @@ test "the next request takes the slot of the one that ended last" {
     try bench.finish(0);
 }
 
+/// Two addresses with this distance are at one place of the first cache of each processor that trompa runs on.
+const cache_way_bytes: usize = 4096;
+
 test "two buffers of a kind do not begin at one place of the processor's cache" {
     var bench: pool_bench.Bench(fixtures.wide) = undefined;
     const outputs = &bench.pool.internal.outputs;
     const memories = &bench.pool.internal.request_memory;
     for ([_]usize{ @intFromPtr(&outputs[1]) - @intFromPtr(&outputs[0]), @intFromPtr(&memories[1]) - @intFromPtr(&memories[0]) }) |distance| {
-        try testing.expect(distance % std.heap.page_size_min >= std.atomic.cache_line);
+        try testing.expect(distance % cache_way_bytes >= std.atomic.cache_line);
     }
 }

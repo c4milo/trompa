@@ -37,8 +37,10 @@ pub const Rows = struct {
         }
         const rows = self.internal.rows;
         const row = rows.take() orelse return null;
+        var result: S.Row = undefined;
         // This reads the length of each value, so it finds a row that breaks the protocol. Then the request fails next.
-        return S.read_row(row.values) catch |err| if (rows.refuses(&row)) null else err;
+        S.read_into(row.values, &result) catch |err| return if (rows.refuses(&row)) null else err;
+        return result;
     }
 
     /// Goes to the next row, whose columns `get` then reads. False after the last one.

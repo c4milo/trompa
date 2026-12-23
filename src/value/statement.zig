@@ -43,13 +43,19 @@ pub fn Statement(comptime sql_text: []const u8, comptime ParameterStruct: type, 
         /// The row whose values `values` holds, each as its length and its bytes. The slices of the row are
         /// slices of `values`.
         pub fn read_row(values: []const u8) scalar.ReadError!Row {
-            var reader = core.Reader.init(values);
             var row: Row = undefined;
+            try read_into(values, &row);
+            return row;
+        }
+
+        /// The same, for a caller that reads many rows: it writes the row where the row is to stay. A result that is a row or an
+        /// error is copied once more, and the processor waits for that copy. After an error, `row` is not a row.
+        pub inline fn read_into(values: []const u8, row: *Row) scalar.ReadError!void {
+            var reader = core.Reader.init(values);
             inline for (@typeInfo(Row).@"struct".fields) |column| {
                 @field(row, column.name) = try field.take_column(column.type, &reader);
             }
             try reader.finish();
-            return row;
         }
     };
 }

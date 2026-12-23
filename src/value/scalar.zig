@@ -217,7 +217,7 @@ inline fn is_short_ascii(text: []const u8) bool {
 /// Whether a text is one or two words of the type long, and ASCII. The first word and the last one see each byte of it.
 inline fn is_ascii_in_two(comptime Word: type, text: []const u8) bool {
     const word_bytes = @sizeOf(Word);
-    if (text.len < word_bytes or text.len > 2 * word_bytes) return false;
+    if (text.len < word_bytes or text.len > word_bytes + word_bytes) return false;
     const bytes: [word_bytes]u8 = @splat(ascii_end);
     const first = std.mem.readInt(Word, text[0..word_bytes], .little);
     const last = std.mem.readInt(Word, text[text.len - word_bytes ..][0..word_bytes], .little);

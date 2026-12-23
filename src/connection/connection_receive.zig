@@ -223,11 +223,12 @@ fn end_request(self: *Connection, end: *const progress_module.End) *const Event 
         self.lacks_transaction = true;
         self.spoil();
     }
-    const event = self.give(.{ .ended = connection_end.pop(self, end) });
+    // The end is written where it stays, and not copied there: each request has one.
+    self.event = .{ .ended = connection_end.pop(self, end) };
     if (!end.is_session_usable) self.close(.unusable);
     // The next request can wait for this one, whose statements could not be described.
     send.fill(self);
-    return event;
+    return &self.event;
 }
 
 /// What a message means to the state of a request. Null when no request can get it, or when it breaks its format. It
