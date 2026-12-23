@@ -969,6 +969,11 @@ With the change, the comparison of `bench/competitors/` failed on such a machine
 | D99 | `driver.zig` | what came before the pool asked is not given to it | "a connection with short answers leaves one receive in the loop" |
 | D100 | `shared_buffers.zig` | the driver forgets that the loop has the buffers | "a long answer comes whole and in order, and then each receive is one of its own" |
 | D101 | `driver.zig` | a connection whose receive ended with nothing does not receive again | "a connection receives by itself while the others have each shared buffer" |
+| D102 | `send_now.zig` | a send waits for a socket that is full | "a send waits in the loop while the socket is full, and each byte comes once and in order" (it does not end) |
+| D103 | `send_now.zig` | a stream that broke has sent nothing, and no error | "a stream that breaks fails the receive and the send" |
+| D104 | `driver.zig` | the loop does not get the send that the socket did not take | "a send waits in the loop while the socket is full, and each byte comes once and in order" |
+| D105 | `driver.zig` | a send that the socket took in part counts as whole | "a send waits in the loop while the socket is full, and each byte comes once and in order" |
+| D106 | `send_now.zig` | a send to a stream that broke raises the signal that ends the program | "a stream that breaks fails the receive and the send" |
 
 ## Real servers
 

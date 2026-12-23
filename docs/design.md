@@ -717,6 +717,8 @@ pub const DriverOptions = struct {
    - An answer that fills a buffer is a long one. The connection then receives into its own input again, with no copy.
    - A connection whose program is behind gives its receive up too, so it keeps no buffers from the others.
    - When the loop has no buffers for the driver, or the others have all of them, a connection receives by itself.
+8. The driver sends with a call of its own, which never waits. The socket takes most sends whole and at once. The loop gets
+   a send only when the socket has no space or the stream broke. It then waits for the space, or says what happened.
 
 ## 5. Three example programs
 
@@ -1585,6 +1587,9 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
     and a request to cancel goes to the same place. The other libraries and `PGHOST` take the directory too.
 45. **No error for `Config.tls` with a Unix socket.** One configuration can hold a socket and a server behind a network. An
     error would need a TLS setting for each endpoint. PostgreSQL's own libpq passes over `sslmode` there too.
+46. **A send with a call, and not as an operation of the loop.** The end of an operation wakes the loop, and the end of a
+    send tells the pool nothing that it waits for. With io_uring, several sends went into the kernel with one call. But the
+    wake cost more than those calls: without it, a query of one row took 2% to 8% less CPU time on four Arm machines.
 
 ## 16. The owner's rulings
 

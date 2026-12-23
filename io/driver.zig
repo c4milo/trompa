@@ -15,6 +15,7 @@ const constants = @import("constants.zig");
 const KnownNames = @import("known_names.zig").KnownNames;
 const limits = @import("limits.zig");
 const names_module = @import("names.zig");
+const send_now = @import("send_now.zig").send_now;
 const shared_buffers = @import("shared_buffers.zig");
 const Kind = @FieldType(trompa.OperationId, "kind");
 
@@ -171,7 +172,10 @@ fn start_operation(self: anytype, operation: *const trompa.Operation, now: tromp
             socket.receiving.wanted = bytes;
             if (!give(self, id, now) and socket.receiving.staying == null) start_receive(self, id);
         },
-        .send => |bytes| submit(self, .send(user_data, socket.descriptor.?, bytes)),
+        .send => |bytes| {
+            if (send_now(socket.descriptor.?, bytes)) |count| return complete(self, id, .{ .sent = count }, now);
+            submit(self, .send(user_data, socket.descriptor.?, bytes));
+        },
         .close => {
             // The pool closes a connection without a socket only while it waits for a name.
             const descriptor = socket.descriptor orelse return cancel_name(self, id, now);
