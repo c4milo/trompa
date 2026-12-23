@@ -130,10 +130,8 @@ fn read_bool(bytes: []const u8) ReadError!bool {
 }
 
 fn read_int(comptime Int: type, bytes: []const u8) ReadError!Int {
-    var reader = core.Reader.init(bytes);
-    const number = try reader.int(Int);
-    try reader.finish();
-    return number;
+    if (bytes.len != @sizeOf(Int)) return error.Malformed;
+    return std.mem.readInt(Int, bytes[0..@sizeOf(Int)], .big);
 }
 
 fn read_text(bytes: []const u8) ReadError![]const u8 {

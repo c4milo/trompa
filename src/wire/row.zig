@@ -2,6 +2,8 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const core = @import("core");
+const constants = @import("constants.zig");
+const Tag = @import("frame.zig").Tag;
 
 pub const Error = core.Reader.Error;
 
@@ -17,6 +19,11 @@ pub const Row = struct {
         const values = reader.rest();
         if (!values_are_whole(values, column_count)) return error.Malformed;
         return .{ .column_count = column_count, .values = values };
+    }
+
+    /// The row of a body that `parse` took before.
+    pub fn of_checked(body: []const u8) Row {
+        return .{ .column_count = std.mem.readInt(u16, body[0..@sizeOf(u16)], .big), .values = body[@sizeOf(u16)..] };
     }
 
     pub fn columns(self: *const Row) Columns {
@@ -37,14 +44,41 @@ pub const Columns = struct {
     }
 };
 
+/// The bytes of the message at the start of `input`, when it is a row that is whole and right and that has `column_count`
+/// columns. Null says that it is not, or that more of it must arrive: `frame.next` then says which. A long result is rows
+/// alone, so this is what a connection asks for each of them.
+pub fn whole_len(input: []const u8, body_bytes_max: usize, column_count: usize) ?usize {
+    if (input.len < least_bytes or input[0] != @intFromEnum(Tag.data_row)) return null;
+    const length = std.mem.readInt(i32, input[constants.tag_bytes..constants.header_bytes], .big);
+    if (length < constants.length_bytes + @sizeOf(u16)) return null;
+    const body_bytes = @as(usize, @intCast(length)) - constants.length_bytes;
+    if (body_bytes > body_bytes_max or body_bytes > input.len - constants.header_bytes) return null;
+    const body = input[constants.header_bytes..][0..body_bytes];
+    const count = std.mem.readInt(u16, body[0..@sizeOf(u16)], .big);
+    if (count != column_count or !values_are_whole(body[@sizeOf(u16)..], count)) return null;
+    return constants.header_bytes + body_bytes;
+}
+
+/// The bytes of a row with no column.
+const least_bytes: usize = constants.header_bytes + @sizeOf(u16);
+
 /// Whether `bytes` holds `count` values and no more.
 pub fn values_are_whole(bytes: []const u8, count: u16) bool {
-    var reader = core.Reader.init(bytes);
+    // The bytes that no value has taken.
+    var rest = bytes;
     var left = count;
     while (left > 0) : (left -= 1) {
-        _ = reader.value() catch return false;
+        if (rest.len < @sizeOf(i32)) return false;
+        const length = std.mem.readInt(i32, rest[0..@sizeOf(i32)], .big);
+        rest = rest[@sizeOf(i32)..];
+        if (length < 0) {
+            if (length != core.constants.null_length) return false;
+            continue;
+        }
+        if (length > rest.len) return false;
+        rest = rest[@intCast(length)..];
     }
-    return reader.index == bytes.len;
+    return rest.len == 0;
 }
 
 // Tests.
@@ -59,6 +93,22 @@ test "a row gives each value in order, with NULL apart from an empty value" {
     try testing.expectEqual(@as(?[]const u8, null), columns.take());
     try testing.expectEqualStrings("", columns.take().?);
     try testing.expectEqual(@as(u16, 0), columns.left);
+}
+
+test "a row that is whole has its length, and each other start of a stream has none" {
+    const row = "D\x00\x00\x00\x10\x00\x02\x00\x00\x00\x02ab\xff\xff\xff\xff";
+    const body_bytes = row.len - constants.header_bytes;
+    for (0..row.len) |cut| try testing.expectEqual(null, whole_len(row[0..cut], body_bytes, 2));
+    try testing.expectEqual(row.len, whole_len(row ++ "D", body_bytes, 2));
+    try testing.expectEqual(null, whole_len(row, body_bytes - 1, 2));
+    for ([_]usize{ 1, 3 }) |columns| try testing.expectEqual(null, whole_len(row, body_bytes, columns));
+    for ([_]usize{ 0, 1, constants.header_bytes + 1, row.len - 1 }) |at| {
+        var changed = row.*;
+        changed[at] ^= 0x80;
+        try testing.expectEqual(null, whole_len(&changed, body_bytes, 2));
+    }
+    try testing.expectEqual(null, whole_len("D\x00\x00\x00\x05\x00\x00", body_bytes, 0));
+    try testing.expectEqual(least_bytes, whole_len("D\x00\x00\x00\x06\x00\x00", body_bytes, 0));
 }
 
 test "a row with no columns is a row" {

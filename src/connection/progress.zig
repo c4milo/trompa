@@ -179,6 +179,24 @@ pub const Progress = struct {
     /// What holds before and after each message. `spec/sapo/connection_proofs.zig` proves that no message
     /// breaks it, so it holds for a stream of any length.
     pub fn is_valid(self: *const Progress) bool {
+        return self.is_plain() or self.is_valid_state();
+    }
+
+    /// Whether the request is statements that run, with no error, no BEGIN and no COPY. Most messages find a request like
+    /// that, so `is_valid` asks this first. `spec/sapo/connection_proofs.zig` proves that each such state is valid.
+    pub fn is_plain(self: *const Progress) bool {
+        const is_other = self.begins or self.is_bundle or self.is_copying or self.has_copied or self.is_data_unwanted or self.has_error or self.has_commit or self.has_rollback;
+        if (is_other or self.kind != .statements or self.stage != .running or self.copy != .none) return false;
+        if (self.unprepared.mask | self.dynamic.mask != 0 or self.part_count > limits.batch_statements_max) return false;
+        return switch (self.expects) {
+            .bind, .result => self.part < self.part_count,
+            .ready => self.part == self.part_count and self.part > 0,
+            else => false,
+        };
+    }
+
+    /// The same as `is_valid`, for each state.
+    pub fn is_valid_state(self: *const Progress) bool {
         if (self.part > self.part_count or self.part_count > limits.batch_statements_max) return false;
         if ((self.kind == .statements) != (self.part_count > 0) or !self.are_flags_valid()) return false;
         if (self.is_bundle and (self.kind != .statements or !self.is_in_transaction)) return false;

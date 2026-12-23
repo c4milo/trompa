@@ -51,6 +51,12 @@ pub fn proof_a_new_request_is_valid() void {
     sapo.assert(progress.is_valid(), "a new request is valid");
 }
 
+pub fn proof_each_plain_state_is_valid() void {
+    const progress = sapo.any(Progress);
+    sapo.assume(progress.is_plain());
+    sapo.assert(progress.is_valid_state(), "a request with nothing special is valid");
+}
+
 pub fn proof_each_message_keeps_a_request_valid() void {
     var progress = any_valid();
     _ = progress.receive(sapo.any(Received)) catch return;

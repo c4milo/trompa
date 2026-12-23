@@ -138,32 +138,30 @@ pub const WriteCursor = struct {
     }
 };
 
-/// The name of a prepared statement, such as `s7`.
-pub const Name = struct {
-    buffer: [limits.statement_name_bytes_max]u8 = undefined,
-
-    pub fn of(self: *Name, index: u8) []const u8 {
-        return std.fmt.bufPrint(&self.buffer, "s{d}", .{index}) catch unreachable;
-    }
+/// The name of each prepared statement, such as `s7`. A statement that runs needs one, so the program holds them all.
+const names: [limits.statements_max][]const u8 = blk: {
+    var made: [limits.statements_max][]const u8 = undefined;
+    @setEvalBranchQuota(limits.statements_max * names_quota);
+    for (&made, 0..) |*name, index| name.* = std.fmt.comptimePrint("s{d}", .{index});
+    break :blk made;
 };
+const names_quota: u32 = 1_000;
 
 /// Prepares a statement and asks for its types. The name can be in use when its types were wrong before,
 /// or after the server lost the plan. So a Close goes first, which is no error for a name that is free.
 fn write_description(writer: *Writer, index: u8, sql: []const u8) Error!void {
     const start = writer.index;
     errdefer writer.index = start;
-    var name: Name = .{};
-    try no_zero(wire.client.close_statement(writer, name.of(index)));
-    try no_zero(wire.client.parse(writer, name.of(index), sql, &.{}));
-    try no_zero(wire.client.describe_statement(writer, name.of(index)));
+    try no_zero(wire.client.close_statement(writer, names[index]));
+    try no_zero(wire.client.parse(writer, names[index], sql, &.{}));
+    try no_zero(wire.client.describe_statement(writer, names[index]));
 }
 
 fn write_part(writer: *Writer, part: *const request_module.Part) Error!void {
     const start = writer.index;
     errdefer writer.index = start;
-    var name: Name = .{};
     switch (part.statement) {
-        .declared => |index| try write_bind(writer, name.of(index), &part.parameters),
+        .declared => |index| try write_bind(writer, names[index], &part.parameters),
         .dynamic => |dynamic| {
             try no_zero(wire.client.parse(writer, "", dynamic.sql, dynamic.type_ids));
             try no_zero(wire.client.describe_statement(writer, ""));
@@ -209,11 +207,7 @@ fn write_copy_failure(writer: *Writer) Error!void {
 }
 
 fn write_bind(writer: *Writer, statement: []const u8, parameters: *const request_module.Parameters) Error!void {
-    const start = writer.index;
-    errdefer writer.index = start;
-    var bind = try no_zero(wire.Bind.begin(writer, statement, parameters.count));
-    try bind.encoded_values(parameters.bytes, parameters.count);
-    try bind.end();
+    try no_zero(wire.bind_encoded(writer, statement, parameters.bytes, parameters.count));
 }
 
 fn write_query(writer: *Writer, request: *const Request, rolls_back: bool) Error!void {

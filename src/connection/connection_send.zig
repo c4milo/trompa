@@ -9,24 +9,38 @@ const Connection = connection_module.Connection;
 const Pending = connection_module.Pending;
 const Request = @import("request.zig").Request;
 
+/// Takes a request behind those that the connection has, and writes what the output has room for.
+pub fn add(self: *Connection, request: *const Request) void {
+    const index = self.queue_count;
+    self.queue[index] = plan(self, request);
+    self.queue_count += 1;
+    write(self, index);
+}
+
 /// Writes what the output has room for. A request waits here while the one before it is described.
 pub fn fill(self: *Connection) void {
+    if (self.phase == .ready and self.written_count == self.queue_count and self.copy_refusal == .none) return;
+    write(self, null);
+}
+
+/// The plan of the request at `planned` was made just now.
+fn write(self: *Connection, planned: ?usize) void {
     var writer = self.output.writer() orelse return;
     // What has no room waits for `sent`. An empty output has room for each statement and for a login.
     switch (self.phase) {
         .starting => self.start.write_due(&writer) catch assert(!self.output.is_empty()),
-        .ready => write_all(self, &writer) catch assert(!self.output.is_empty() or self.output.place(&writer) > self.output.written),
+        .ready => write_all(self, &writer, planned) catch assert(!self.output.is_empty() or self.output.place(&writer) > self.output.written),
         .tls_requested, .tls_handshake, .closing, .closed => return,
     }
     self.output.keep(&writer);
 }
 
-fn write_all(self: *Connection, writer: *core.Writer) core.Writer.Error!void {
+fn write_all(self: *Connection, writer: *core.Writer, planned: ?usize) core.Writer.Error!void {
     try write_copy_refusal(self, writer);
     for (self.written_count..self.queue_count) |index| {
         const pending = &self.queue[index];
         if (is_unwanted(self, pending) or waits_for_begin(self, index)) return;
-        if (!pending.has_started) pending.* = plan(self, pending.request);
+        if (!pending.has_started and index != planned) pending.* = plan(self, pending.request);
         pending.has_started = true;
         const is_sync_safe = pending.request.copy() != null and progress_copy.is_sync_safe(&pending.progress);
         try pending.cursor.write(writer, pending.request, self.statements, is_sync_safe);
@@ -52,7 +66,7 @@ fn write_copy_refusal(self: *Connection, writer: *core.Writer) core.Writer.Error
 
 /// What the server must do for a request. A request that waits behind another one is planned again
 /// before it is written, because the other can prepare its statements.
-pub fn plan(self: *const Connection, request: *const Request) Pending {
+fn plan(self: *const Connection, request: *const Request) Pending {
     var unprepared: progress.Parts = .initEmpty();
     var dynamic: progress.Parts = .initEmpty();
     for (request.parts, 0..) |*part, index| switch (part.statement) {

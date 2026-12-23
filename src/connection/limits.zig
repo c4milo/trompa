@@ -31,9 +31,6 @@ pub const token_demand_bytes_max: usize = 512;
 /// The bytes of a character of UTF-8 after its first.
 pub const continuation_bytes_max: usize = 3;
 
-/// The longest name of a prepared statement: a letter and an index.
-pub const statement_name_bytes_max: usize = 4;
-
 /// The most settings of a startup message.
 pub const settings_max: usize = 8;
 

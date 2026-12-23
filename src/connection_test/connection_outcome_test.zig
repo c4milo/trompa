@@ -201,6 +201,7 @@ test "a connection that runs nothing hears the server while the stream is open" 
         .{ .bytes = wire.fixtures.notification_response, .cause = null },
         .{ .bytes = "E\x00\x00\x00\x20SFATAL\x00VFATAL\x00C57P01\x00Mgone\x00\x00", .cause = .server },
         .{ .bytes = wire.fixtures.ready_for_query_idle, .cause = .protocol },
+        .{ .bytes = wire.fixtures.data_row, .cause = .protocol },
     };
     for (&messages) |*message| {
         var link: Link = undefined;
@@ -212,6 +213,18 @@ test "a connection that runs nothing hears the server while the stream is open" 
         const event = client.next();
         try testing.expectEqual(message.cause, if (event) |closed| closed.closed.cause else null);
     }
+}
+
+test "a connection that has run nothing takes no row" {
+    var scenario = fixtures.scenarios[0];
+    scenario.requests = &.{};
+    var link: Link = undefined;
+    try link.run_requests(&scenario, &.{});
+    const client = &link.connection;
+    try testing.expect(client.is_idle());
+    @memcpy(client.receive_buffer()[0..wire.fixtures.data_row.len], wire.fixtures.data_row);
+    client.received(wire.fixtures.data_row.len);
+    try testing.expectEqual(connection.CloseCause.protocol, client.next().?.closed.cause);
 }
 
 test "a server that speaks protocol 3.2 gives a longer key" {

@@ -50,12 +50,21 @@ pub const Reader = struct {
     /// The next value: its length, then its bytes (protocol.sgml, "DataRow"). Null is NULL, which has no
     /// bytes.
     pub fn value(self: *Reader) Error!?[]const u8 {
-        const start = self.index;
-        errdefer self.index = start;
-        const length = try self.int(i32);
-        if (length == constants.null_length) return null;
-        if (length < 0) return error.Malformed;
-        return try self.take(@intCast(length));
+        // Rows are values, so this looks at the end once for the length and once for the bytes.
+        const left = self.rest();
+        if (left.len < @sizeOf(i32)) return error.Malformed;
+        const length = std.mem.readInt(i32, left[0..@sizeOf(i32)], .big);
+        const after = left[@sizeOf(i32)..];
+        if (length < 0) {
+            if (length != constants.null_length) return error.Malformed;
+            self.index += @sizeOf(i32);
+            return null;
+        }
+        if (length > after.len) return error.Malformed;
+        const bytes = after[0..@intCast(length)];
+        self.index += @sizeOf(i32) + bytes.len;
+        assert(self.index <= self.bytes.len);
+        return bytes;
     }
 
     /// Fails when a byte is left: a message holds its fields and no more.

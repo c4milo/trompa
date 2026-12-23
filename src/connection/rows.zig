@@ -14,10 +14,10 @@ pub const Rows = struct {
     /// The next row, or null after the last one.
     pub fn next(self: *Rows) ?wire.row.Row {
         if (self.messages.len == 0) return null;
-        const found = wire.frame.next(self.messages, self.messages.len) catch unreachable;
-        assert(found.frame.tag == .data_row);
-        self.messages = self.messages[found.frame.bytes()..];
-        return wire.row.Row.parse(found.frame.body) catch unreachable;
+        const frame = wire.frame.found_before(self.messages);
+        assert(frame.tag == .data_row);
+        self.messages = self.messages[frame.bytes()..];
+        return .of_checked(frame.body);
     }
 };
 

@@ -70,6 +70,7 @@ pub const statements = [_]value.Description{
     value.Statement("INSERT d", struct {}, struct {}).description,
     value.Statement("SELECT changed", struct {}, struct {}).description,
     value.Statement("SELECT more than it says", struct {}, struct { id: i64 }).description,
+    value.Statement("SELECT less than it says", struct {}, Item).description,
 };
 /// The place of each statement in `statements`.
 pub const Declared = enum(u8) {
@@ -88,12 +89,14 @@ pub const Declared = enum(u8) {
     insert_d,
     select_changed,
     select_more,
+    select_less,
 };
 
 const one = "\x00\x00\x00\x00\x00\x00\x00\x01";
 const two = "\x00\x00\x00\x00\x00\x00\x00\x02";
 const parameter_one: connection.Parameters = .{ .count = 1, .bytes = "\x00\x00\x00\x08" ++ one };
 const id_column: sim.script.Column = .{ .name = "id", .type_id = int8_id };
+const name_column: sim.script.Column = .{ .name = "name", .type_id = text_id };
 
 fn unique_violation(stage: sim.script.Stage) sim.script.Failure {
     return .{ .stage = stage, .report = .{ .code = "23505", .message = "duplicate key", .constraint = "item_pkey" } };
@@ -118,7 +121,7 @@ const statement_answers = [_]Answer{
     .{
         .sql = "SELECT items",
         .parameter_type_ids = &.{int8_id},
-        .columns = &.{ id_column, .{ .name = "name", .type_id = text_id } },
+        .columns = &.{ id_column, name_column },
         .rows = &.{ &.{ one, "one" }, &.{ two, null } },
         .tag = "SELECT 2",
     },
@@ -142,6 +145,7 @@ const statement_answers = [_]Answer{
     },
     .{ .sql = "SELECT changed", .failure = .{ .stage = .execute, .report = .{ .code = "0A000", .message = "cached plan must not change result type" } } },
     .{ .sql = "SELECT more than it says", .columns = &.{id_column}, .rows = &.{ &.{one}, &.{ one, two } }, .tag = "SELECT 2" },
+    .{ .sql = "SELECT less than it says", .columns = &.{ id_column, name_column }, .rows = &.{ &.{ one, "one" }, &.{two} }, .tag = "SELECT 2" },
     .{ .sql = "PREPARE TRANSACTION 'a'", .tag = "PREPARE TRANSACTION" },
     .{ .sql = "COPY in", .copy = .from_client },
     .{ .sql = "COPY out", .copy = .to_client, .rows = &.{ &.{"1\n"}, &.{"long" ** 512} }, .tag = "COPY 2", .writes = true },
@@ -365,6 +369,12 @@ const statement_scenarios = [_]Scenario{
     .{
         .name = "a row that has more columns than the statement",
         .requests = &.{alone(&.{declared(.select_more)})},
+        .expected = &.{.{ .cause = .protocol, .outcome = .unknown, .rows_seen = 1 }},
+        .is_session_lost = true,
+    },
+    .{
+        .name = "a row that has fewer columns than the statement",
+        .requests = &.{alone(&.{declared(.select_less)})},
         .expected = &.{.{ .cause = .protocol, .outcome = .unknown, .rows_seen = 1 }},
         .is_session_lost = true,
     },

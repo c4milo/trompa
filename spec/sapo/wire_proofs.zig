@@ -103,15 +103,34 @@ fn counted_falls(reader: core.Reader, left: u16, bytes: []const u8) u16 {
 
 const counted_values: []const []const u8 = &.{ "reader", "left", "bytes" };
 
+fn values_hold(rest: []const u8, left: u16, bytes: []const u8) bool {
+    _ = left;
+    return rest.len <= bytes.len and rest.ptr == bytes[bytes.len - rest.len ..].ptr;
+}
+
+fn values_fall(rest: []const u8, left: u16, bytes: []const u8) u16 {
+    _ = .{ rest, bytes };
+    return left;
+}
+
 pub const proof_a_row_of_any_count_is_read_in_its_body_options: sapo.Options = .{
-    .loop_invariants = &.{sapo.loop_invariant(wire.row.values_are_whole, counted_holds, .{
-        .values = counted_values,
-        .decreases = counted_falls,
+    .loop_invariants = &.{sapo.loop_invariant(wire.row.values_are_whole, values_hold, .{
+        .values = &.{ "rest", "left", "bytes" },
+        .decreases = values_fall,
     })},
 };
 pub fn proof_a_row_of_any_count_is_read_in_its_body() void {
     const row = wire.row.Row.parse(any_body()) catch return;
     sapo.assert(row.columns().left == row.column_count, "the values are ready to read");
+}
+
+pub const proof_a_whole_row_lies_in_its_input_and_its_limit_options = proof_a_row_of_any_count_is_read_in_its_body_options;
+pub fn proof_a_whole_row_lies_in_its_input_and_its_limit() void {
+    const input = any_body();
+    const limit_bytes = sapo.any(usize);
+    const len = wire.row.whole_len(input, limit_bytes, sapo.any(u16)) orelse return;
+    sapo.assert(len <= input.len, "a row ends in its input");
+    sapo.assert(len - wire.constants.header_bytes <= limit_bytes, "a row is in its limit");
 }
 
 pub const proof_a_row_description_of_any_count_is_read_in_its_body_options: sapo.Options = .{
@@ -231,19 +250,19 @@ pub fn proof_each_message_of_the_session_is_read_in_its_body() void {
     _ = wire.copy.CopyStart.parse(body) catch {};
 }
 
-fn number_holds(index: usize, number: ?u64, text: []const u8) bool {
-    _ = number;
-    return index <= text.len;
+fn number_holds(left: usize, number: u64, unit: ?u64, text: []const u8) bool {
+    _ = .{ number, unit };
+    return left <= text.len;
 }
 
-fn number_falls(index: usize, number: ?u64, text: []const u8) usize {
-    _ = number;
-    return text.len - index;
+fn number_falls(left: usize, number: u64, unit: ?u64, text: []const u8) usize {
+    _ = .{ number, unit, text };
+    return left;
 }
 
 pub const proof_the_count_of_a_tag_never_overflows_options: sapo.Options = .{
     .loop_invariants = &.{sapo.loop_invariant(wire.command_tag.last_number, number_holds, .{
-        .values = &.{ "index", "number", "text" },
+        .values = &.{ "left", "number", "unit", "text" },
         .decreases = number_falls,
     })},
 };

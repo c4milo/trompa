@@ -14,6 +14,7 @@ pub const fixtures = @import("fixtures.zig");
 
 pub const authentication = @import("authentication.zig");
 pub const Bind = @import("bind.zig").Bind;
+pub const bind_encoded = @import("bind.zig").bind_encoded;
 pub const client = @import("client.zig");
 pub const command_tag = @import("command_tag.zig");
 pub const copy = @import("copy.zig");

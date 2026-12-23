@@ -166,6 +166,24 @@ fn name_statement(writer: *Writer, tag: Tag, name: []const u8) Writer.StringErro
 
 /// "Execute" of the unnamed portal, for each of its rows.
 pub fn execute(writer: *Writer) Writer.Error!void {
+    try writer.put(&execute_message);
+}
+
+// Each statement that runs has these two, so they are made once.
+const execute_message = made(execute_fields, constants.header_bytes + 1 + @sizeOf(i32));
+const sync_message = made(sync_fields, constants.header_bytes);
+
+fn made(comptime write: fn (*Writer) Writer.Error!void, comptime bytes: usize) [bytes]u8 {
+    comptime {
+        var message: [bytes]u8 = undefined;
+        var writer: Writer = .init(&message);
+        write(&writer) catch unreachable;
+        assert(writer.index == bytes);
+        return message;
+    }
+}
+
+fn execute_fields(writer: *Writer) Writer.Error!void {
     const message = try Open.begin(writer, .execute);
     errdefer message.discard();
     try writer.int(u8, core.constants.string_end);
@@ -173,11 +191,15 @@ pub fn execute(writer: *Writer) Writer.Error!void {
     message.end();
 }
 
+fn sync_fields(writer: *Writer) Writer.Error!void {
+    const message = try Open.begin(writer, .sync);
+    message.end();
+}
+
 /// "Sync": ends the requests that belong together. The server commits, and answers with
 /// "ReadyForQuery".
 pub fn sync(writer: *Writer) Writer.Error!void {
-    const message = try Open.begin(writer, .sync);
-    message.end();
+    try writer.put(&sync_message);
 }
 
 /// "Flush": asks for the answers to what came before. It ends no request.

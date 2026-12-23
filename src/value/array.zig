@@ -100,7 +100,7 @@ const Header = struct {
     }
 };
 
-fn take_element(comptime Element: type, reader: *core.Reader) ReadError!Element {
+inline fn take_element(comptime Element: type, reader: *core.Reader) ReadError!Element {
     return read_element(Element, try reader.value());
 }
 

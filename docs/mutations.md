@@ -7,7 +7,7 @@ To run a row again, make its change, and run `zig build test-<module>`.
 
 ## core
 
-Run on 2026-12-22, with `zig build test-core`. Each one was caught.
+Run on 2026-12-22, with `zig build test-core`, and C11 to C15 on 2026-12-23. Each one was caught.
 
 | Id | File | Change | What fails |
 | --- | --- | --- | --- |
@@ -25,10 +25,12 @@ Run on 2026-12-22, with `zig build test-core`. Each one was caught.
 | C12 | `reader.zig` | `value` gives NULL as an empty value | "a value is its length and its bytes, and NULL is apart from an empty value" |
 | C13 | `reader.zig` | a `value` that fails keeps its length | "a value that is cut or has a negative length fails and takes nothing" |
 | C14 | `writer.zig` | a `value` with no room leaves its length | "a value has its length before it, and one with no room writes nothing" |
+| C15 | `reader.zig` | `value` takes a value that goes past the end | "a value that is cut or has a negative length fails and takes nothing" |
 
 ## wire
 
-Run on 2026-12-22, with `zig build test-wire`. Each one was caught.
+Run on 2026-12-22, with `zig build test-wire`, and W24 to W26 and W42 to W56 on 2026-12-23. Each one was
+caught. W52 needs `zig build test-connection`.
 
 | Id | File | Change | What fails |
 | --- | --- | --- | --- |
@@ -55,9 +57,9 @@ Run on 2026-12-22, with `zig build test-wire`. Each one was caught.
 | W21 | `report.zig` | bytes can follow the fields | "a report without its end or one of its three fields is malformed" |
 | W22 | `report.zig` | a report can hold one field more | "a report has a bound on its fields" |
 | W23 | `report.zig` | the constraint goes to the data type | "each field goes to its own name, and an unknown field is dropped" |
-| W24 | `command_tag.zig` | a space ends the count | "a tag ends with its count of rows, or has none" |
-| W25 | `command_tag.zig` | a letter does not end the count | "a tag ends with its count of rows, or has none" |
-| W26 | `command_tag.zig` | the last digit wraps | "the largest count is a number, and one more is malformed" |
+| W24 | `command_tag.zig` | a space does not end the count | "a tag ends with its count of rows, or has none" |
+| W25 | `command_tag.zig` | a letter in front of the count ends it | "a tag ends with its count of rows, or has none" |
+| W26 | `command_tag.zig` | the place of a digit wraps | "the largest count is a number, and one more is malformed" |
 | W27 | `command_tag.zig` | bytes can follow the tag | "a tag is one string and no more" |
 | W28 | `copy.zig` | bytes can follow the formats of a copy | "the start of a copy holds a format for each column" |
 | W29 | `message.zig` | a message with no fields can have a body | "a message with no fields has no body" |
@@ -73,6 +75,21 @@ Run on 2026-12-22, with `zig build test-wire`. Each one was caught.
 | W39 | `authentication.zig` | a name that only starts as OAUTHBEARER does is that mechanism | "a list of mechanisms ends with an empty name and holds no byte after it" |
 | W40 | `client.zig` | the count of a login's first message is that of its first part | "the messages of a login" |
 | W41 | `client.zig` | a password has no zero byte at its end | "the messages of a login" |
+| W42 | `command_tag.zig` | a zero far in front of the count is a digit too many | "the largest count is a number, and one more is malformed" |
+| W43 | `row.zig` | `whole_len` takes a message with another tag | "a row that is whole has its length, and each other start of a stream has none" |
+| W44 | `row.zig` | `whole_len` takes a row that is not there to its end | "a row that is whole has its length, and each other start of a stream has none" |
+| W45 | `row.zig` | `whole_len` takes a row over the limit | "a row that is whole has its length, and each other start of a stream has none" |
+| W46 | `row.zig` | `whole_len` takes a length with no place for the count of columns | "a row that is whole has its length, and each other start of a stream has none" |
+| W47 | `row.zig` | `whole_len` takes a row with fewer columns than the statement has | "a row that is whole has its length, and each other start of a stream has none" |
+| W48 | `row.zig` | `whole_len` takes a row with more columns than the statement has | "a row that is whole has its length, and each other start of a stream has none" |
+| W49 | `row.zig` | a value of the length -2 is NULL | "a row that is whole has its length, and each other start of a stream has none" |
+| W50 | `row.zig` | a value can go past the end of its row | "a row whose values are not exactly its bytes is malformed" |
+| W51 | `frame.zig` | the table of tags lacks one | "a message with no fields has no body" |
+| W52 | `frame.zig` | `found_before` gives a body one byte too long | "the rows of a statement read as its type, and as no other" |
+| W53 | `bind.zig` | the name of the statement can hold a zero byte | "a bind of parameters that are in their form on the wire is the same, or it writes nothing" |
+| W54 | `bind.zig` | the message counts its length without the format of the results | "a bind of parameters that are in their form on the wire is the same, or it writes nothing" |
+| W55 | `bind.zig` | the count of the parameters has its least significant byte first | "a bind of parameters that are in their form on the wire is the same, or it writes nothing" |
+| W56 | `client.zig` | "Execute" lacks its last byte | "the messages of a statement" |
 
 ## value
 
@@ -196,6 +213,7 @@ and V104 were not caught at first, and their tests were then added. Each one is 
 | V112 | `load.zig` | a load can have no table | the build of `load_with_no_table` in `build/refused_statements.zig` |
 | V113 | `load.zig` | the name of a table can hold a zero byte | the build of `zero_byte_in_table` |
 | V114 | `load.zig` | a load can have no column | the build of `load_with_no_column` |
+| V115 | `scalar.zig` | a number can have bytes after it | "a value of the wrong size or the wrong bytes is malformed" |
 
 ## sim
 
@@ -375,7 +393,7 @@ caught. Where several tests fail, the table names the first.
 | N20 | `connection_receive.zig` | a statement that the server lost is not prepared again | "a statement that the server lost is prepared again, and one that failed is not" |
 | N21 | `connection_receive.zig` | a FATAL error counts as an ERROR, so the request says `not_committed` | "each scenario comes to what it expects" |
 | N22 | `connection_receive.zig` | a warning is dropped | "each scenario comes to what it expects" |
-| N23 | `connection_receive.zig` | a row with another count of columns reaches the program | "each scenario comes to what it expects" |
+| N23 | `connection_receive.zig` | a row with more columns than the statement reaches the program | "each scenario comes to what it expects" |
 | N24 | `connection_receive.zig` | the Sync that the server dropped during a COPY is not sent again | "each scenario comes to what it expects" |
 | N25 | `connection_receive.zig` | the header of a long row is not dropped | "each scenario comes to what it expects" |
 | N26 | `write_cursor.zig` | a name is not freed before it is used again | "each scenario comes to what it expects" |
@@ -478,6 +496,13 @@ caught. Where several tests fail, the table names the first.
 | N123 | `connection_end.zig` | a request for the position keeps the cause of the lost connection for itself | "the cause of a lost connection goes to the statement behind the request that reads the position" |
 | N124 | `connection_end.zig` | a commit counts only when it is the last request | "a stream from the server is cut and ended at each byte" |
 | N125 | `connection.zig` | a request for the position counts as the start of a new transaction | "a request that reads the position does not bring back a transaction that cannot commit" |
+| N126 | `connection_receive.zig` | a row with fewer columns than the statement reaches the program | "each scenario comes to what it expects" |
+| N127 | `connection_receive.zig` | a row can come when nothing runs | "a connection that has run nothing takes no row" |
+| N128 | `connection_receive.zig` | a row that nobody reads stays in the input | "each scenario comes to what it expects" |
+| N129 | `connection_receive.zig` | a message that has no body can have one | "a message that has no body is wrong with one" |
+| N130 | `connection_send.zig` | a request that waited goes out with its first plan | "each scenario comes to what it expects" |
+| N131 | `connection_send.zig` | a COPY that is refused is not refused at once | "each scenario comes to what it expects" |
+| N132 | `write_cursor.zig` | two statements have one name | "each scenario comes to what it expects" |
 
 Rows N34 and later were run on 2026-12-23, for what the pool needs of a connection. N1 to N33 were run again
 that day. N45, N66 and N71 need `zig build test-pool_test`, because only a pool makes such a request.
@@ -883,14 +908,14 @@ Run on 2026-12-23 against PostgreSQL 18.7, with `tools/check_servers.py`. Each o
 
 ## The proofs
 
-Run on 2026-12-22, with `zig build verify -- <proof>`, and P22 to P28 on 2026-12-23. Each one was caught.
+Run on 2026-12-22, with `zig build verify -- <proof>`, and P3, P4 and P22 to P31 on 2026-12-23. Each one was caught.
 
 | Id | File | Change | The proof that fails |
 | --- | --- | --- | --- |
 | P1 | `core/reader.zig` | `take` lets a field end one byte past the input | `proof_take_gives_the_next_bytes_or_takes_nothing` |
 | P2 | `wire/frame.zig` | `next` gives a frame one byte before its end | `proof_a_frame_lies_in_its_input_and_its_limit` |
 | P3 | `wire/command_tag.zig` | the count of rows multiplies with no check | `proof_the_count_of_a_tag_never_overflows` |
-| P4 | `core/reader.zig` | a negative length is taken | `proof_a_row_of_any_count_is_read_in_its_body` |
+| P4 | `wire/row.zig` | a value can go past the end of its row | `proof_a_row_of_any_count_is_read_in_its_body` |
 | P5 | `wire/report.zig` | the loop over the fields does not count | `proof_an_error_is_read_in_its_body` |
 | P6 | `wire/frame.zig` | `next` takes a length under 4 | `proof_a_cut_changes_no_frame` |
 | P7 | `value/array.zig` | the loop over the elements does not count | `proof_an_array_of_any_count_is_read_in_its_value` |
@@ -915,6 +940,9 @@ Run on 2026-12-22, with `zig build verify -- <proof>`, and P22 to P28 on 2026-12
 | P26 | `connection/progress_copy.zig` | a COPY waits for data after its end | `proof_the_program_keeps_a_copy_valid` |
 | P27 | `connection/progress_copy.zig` | a stop that comes before the server asks for the data is forgotten | `proof_a_stopped_copy_takes_no_data` |
 | P28 | `connection/progress_copy.zig` | a Sync goes out while the server drops it | `proof_data_goes_only_to_a_copy_of_the_program` |
+| P29 | `core/reader.zig` | `value` takes a value that goes past the end | `proof_an_array_of_any_count_is_read_in_its_value` |
+| P30 | `wire/row.zig` | `whole_len` takes a row that is not there to its end | `proof_a_whole_row_lies_in_its_input_and_its_limit` |
+| P31 | `connection/progress.zig` | a request with no statement that waits for "ReadyForQuery" is plain | `proof_each_plain_state_is_valid` |
 
 Run them in the tree itself. In a copy of the tree with its `.zig-cache`, Zig can find the first tree's
 files, and the proof then passes.

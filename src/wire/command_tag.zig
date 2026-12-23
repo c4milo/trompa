@@ -22,22 +22,27 @@ pub const CommandTag = struct {
 /// The last word of `text` when it is a decimal number, or else 0. Each tag with a count of rows ends
 /// with it. A number that a u64 cannot hold is an error, because no server can count so many rows.
 pub fn last_number(text: []const u8) Error!u64 {
-    // The number that the current word spells so far, or null when it is not a number.
-    var number: ?u64 = null;
-    var index: usize = 0;
-    while (index < text.len) : (index += 1) {
-        number = switch (text[index]) {
-            ' ' => 0,
-            '0'...'9' => |digit| if (number) |before| try append_digit(before, digit - '0') else null,
-            else => null,
-        };
+    var number: u64 = 0;
+    // What the next digit to the left counts, or null when that is more than a u64 holds.
+    var unit: ?u64 = 1;
+    var left = text.len;
+    while (left > 0) : (left -= 1) {
+        switch (text[left - 1]) {
+            ' ' => return number,
+            '0'...'9' => |digit| {
+                number = try add_digit(number, unit, digit - '0');
+                unit = if (unit) |count| std.math.mul(u64, count, constants.decimal_base) catch null else null;
+            },
+            else => return 0,
+        }
     }
-    return number orelse 0;
+    return 0;
 }
 
-fn append_digit(before: u64, digit: u8) Error!u64 {
-    const moved = std.math.mul(u64, before, constants.decimal_base) catch return error.Malformed;
-    return std.math.add(u64, moved, digit) catch return error.Malformed;
+fn add_digit(number: u64, unit: ?u64, digit: u8) Error!u64 {
+    if (digit == 0) return number;
+    const part = std.math.mul(u64, unit orelse return error.Malformed, digit) catch return error.Malformed;
+    return std.math.add(u64, number, part) catch return error.Malformed;
 }
 
 // Tests.
@@ -64,6 +69,8 @@ test "the largest count is a number, and one more is malformed" {
     try expect_rows(std.math.maxInt(u64), "SELECT 18446744073709551615");
     try testing.expectError(error.Malformed, last_number("SELECT 18446744073709551616"));
     try testing.expectError(error.Malformed, last_number("SELECT 99999999999999999999"));
+    try testing.expectError(error.Malformed, last_number("SELECT 100000000000000000000"));
+    try expect_rows(7, "SELECT 0000000000000000000000007");
 }
 
 test "a tag is one string and no more" {

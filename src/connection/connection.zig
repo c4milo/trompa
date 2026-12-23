@@ -255,9 +255,7 @@ pub const Connection = struct {
             self.is_spoiled = false;
             self.lacks_transaction = false;
         }
-        self.queue[self.queue_count] = send.plan(self, request);
-        self.queue_count += 1;
-        send.fill(self);
+        send.add(self, request);
     }
 
     /// Whether the request belongs to the transaction that the last one leaves open, or one of them reads the position

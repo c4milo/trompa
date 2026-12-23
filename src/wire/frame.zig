@@ -36,6 +36,13 @@ pub const Tag = enum(u8) {
     row_description = 'T',
 };
 
+/// What each byte says as a tag. A search through the names costs more than the rest of a small message.
+const tags: [std.math.maxInt(u8) + 1]?Tag = blk: {
+    var known: [std.math.maxInt(u8) + 1]?Tag = @splat(null);
+    for (std.enums.values(Tag)) |tag| known[@intFromEnum(tag)] = tag;
+    break :blk known;
+};
+
 /// One whole message. `body` is in the input.
 pub const Frame = struct {
     tag: Tag,
@@ -62,12 +69,19 @@ pub const Next = union(enum) {
     too_long: TooLong,
 };
 
+/// The message at the start of `input`, which `next` found before.
+pub fn found_before(input: []const u8) Frame {
+    const length = std.mem.readInt(i32, input[constants.tag_bytes..constants.header_bytes], .big);
+    const body_bytes = @as(usize, @intCast(length)) - constants.length_bytes;
+    return .{ .tag = tags[input[0]].?, .body = input[constants.header_bytes..][0..body_bytes] };
+}
+
 /// The message at the start of `input`. A shorter part of the same input gives the same answer or
 /// `incomplete`, so the place where a read ends changes nothing.
 pub fn next(input: []const u8, body_bytes_max: usize) Error!Next {
     assert(body_bytes_max <= limits.message_length_max);
     if (input.len < constants.tag_bytes) return .incomplete;
-    const tag = std.enums.fromInt(Tag, input[0]) orelse return error.Malformed;
+    const tag = tags[input[0]] orelse return error.Malformed;
     if (input.len < constants.header_bytes) return .incomplete;
     const length = std.mem.readInt(i32, input[constants.tag_bytes..constants.header_bytes], .big);
     if (length < constants.length_bytes) return error.Malformed;

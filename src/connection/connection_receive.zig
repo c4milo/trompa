@@ -14,13 +14,15 @@ const Event = connection_module.Event;
 const Message = wire.Message;
 const Pending = connection_module.Pending;
 const Received = progress_module.Received;
+const TransactionStatus = wire.session.TransactionStatus;
 
 /// The next event of the messages that have arrived. Null says that the next message is not whole, or that
 /// the connection closed. An event is large, so each function here gives its address and not a copy.
 pub fn next(self: *Connection) ?*const Event {
+    const body_bytes_max = self.input.body_bytes_max();
     // Each pass takes a message or a record, so the bytes that wait bound the loop.
     for (0..self.input.buffer.len + 1) |_| {
-        switch (find(self) catch return violate(self)) {
+        switch (find(self, body_bytes_max) catch return violate(self)) {
             .incomplete => if (!connection_tls.open_record(self)) return wait(self),
             .too_long => |long| start_long_row(self, &long),
             .frame => |frame| {
@@ -33,9 +35,9 @@ pub fn next(self: *Connection) ?*const Event {
 }
 
 /// The message at the start of the input, after what is left of a long row.
-fn find(self: *Connection) wire.frame.Error!wire.frame.Next {
+fn find(self: *Connection, body_bytes_max: usize) wire.frame.Error!wire.frame.Next {
     if (!drop_long_row(self)) return .incomplete;
-    return wire.frame.next(self.input.messages(), self.input.body_bytes_max());
+    return wire.frame.next(self.input.messages(), body_bytes_max);
 }
 
 /// The input ends before a message does. That is the end when nothing more can arrive.
@@ -51,6 +53,7 @@ fn violate(self: *Connection) ?*const Event {
 
 /// Drops what has arrived of a long row. False says that more of it must arrive.
 fn drop_long_row(self: *Connection) bool {
+    if (self.long_row_left == 0) return true;
     const count = @min(self.long_row_left, self.input.messages().len);
     self.input.drop_messages(count);
     self.long_row_left -= count;
@@ -71,17 +74,35 @@ fn start_long_row(self: *Connection, long: *const wire.frame.TooLong) void {
 
 /// Takes one whole message out of the input.
 fn take(self: *Connection, frame: *const wire.Frame) ?*const Event {
-    const message = Message.parse(frame) catch return violate(self);
-    const event = switch (message) {
-        .notice_response => |*report| on_notice(self, report, frame.bytes()),
-        .parameter_status => |*setting| change_setting(self, setting),
-        .notification_response => |*notification| on_notification(self, notification, frame.bytes()),
-        .error_response => |*report| on_error(self, report),
-        else => if (self.phase == .starting) on_start(self, &message) else on_request(self, &message),
-    };
+    if (frame.tag == .data_row and self.phase == .ready) return take_row(self, frame);
+    const event = read(self, frame) catch violate(self);
     // The rows stay in the input until the next call, and `rows_bytes` counts them.
     if (self.rows_bytes == 0) self.input.drop_messages(frame.bytes());
     return event;
+}
+
+/// The first four can come at any time.
+fn read(self: *Connection, frame: *const wire.Frame) wire.frame.Error!?*const Event {
+    return switch (frame.tag) {
+        .notice_response => on_notice(self, &try .parse(frame.body), frame.bytes()),
+        .parameter_status => change_setting(self, &try .parse(frame.body)),
+        .notification_response => on_notification(self, &try .parse(frame.body), frame.bytes()),
+        .error_response => on_error(self, &try .parse(frame.body)),
+        else => if (self.phase == .starting) on_start(self, &try .parse(frame)) else on_request(self, frame),
+    };
+}
+
+/// Takes a row, with those behind it. Rows are most of what a server sends, so nothing here is done twice for one.
+fn take_row(self: *Connection, frame: *const wire.Frame) ?*const Event {
+    if (self.queue_count == 0) return violate(self);
+    const row = wire.row.Row.parse(frame.body) catch return violate(self);
+    const columns = columns_expected(self);
+    if (row.column_count != columns and self.queue[0].request.kind != .script) return violate(self);
+    const step = self.queue[0].progress.receive(.row) catch return violate(self);
+    if (step == .row) return collect_rows(self, frame.bytes(), columns);
+    assert(step == .go_on);
+    self.input.drop_messages(frame.bytes());
+    return null;
 }
 
 /// The last warning of a request goes out with its end. It can say that a commit is not on a standby. A notice lies in
@@ -159,16 +180,17 @@ fn forget_statements(self: *Connection, report: *const wire.report.Report) void 
     };
 }
 
-fn on_request(self: *Connection, message: *const Message) ?*const Event {
+fn on_request(self: *Connection, frame: *const wire.Frame) ?*const Event {
     if (self.queue_count == 0) return violate(self);
-    const received = received_of(self, message) orelse return violate(self);
+    const received = received_of(self, frame) orelse return violate(self);
     const pending = &self.queue[0];
     const step = pending.progress.receive(received) catch return violate(self);
     // The Sync of a COPY goes out as soon as the server says that it takes no data.
     if (pending.progress.copy != .none) send.fill(self);
     switch (step) {
         .go_on => return null,
-        .row => return collect_rows(self),
+        // `take_row` has each row.
+        .row => unreachable,
         .data => return collect_data(self),
         .take_data => connection_copy.start(self, pending),
         .prepared => |part| self.prepared.set(pending.request.parts[part].statement.declared),
@@ -208,33 +230,49 @@ fn end_request(self: *Connection, end: *const progress_module.End) *const Event 
     return event;
 }
 
-/// What a message means to the state of a request, or null when no request can get it.
-fn received_of(self: *Connection, message: *const Message) ?Received {
-    const pending = &self.queue[0];
-    return switch (message.*) {
-        .parse_complete => .parse_complete,
-        .bind_complete => .bind_complete,
-        .close_complete => .close_complete,
-        .parameter_description => |*parameters| .{ .parameters = are_parameters_right(self, parameters) },
-        .row_description => |*columns| .{ .columns = are_columns_right(self, columns) },
-        .no_data => .{ .columns = are_columns_right(self, &.{ .column_count = 0, .bytes = "" }) },
-        .data_row => |*row| if (row.column_count == columns_expected(self) or pending.request.kind == .script) .row else null,
-        .command_complete => |*tag| .{ .complete = .{ .command = command_of(tag.text), .rows = tag.rows } },
-        .empty_query_response => .empty_query,
-        .copy_in_response => |*copy| if (is_copy_right(self, copy)) .copy_in else null,
-        .copy_out_response => .copy_out,
+/// What a message means to the state of a request. Null when no request can get it, or when it breaks its format. It
+/// reads each message for itself, because a `Message` has space for the longest one.
+fn received_of(self: *Connection, frame: *const wire.Frame) ?Received {
+    const body = frame.body;
+    return switch (frame.tag) {
+        .parse_complete => without_body(body, .parse_complete),
+        .bind_complete => without_body(body, .bind_complete),
+        .close_complete => without_body(body, .close_complete),
+        .empty_query_response => without_body(body, .empty_query),
+        .copy_done => without_body(body, .copy_done),
+        .no_data => without_body(body, .{ .columns = are_columns_right(self, &.{ .column_count = 0, .bytes = "" }) }),
+        .parameter_description => .{ .parameters = are_parameters_right(self, &(wire.description.ParameterDescription.parse(body) catch return null)) },
+        .row_description => .{ .columns = are_columns_right(self, &(wire.description.RowDescription.parse(body) catch return null)) },
+        .command_complete => complete_of(body),
+        .copy_in_response => if (is_copy_right(self, &(wire.copy.CopyStart.parse(body) catch return null))) .copy_in else null,
+        .copy_out_response => {
+            _ = wire.copy.CopyStart.parse(body) catch return null;
+            return .copy_out;
+        },
         .copy_data => .copy_data,
-        .copy_done => .copy_done,
-        .ready_for_query => |status| .{ .ready = status },
+        .ready_for_query => .{ .ready = TransactionStatus.parse(body) catch return null },
         else => null,
     };
 }
 
+fn complete_of(body: []const u8) ?Received {
+    const tag = wire.command_tag.CommandTag.parse(body) catch return null;
+    return .{ .complete = .{ .command = command_of(tag.text), .rows = tag.rows } };
+}
+
+fn without_body(body: []const u8, received: Received) ?Received {
+    return if (body.len == 0) received else null;
+}
+
 /// PREPARE TRANSACTION leaves the commit to a later command, so it is no commit either.
 fn command_of(tag: []const u8) progress_module.Command {
-    if (std.mem.eql(u8, tag, "COMMIT")) return .commit;
-    const is_rollback = std.mem.eql(u8, tag, "ROLLBACK") or std.mem.eql(u8, tag, "PREPARE TRANSACTION");
-    return if (is_rollback) .rollback else .other;
+    if (tag.len == 0) return .other;
+    return switch (tag[0]) {
+        'C' => if (std.mem.eql(u8, tag, "COMMIT")) .commit else .other,
+        'R' => if (std.mem.eql(u8, tag, "ROLLBACK")) .rollback else .other,
+        'P' => if (std.mem.eql(u8, tag, "PREPARE TRANSACTION")) .rollback else .other,
+        else => .other,
+    };
 }
 
 /// The statement that the server describes or runs, or null for SQL that is known only at run time.
@@ -284,15 +322,15 @@ fn columns_expected(self: *const Connection) usize {
     return description.columns.len;
 }
 
-/// The rows that have arrived whole, from the one at the start of the input on. A message that is no row, or
-/// that is not right, waits for the next call.
-fn collect_rows(self: *Connection) *const Event {
+/// The rows that have arrived whole, from the one at the start of the input on, which has `first_bytes`. A message that
+/// is no row, or that is not right, waits for the next call.
+fn collect_rows(self: *Connection, first_bytes: usize, columns: usize) *const Event {
     const messages = self.input.messages();
-    const columns = columns_expected(self);
-    var len: usize = 0;
+    var len = first_bytes;
     // Each pass takes the header of a message at least.
+    const body_bytes_max = self.input.body_bytes_max();
     for (0..messages.len / wire.constants.header_bytes + 1) |_| {
-        len += row_len(messages[len..], self.input.body_bytes_max(), columns) orelse break;
+        len += wire.row.whole_len(messages[len..], body_bytes_max, columns) orelse break;
     }
     assert(len > 0 and len <= messages.len);
     self.rows_bytes = len;
@@ -303,14 +341,6 @@ fn collect_rows(self: *Connection) *const Event {
         .column_type_ids = if (is_dynamic) self.column_type_ids[0..@min(self.column_count, self.column_type_ids.len)] else &.{},
         .messages = messages[0..len],
     } });
-}
-
-/// The length of the row at the start of `messages`, or null when there is none that is whole and right.
-fn row_len(messages: []const u8, body_bytes_max: usize, columns: usize) ?usize {
-    const found = wire.frame.next(messages, body_bytes_max) catch return null;
-    if (found != .frame or found.frame.tag != .data_row) return null;
-    const row = wire.row.Row.parse(found.frame.body) catch return null;
-    return if (row.column_count == columns) found.frame.bytes() else null;
 }
 
 /// The data of a COPY that has arrived whole, from the message at the start of the input on.
@@ -333,12 +363,18 @@ test "a load goes on only in the binary format, with each of its columns" {
     const parts = [_]connection_module.Part{.{ .statement = .{ .copy = .{ .sql = Load.sql, .check = &Load.check } } }};
     var connection: Connection = undefined;
     connection.queue[0].request = &.{ .kind = .statements, .parts = &parts };
-    const starts = [_]struct { wire.copy.CopyStart, ?Received }{
-        .{ .{ .format = .binary, .column_count = 2 }, .copy_in },
-        .{ .{ .format = .text, .column_count = 2 }, null },
-        .{ .{ .format = .binary, .column_count = 1 }, null },
+    const starts = [_]struct { wire.copy.CopyStart, bool }{
+        .{ .{ .format = .binary, .column_count = 2 }, true },
+        .{ .{ .format = .text, .column_count = 2 }, false },
+        .{ .{ .format = .binary, .column_count = 1 }, false },
     };
-    for (&starts) |*start| {
-        try std.testing.expectEqual(start[1], received_of(&connection, &.{ .copy_in_response = start[0] }));
+    for (&starts) |*start| try std.testing.expectEqual(start[1], is_copy_right(&connection, &start[0]));
+}
+
+test "a message that has no body is wrong with one" {
+    var connection: Connection = undefined;
+    for ([_]wire.frame.Tag{ .parse_complete, .bind_complete, .close_complete, .empty_query_response, .copy_done }) |tag| {
+        try std.testing.expect(received_of(&connection, &.{ .tag = tag, .body = "" }) != null);
+        try std.testing.expectEqual(null, received_of(&connection, &.{ .tag = tag, .body = "I" }));
     }
 }
