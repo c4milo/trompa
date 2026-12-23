@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a vulnerability
+    url: https://github.com/c4milo/trompa/security/advisories/new
+    about: Report it in private, as SECURITY.md describes. Do not open a public issue.
+  - name: Read the design
+    url: https://github.com/c4milo/trompa/blob/main/docs/design.md
+    about: The API, what each outcome means, the limits, and what trompa leaves out.

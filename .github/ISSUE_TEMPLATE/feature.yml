@@ -1,0 +1,25 @@
+name: Feature
+description: Ask for something that trompa does not do.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        First look at [section 1](https://github.com/c4milo/trompa/blob/main/docs/design.md#1-scope) and [section 15](https://github.com/c4milo/trompa/blob/main/docs/design.md#15-decisions-with-the-alternatives-they-beat) of the design. They say what the first version leaves out, and why.
+  - type: textarea
+    id: need
+    attributes:
+      label: What your program needs
+      description: The program, what it wants to do, and what it cannot do now.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What you do today
+      description: How your program works without it.
+  - type: textarea
+    id: source
+    attributes:
+      label: Source
+      description: The section of PostgreSQL's documentation that describes it, when there is one.

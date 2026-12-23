@@ -1,0 +1,55 @@
+name: Bug
+description: trompa does something that its documents or PostgreSQL's protocol say it must not do.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not report a vulnerability here. [SECURITY.md](https://github.com/c4milo/trompa/blob/main/SECURITY.md) says where to send it.
+        Remove passwords and private data from what you paste.
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: The calls that your program made, and the events that it got. For a failure, give its cause, its outcome and the SQLSTATE.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to repeat it
+      description: A small program or a test, with the SQL that creates the tables.
+      render: zig
+  - type: input
+    id: version
+    attributes:
+      label: Versions
+      description: The release or the commit of trompa, and the output of `zig version`.
+      placeholder: trompa v0.1.0, zig 0.16.0
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: Server
+      description: The output of `SELECT version()`, and what is between your program and the server, such as PgBouncer or a cloud provider.
+      placeholder: PostgreSQL 18.7, direct
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - Linux with io_uring
+        - Linux with epoll
+        - macOS with kqueue
+        - My own driver
+    validations:
+      required: true

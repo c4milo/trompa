@@ -36,7 +36,15 @@ const source_directories = [_][]const u8{ "bench", "build", "examples", "io", "s
 const lint_rule_directories = source_directories ++ [_][]const u8{"docs"};
 
 /// The files outside those directories that the rules read.
-const lint_rule_files = [_][]const u8{ "README.md", "CLAUDE.md", "build.zig" };
+const lint_rule_files = [_][]const u8{
+    "README.md",
+    "CLAUDE.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "CODE_OF_CONDUCT.md",
+    ".github/pull_request_template.md",
+    "build.zig",
+};
 
 /// Each tool whose own tests `zig build test` runs, so a rule cannot lose its test in silence.
 const tool_test_roots = [_][]const u8{
