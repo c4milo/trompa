@@ -1,124 +1,34 @@
-# The comparison of trompa with other PostgreSQL libraries: bench/competitors/compare.py, which a person on Linux with
-# four cores runs for the same answer. It runs on each release tag, and when a person starts it by hand.
-#
-# The runner is the one of colibri's comparison, an arm64 machine with four cores of its own. GitHub has more than one
-# processor there, and one machine is one sample, so the comparison runs on three. The numbers of one machine compare, and
-# no time of one compares with a time of another.
-#
-# The job `charts` runs bench/competitors/publish.py, which draws the charts and shows what changed since the release
-# before. On a release tag it also attaches the results and the charts to the release, writes them into its notes, and
-# puts the charts into the branch `charts`, from which the README shows them.
+# A branch for one measurement: what a small exchange costs with each way to receive. It is not for main.
 name: bench
 
 on:
-  push:
-    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   workflow_dispatch:
     inputs:
-      quick:
-        description: "Measure for one second each, to see that everything works"
-        type: boolean
-        default: false
       only:
-        description: "Arguments of compare.py for a part of the comparison, such as: --only trompa --only libpq --panel one"
+        description: "The variants of bench/receive_cost/receive_cost.c"
         type: string
-        default: ""
-      run:
-        description: "Measure nothing, and take the results of this earlier run"
-        type: string
-        default: ""
-      readme:
-        description: "Show the charts in the README, also when this is no release"
-        type: boolean
-        default: false
+        default: "epoll epoll-attempt epoll-attempt-shot plain plain-flag plain-coop first multi multi-first fixed multi-fixed rfd skip direct direct-multi"
 
 permissions:
   contents: read
 
-env:
-  # The Zig that builds pg.zig alone, whose main branch needs it.
-  PG_ZIG_VERSION: 0.17.1
-  PG_ZIG_SHA256: a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795
-
 jobs:
-  compare:
-    name: bench/competitors/compare.py, machine ${{ matrix.machine }}
-    if: ${{ !inputs.run }}
+  measure:
+    name: receive_cost, machine ${{ matrix.machine }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 120
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2, 3]
+        machine: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/zig
-      - name: Install PostgreSQL 18 and libpq
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q postgresql-common
-          echo 'create_main_cluster = false' | sudo tee /etc/postgresql-common/createcluster.conf
-          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y -q postgresql-18 libpq-dev python3-venv
-      - name: Install the Zig of pg.zig
-        run: |
-          name="zig-aarch64-linux-$PG_ZIG_VERSION"
-          curl -fsSL --retry 5 --retry-all-errors "https://ziglang.org/download/$PG_ZIG_VERSION/$name.tar.xz" -o "$RUNNER_TEMP/zig.tar.xz"
-          echo "$PG_ZIG_SHA256  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
-          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
-          echo "PG_ZIG_ZIG=$RUNNER_TEMP/$name/zig" >> "$GITHUB_ENV"
-      - name: Build the programs, and run them in turns
+      - name: Measure
         env:
-          QUICK: ${{ inputs.quick && '--quick' || '' }}
-          ONLY: ${{ inputs.only }}
+          VARIANTS: ${{ inputs.only }}
         run: |
-          # shellcheck disable=SC2086 # Each word is an argument.
-          python3 bench/competitors/compare.py --build $QUICK $ONLY /usr/lib/postgresql/18/bin "results-${{ matrix.machine }}.json"
-          # The log is there for a reader who cannot open the artifact.
-          python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin)))' < "results-${{ matrix.machine }}.json"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: results-${{ matrix.machine }}
-          path: results-${{ matrix.machine }}.json
-
-  charts:
-    name: bench/competitors/publish.py
-    needs: compare
-    # `compare` does not run when the results are of an earlier run, and this job then runs all the same.
-    if: ${{ !failure() && !cancelled() && !inputs.only }}
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          # The tags name the release before.
-          fetch-depth: 0
-      - uses: actions/download-artifact@v7
-        with:
-          pattern: results-*
-          path: charts
-          merge-multiple: true
-          run-id: ${{ inputs.run || github.run_id }}
-          github-token: ${{ github.token }}
-      - name: Draw the charts, and publish those of a release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          MEASURED: ${{ inputs.run || github.run_id }}
-          QUICK: ${{ inputs.quick }}
-          README: ${{ inputs.readme }}
-        run: |
-          options=()
-          # A quick run shows only that everything works, so nobody is to read its numbers.
-          if [ "$QUICK" != true ]; then
-            if [ "$GITHUB_REF_TYPE" = tag ]; then options+=(--release "$GITHUB_REF_NAME"); fi
-            if [ "$README" = true ]; then options+=(--readme); fi
-          fi
-          python3 bench/competitors/publish.py "${options[@]}" "$MEASURED" charts
-          cat charts/results.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: charts
-          path: charts
+          lscpu | grep "Model name"; uname -r
+          gcc -O2 -o receive_cost bench/receive_cost/receive_cost.c
+          # shellcheck disable=SC2086 # Each word is a variant.
+          python3 bench/receive_cost/run.py ./receive_cost 9 1 1 90 230 $VARIANTS
+          python3 bench/receive_cost/run.py ./receive_cost 5 1 4 90 9500 $VARIANTS
