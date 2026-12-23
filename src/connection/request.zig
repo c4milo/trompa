@@ -46,6 +46,9 @@ pub const Request = struct {
     /// Whether each part has an end of its own. The parts share one Sync all the same, so the server runs none
     /// after one that fails, nor after a BEGIN that fails.
     is_bundle: bool = false,
+    /// Whether it only asks how far the server is in its log. It can go out together with the request before it or behind
+    /// it, and each has a transaction of its own.
+    reads_position: bool = false,
     parts: []const Part = &.{},
     /// The text of a script. It holds no zero byte.
     script: []const u8 = "",
@@ -63,6 +66,7 @@ pub const Request = struct {
         assert(!self.is_bundle or (self.is_in_transaction and self.kind == .statements));
         assert(self.begin == null or (self.is_in_transaction and self.kind == .statements));
         assert(!self.is_bundle or self.copy() == null);
+        assert(!self.reads_position or (self.kind == .statements and !self.is_in_transaction and self.copy() == null));
         assert(self.is_in_transaction == (self.kind == .commit or self.kind == .rollback) or self.kind == .statements);
     }
 };

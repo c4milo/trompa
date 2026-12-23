@@ -15,7 +15,7 @@ const Server = @import("server.zig").Server;
 /// What one SQL text does: a command of a transaction, or an answer of the script by its place.
 pub const Command = union(enum) {
     empty,
-    begin,
+    begin: struct { is_read_only: bool },
     commit,
     rollback,
     listen: Name,
@@ -26,7 +26,7 @@ pub const Command = union(enum) {
     pub fn of(script: []const Answer, sql: []const u8) ?Command {
         if (script_module.find(script, sql)) |index| return .{ .scripted = index };
         if (sql.len == 0) return .empty;
-        if (std.mem.startsWith(u8, sql, "BEGIN")) return .begin;
+        if (std.mem.startsWith(u8, sql, "BEGIN")) return .{ .begin = .{ .is_read_only = std.mem.indexOf(u8, sql, " READ ONLY") != null } };
         if (std.mem.eql(u8, sql, "COMMIT")) return .commit;
         if (std.mem.eql(u8, sql, "ROLLBACK")) return .rollback;
         if (server_listen.channel_of(sql, "LISTEN ")) |channel| return .{ .listen = channel };
@@ -89,6 +89,8 @@ const Wait = struct {
 /// What a session has done and not finished.
 pub const Work = struct {
     transaction: enum { idle, implicit, block, failed } = .idle,
+    /// Whether the BEGIN said "READ ONLY".
+    is_read_only: bool = false,
     /// The kind of the message that runs. It says what follows an error.
     request: enum { extended, query, sync } = .extended,
     /// The changes of each answer that have not committed.
@@ -135,6 +137,7 @@ const standby_cancel: Report = .{
     .message = "canceling wait for synchronous replication due to user request",
     .detail = "The transaction has already committed locally, but might not have been replicated to the standby.",
 };
+const refused_write: Report = .{ .code = "25006", .message = "cannot execute INSERT in a read-only transaction" };
 const already_in_transaction: Report = .{ .severity = .warning, .code = "25001", .message = "there is already a transaction in progress" };
 const no_transaction: Report = .{ .severity = .warning, .code = "25P01", .message = "there is no transaction in progress" };
 
@@ -183,12 +186,13 @@ pub fn execute(server: *Server, command: Command, place: Place, now_ns: u64) voi
             server.send(server_message.empty, .{'I'});
             if (place == .last) commit(server, .{ .tag = null, .is_ready = true }, now_ns);
         },
-        .begin => {
+        .begin => |*options| {
             if (server.work.transaction == .block) {
                 server.nested_begins += 1;
                 server.send(server_message.report, .{&already_in_transaction});
             }
             server.work.transaction = .block;
+            server.work.is_read_only = options.is_read_only;
             complete(server, "BEGIN", place, now_ns);
         },
         .commit => end_transaction(server, true, place, now_ns),
@@ -233,6 +237,7 @@ fn finish_scripted(server: *Server, index: usize, place: Place, now_ns: u64) voi
     const answer = &server.script[index];
     if (answer.warning) |*warning| server.send(server_message.report, .{warning});
     if (failure_of(answer, .execute)) |report| return fail(server, report);
+    if (answer.writes and (server.options.is_standby or server.work.is_read_only)) return fail(server, &refused_write);
     const columns = answer.described_columns();
     if (place != .extended and columns.len > 0) server.send(server_message.row_description, .{columns});
     switch (answer.copy) {
@@ -240,6 +245,11 @@ fn finish_scripted(server: *Server, index: usize, place: Place, now_ns: u64) voi
         // A client of these tests refuses a COPY of a query, so the rest of the query never runs.
         .from_client => return server_copy.start(server, index, place),
         .to_client => server.send(server_message.copy_response, .{ 'H', answer.columns.len, answer.is_binary() }),
+    }
+    if (answer.gives_position) {
+        var bytes: [@sizeOf(u64)]u8 = undefined;
+        std.mem.writeInt(u64, &bytes, server.position(), .big);
+        server.send(server_message.data_row, .{&[_]?[]const u8{&bytes}});
     }
     for (answer.rows) |row| {
         if (answer.copy == .none) server.send(server_message.data_row, .{row}) else server.send(server_message.copy_data, .{row[0].?});
@@ -276,10 +286,7 @@ fn commit(server: *Server, reply: Reply, now_ns: u64) void {
         work.transaction = .idle;
         return fail(server, report);
     }
-    for (&server.database.committed, &work.pending) |*committed, *pending| {
-        committed.* += pending.*;
-        pending.* = 0;
-    }
+    server.database.commit(&work.pending);
     server_listen.commit(server);
     if (work.standby_ns == 0) return finish_commit(server, reply);
     work.wait = .{ .until_ns = now_ns + work.standby_ns, .then = .{ .commit = reply } };

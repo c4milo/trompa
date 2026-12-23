@@ -357,13 +357,21 @@ pub const Link = struct {
         self.parts_warned = 0;
     }
 
-    /// Submits what the connection can take: one request, or the rest of its transaction too.
+    /// Whether the request can go out behind the one before it: they share a transaction, or one reads the position.
+    fn follows(self: *const Link, index: usize) bool {
+        if (!self.options.is_pipelined or index == 0) return false;
+        const request = &self.scenario.requests[index];
+        const last = &self.scenario.requests[index - 1];
+        if (request.is_in_transaction) return request.begin == null;
+        return request.reads_position != last.reads_position;
+    }
+
+    /// Submits what the connection can take: one request, or those that follow it too.
     fn submit_next(self: *Link) void {
         for (self.submitted..self.scenario.requests.len) |index| {
             const request = &self.scenario.requests[index];
             if (self.connection.phase != .ready) return;
-            const follows = self.options.is_pipelined and request.is_in_transaction and request.begin == null;
-            if (!self.connection.is_idle() and !follows) return;
+            if (!self.connection.is_idle() and !self.follows(index)) return;
             if (self.options.spoils_before == index) self.connection.spoil();
             self.connection.submit(request);
             self.submitted += 1;

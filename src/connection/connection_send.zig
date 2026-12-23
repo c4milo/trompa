@@ -81,7 +81,7 @@ pub fn plan(self: *const Connection, request: *const Request) Pending {
 
 /// Whether the request is a statement that must not run, because one before it did not.
 pub fn is_unwanted(self: *const Connection, pending: *const Pending) bool {
-    return self.is_spoiled and !pending.has_started and pending.request.kind == .statements;
+    return self.is_spoiled and !pending.has_started and pending.request.kind == .statements and pending.request.is_in_transaction;
 }
 
 /// A statement behind a BEGIN that fails would run, and commit by itself.

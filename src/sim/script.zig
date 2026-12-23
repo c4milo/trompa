@@ -56,6 +56,8 @@ pub const Answer = struct {
     tag: []const u8 = "",
     /// Whether the statement changes the database, which counts each change that commits.
     writes: bool = false,
+    /// Whether the one row is how far the server sees, as an `int8`: the place in the log of the last change that it has.
+    gives_position: bool = false,
     /// The channel and the payload of a statement that notifies.
     notifies: ?struct { channel: []const u8, payload: []const u8 = "" } = null,
     warning: ?Report = null,
@@ -90,9 +92,24 @@ pub const Notice = struct { channel: []const u8, payload: []const u8, process_id
 /// What the server knows and the client may not: how often the change of each answer has committed.
 pub const Database = struct {
     committed: [limits.answers_max]u32 = @splat(0),
+    /// The place of the primary in its log. Each commit that writes moves it.
+    position: u64 = 1,
+    /// The place after the last commit of each answer.
+    committed_at: [limits.answers_max]u64 = @splat(0),
     /// Each NOTIFY that committed, in the order of the commits.
     notices: [limits.notices_max]Notice = undefined,
     notice_count: usize = 0,
+
+    /// Adds the changes of a transaction that commits, and drops them from `pending`.
+    pub fn commit(self: *Database, pending: *[limits.answers_max]u32) void {
+        const has_changes = !std.mem.allEqual(u32, pending, 0);
+        self.position += @intFromBool(has_changes);
+        for (&self.committed, &self.committed_at, pending) |*committed, *at, *count| {
+            if (count.* > 0) at.* = self.position;
+            committed.* += count.*;
+            count.* = 0;
+        }
+    }
 
     /// Another session notifies. The sessions that listen say so at their next turn.
     pub fn notify(self: *Database, channel: []const u8, payload: []const u8, process_id: u32) void {

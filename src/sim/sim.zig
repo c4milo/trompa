@@ -38,4 +38,5 @@ test {
     _ = stream;
     _ = @import("server_run.zig");
     _ = @import("server_recording_test.zig");
+    _ = @import("server_test.zig");
 }

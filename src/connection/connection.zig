@@ -4,7 +4,8 @@
 //!
 //! - `connection.zig` holds the queue of requests. `input.zig` and `output.zig` hold the buffers.
 //! - `connection_send.zig` writes the requests, `connection_receive.zig` takes the server's messages, and
-//!   `connection_tls.zig` starts and ends TLS. `connection_copy.zig` moves the data of a COPY from the client.
+//!   `connection_tls.zig` starts and ends TLS. `connection_copy.zig` moves the data of a COPY from the client, and
+//!   `connection_end.zig` ends the requests.
 //! - `progress.zig` holds the rules of one request, and `write_cursor.zig` writes its messages.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -13,6 +14,7 @@ const tls = @import("tls");
 const value = @import("value");
 const wire = @import("wire");
 const connection_copy = @import("connection_copy.zig");
+const connection_end = @import("connection_end.zig");
 const connection_tls = @import("connection_tls.zig");
 const receive = @import("connection_receive.zig");
 const request_module = @import("request.zig");
@@ -69,7 +71,7 @@ pub const CloseCause = enum {
 
     /// Why a request failed that did not fail before. The cause is that of the oldest request. The others
     /// lost their connection.
-    fn of_request(self: CloseCause, is_oldest: bool) core.Cause {
+    pub fn of_request(self: CloseCause, is_oldest: bool) core.Cause {
         if (!is_oldest and self != .closed) return .connection;
         return switch (self) {
             .server => .server,
@@ -191,7 +193,7 @@ pub const Connection = struct {
     server_error: server_error.StoredError = .{},
     /// Whether `server_error` holds the reason of the close.
     is_error_of_close: bool = false,
-    /// Whether a request ended because the connection closed.
+    /// Whether a request that is for a program ended because the connection closed.
     has_ended_by_close: bool = false,
     warning: server_error.StoredError = .{},
     has_warning: bool = false,
@@ -242,13 +244,14 @@ pub const Connection = struct {
     }
 
     /// Sends a request after those that the connection has. The caller sends a second one only in the
-    /// transaction of the first.
+    /// transaction of the first, or when one of the two reads the server's position.
     pub fn submit(self: *Connection, request: *const Request) void {
         assert(self.phase == .ready);
         assert(self.queue_count < self.queue.len);
-        if (self.queue_count > 0) assert(self.takes_behind(request));
         request.check();
-        if (!request.is_in_transaction or request.begin != null) {
+        if (self.queue_count > 0) {
+            assert(self.takes_behind(request));
+        } else if (!request.is_in_transaction or request.begin != null) {
             self.is_spoiled = false;
             self.lacks_transaction = false;
         }
@@ -257,9 +260,12 @@ pub const Connection = struct {
         send.fill(self);
     }
 
-    /// Whether the request belongs to the transaction that the last one leaves open.
+    /// Whether the request belongs to the transaction that the last one leaves open, or one of them reads the position
+    /// and no transaction is open between them.
     fn takes_behind(self: *const Connection, request: *const Request) bool {
         const last = self.queue[self.queue_count - 1].request;
+        if (last.reads_position) return !request.is_in_transaction and !request.reads_position;
+        if (request.reads_position) return !(last.is_in_transaction and last.kind == .statements);
         return last.is_in_transaction and last.kind == .statements and request.is_in_transaction and request.begin == null;
     }
 
@@ -363,7 +369,7 @@ pub const Connection = struct {
     /// Whether `next` has nothing to do. A pool asks each of its connections on each turn, and most of them wait for the
     /// server or for a request.
     pub fn is_quiet(self: *const Connection) bool {
-        return self.phase == .ready and self.input.is_quiet() and self.copy_writer.internal.phase == .none and !self.has_unwanted();
+        return self.phase == .ready and self.input.is_quiet() and self.copy_writer.internal.phase == .none and !connection_end.has_unwanted(self);
     }
 
     /// The next event, or null when the connection waits for the socket or for a request. The event is valid until
@@ -376,47 +382,12 @@ pub const Connection = struct {
         if (self.phase == .tls_requested) connection_tls.take_answer(self);
         if (self.phase == .tls_handshake) connection_tls.shake_hands(self);
         if (self.phase == .starting or self.phase == .ready) {
-            if (self.next_unwanted() orelse receive.next(self) orelse connection_copy.give_writer(self)) |event| return event;
+            if (connection_end.next_unwanted(self) orelse receive.next(self) orelse connection_copy.give_writer(self)) |event| return event;
         }
         return switch (self.phase) {
             .tls_requested, .tls_handshake, .starting, .ready, .closed => null,
-            .closing => self.next_end(),
+            .closing => connection_end.next_end(self),
         };
-    }
-
-    /// Takes the oldest request from the queue, whose progress has come to `end`.
-    pub fn pop(self: *Connection, end: *const progress.End) Ended {
-        assert(self.queue_count > 0);
-        const lacks_commit = self.is_void(&self.queue[0]);
-        const ended: Ended = .{
-            .request = self.queue[0].request,
-            .part = end.part,
-            .cause = if (lacks_commit) end.cause orelse .transaction_aborted else end.cause,
-            .outcome = if (lacks_commit) .not_committed else end.outcome,
-            .rows = end.rows,
-            // The error that follows wrong types is the server's answer to a refused COPY.
-            .server = if (self.has_error_of_oldest() and end.cause != .type_mismatch) self.server_error.view() else null,
-            .warning = self.take_warning(),
-        };
-        self.queue_count -= 1;
-        self.written_count -|= 1;
-        std.mem.copyForwards(Pending, self.queue[0..self.queue_count], self.queue[1..][0..self.queue_count]);
-        return ended;
-    }
-
-    pub fn take_warning(self: *Connection) ?ServerError {
-        defer self.has_warning = false;
-        return if (self.has_warning) self.warning.view() else null;
-    }
-
-    /// Whether the request is a commit that commits nothing: it rolls back, or the server has no transaction.
-    fn is_void(self: *const Connection, pending: *const Pending) bool {
-        return pending.request.kind == .commit and (pending.cursor.rolls_back or self.lacks_transaction);
-    }
-
-    fn has_error_of_oldest(self: *const Connection) bool {
-        const is_told = self.phase != .closing or self.has_ended_by_close;
-        return self.queue[0].progress.has_error or (self.is_error_of_close and !is_told);
     }
 
     /// Keeps the event until the next call of `next`.
@@ -425,48 +396,9 @@ pub const Connection = struct {
         return &self.event;
     }
 
-    /// The end of the oldest request, or of the connection once no request is left.
-    fn next_end(self: *Connection) *const Event {
-        if (self.queue_count == 0) {
-            self.phase = .closed;
-            return self.give(.{ .closed = .{
-                .cause = self.close_cause,
-                .server = if (self.is_error_of_close) self.server_error.view() else null,
-                .tls = self.tls_failure,
-            } });
-        }
-        const end = self.queue[0].progress.end_at_loss(self.close_cause.of_request(!self.has_ended_by_close), .{
-            .is_whole = self.is_given(&self.queue[0]),
-            .is_commit_whole = self.is_commit_given(),
-        });
-        const event = self.give(.{ .ended = self.pop(&end) });
-        self.has_ended_by_close = true;
-        return event;
-    }
-
-    fn is_given(self: *const Connection, pending: *const Pending) bool {
-        const end_at = pending.end_at orelse return false;
-        return end_at <= self.output.given;
-    }
-
-    /// Whether the server can have a commit that commits. It is the last request of its transaction.
-    fn is_commit_given(self: *const Connection) bool {
-        const last = &self.queue[self.queue_count - 1];
-        return last.request.kind == .commit and self.is_given(last) and !self.is_void(last);
-    }
-
-    /// Whether the oldest request must not run. It then ends without a word of the server.
-    fn has_unwanted(self: *const Connection) bool {
-        return self.queue_count > 0 and send.is_unwanted(self, &self.queue[0]);
-    }
-
-    /// The end of the oldest request when it must not run, or null.
-    fn next_unwanted(self: *Connection) ?*const Event {
-        if (!self.has_unwanted()) return null;
-        assert(self.written_count == 0);
-        const event = self.give(.{ .ended = self.pop(&.{ .cause = .transaction_aborted, .outcome = .not_committed, .rows = 0, .is_session_usable = true }) });
-        send.fill(self);
-        return event;
+    /// The request that the next event is about, or null when there is none.
+    pub fn oldest(self: *const Connection) ?*const Request {
+        return if (self.queue_count > 0) self.queue[0].request else null;
     }
 };
 
@@ -477,6 +409,7 @@ comptime {
 
 test {
     _ = @import("connection_copy.zig");
+    _ = @import("connection_end.zig");
     _ = @import("connection_receive.zig");
     _ = @import("connection_send.zig");
     _ = @import("connection_tls.zig");

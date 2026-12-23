@@ -102,6 +102,23 @@ test "the first request that a lost connection ends has the cause, and the other
     try testing.expect(lost > 1);
 }
 
+test "the cause of a lost connection goes to the statement behind the request that reads the position" {
+    const scenario = find("a request that reads the position, before a statement and behind it");
+    var link: Link = undefined;
+    try link.run(scenario, &.{ .is_pipelined = true });
+    var lost: usize = 0;
+    for (0..link.options.to_client.delivered) |at| {
+        link.run(scenario, &.{ .is_pipelined = true, .changes = &.{.{ .at = at, .with = 0xff }} }) catch |err| {
+            // A length that grew makes the connection wait for bytes that never come.
+            if (err == error.Stuck) continue else return err;
+        };
+        if (link.ended == 0 or link.results[0].cause != .protocol) continue;
+        try testing.expectEqual(.protocol, link.results[1].cause);
+        lost += 1;
+    }
+    try testing.expect(lost > 0);
+}
+
 test "a statement that the server lost is prepared again, and one that failed is not" {
     var link: Link = undefined;
     try link.run(find("a statement whose plan changed"), &.{});
@@ -140,6 +157,15 @@ test "a statement is never unknown when the end of its transaction can only roll
         try link.run(scenario, &ended);
         for (link.results[0..@min(link.ended, last + 1)]) |*result| try testing.expect(result.outcome != .unknown and result.outcome != .committed);
     }
+}
+
+test "a request that reads the position does not bring back a transaction that cannot commit" {
+    const scenario = find("a request that reads the position behind a transaction that commits");
+    var link: Link = undefined;
+    try link.run(scenario, &.{ .is_pipelined = true, .spoils_before = 2 });
+    try testing.expectEqual(.transaction_aborted, link.results[2].cause);
+    try testing.expectEqual(null, link.results[3].cause);
+    try link.check_claims();
 }
 
 test "a server that changes its encoding loses the session" {

@@ -146,6 +146,7 @@ const statement_answers = [_]Answer{
     .{ .sql = "COPY in", .copy = .from_client },
     .{ .sql = "COPY out", .copy = .to_client, .rows = &.{ &.{"1\n"}, &.{"long" ** 512} }, .tag = "COPY 2", .writes = true },
     .{ .sql = begin_serializable, .failure = .{ .stage = .execute, .report = .{ .code = "0A000", .message = "cannot use serializable mode in a hot standby" } } },
+    .{ .sql = "SELECT position", .columns = &.{id_column}, .tag = "SELECT 1", .gives_position = true },
     .{ .sql = "INSERT warned", .tag = "INSERT 0 1", .writes = true, .warning = .{ .severity = .warning, .code = "01000", .message = "careful" } },
 };
 
@@ -186,12 +187,14 @@ pub fn script(comptime sql: []const u8) Request {
 pub const commit: Request = .{ .kind = .commit, .is_in_transaction = true };
 const rollback: Request = .{ .kind = .rollback, .is_in_transaction = true };
 const probe: Request = .{ .kind = .probe };
+pub const position: Request = .{ .kind = .statements, .reads_position = true, .parts = &.{dynamic("SELECT position")} };
 
 pub const inserted: Expected = .{ .outcome = .committed, .rows = 1 };
 const selected: Expected = .{ .outcome = .committed, .rows = 2, .rows_seen = 2 };
 pub const inserted_in_transaction: Expected = .{ .outcome = .in_transaction, .rows = 1 };
 pub const committed: Expected = .{ .outcome = .committed };
 const not_committed: Expected = .{ .outcome = .not_committed };
+pub const positioned: Expected = .{ .outcome = .committed, .rows = 1, .rows_seen = 1 };
 const selected_in_transaction: Expected = .{ .outcome = .in_transaction, .rows = 2, .rows_seen = 2 };
 const mismatched: Expected = .{ .cause = .type_mismatch, .outcome = .not_committed };
 const violated: Expected = .{ .cause = .server, .outcome = .not_committed, .sqlstate = .unique_violation };
@@ -374,6 +377,21 @@ const statement_scenarios = [_]Scenario{
         .name = "a COPY in each direction, in a script",
         .requests = &.{ script("INSERT a; COPY in"), script("COPY out; INSERT b"), alone(&.{declared(.select_items)}) },
         .expected = &.{ .{ .cause = .server, .outcome = .not_committed, .rows = 1, .sqlstate = .query_canceled }, .{ .cause = .copy, .outcome = .committed, .rows = 3 }, selected },
+    },
+    .{
+        .name = "a request that reads the position, before a statement and behind it",
+        .requests = &.{ position, alone(&.{declared(.select_items)}), alone(&.{declared(.insert_a)}), position, position, alone(&.{declared(.insert_twice)}), position },
+        .expected = &.{ positioned, selected, inserted, positioned, positioned, violated, positioned },
+    },
+    .{
+        .name = "a request that reads the position behind a transaction that commits",
+        .requests = &.{ begins(&.{declared(.insert_a)}), within(&.{declared(.insert_b)}), commit, position, position, script("INSERT e") },
+        .expected = &.{ inserted_in_transaction, inserted_in_transaction, committed, positioned, positioned, inserted },
+    },
+    .{
+        .name = "a request that reads the position behind a transaction that cannot commit",
+        .requests = &.{ begins(&.{declared(.insert_a)}), within(&.{declared(.other_columns)}), commit, position, alone(&.{declared(.insert_b)}) },
+        .expected = &.{ inserted_in_transaction, mismatched, aborted_unsent, positioned, inserted },
     },
     .{
         .name = "a probe",

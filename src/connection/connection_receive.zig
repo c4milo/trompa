@@ -6,6 +6,7 @@ const wire = @import("wire");
 const progress_module = @import("progress.zig");
 const connection_module = @import("connection.zig");
 const connection_copy = @import("connection_copy.zig");
+const connection_end = @import("connection_end.zig");
 const connection_tls = @import("connection_tls.zig");
 const send = @import("connection_send.zig");
 const Connection = connection_module.Connection;
@@ -176,7 +177,7 @@ fn on_request(self: *Connection, message: *const Message) ?*const Event {
             send.fill(self);
         },
         .refuse_copy => refuse_copy(self, pending),
-        .part_ended => |end| return self.give(.{ .part_ended = .{ .part = end.part, .cause = end.cause, .rows = end.rows, .warning = self.take_warning() } }),
+        .part_ended => |end| return self.give(.{ .part_ended = .{ .part = end.part, .cause = end.cause, .rows = end.rows, .warning = connection_end.take_warning(self) } }),
         .ended => |end| return end_request(self, &end),
     }
     return null;
@@ -200,7 +201,7 @@ fn end_request(self: *Connection, end: *const progress_module.End) *const Event 
         self.lacks_transaction = true;
         self.spoil();
     }
-    const event = self.give(.{ .ended = self.pop(end) });
+    const event = self.give(.{ .ended = connection_end.pop(self, end) });
     if (!end.is_session_usable) self.close(.unusable);
     // The next request can wait for this one, whose statements could not be described.
     send.fill(self);

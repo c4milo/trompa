@@ -25,8 +25,10 @@ pub const Options = struct {
     version_max: u32 = constants.protocol_3_0,
     process_id: u32 = 1,
     secret: []const u8 = "secr",
-    /// Whether the server says that it is a standby.
+    /// Whether the server says that it is a standby. A standby refuses each write.
     is_standby: bool = false,
+    /// How far a standby has applied the log of the primary, or a place behind its end for one that has all of it.
+    applied: ?*const u64 = null,
     /// Messages that the server sends before each of its own, once the session has started. A server can
     /// send a notice, a setting or a notification between any two messages.
     interruption: []const u8 = "",
@@ -70,6 +72,8 @@ pub const Server = struct {
     channels: server_listen.Channels = .{},
     statement_timeout_ns: ?u64 = null,
     is_client_gone: bool = false,
+    /// Whether the client has not heard that the standby became a primary.
+    is_promotion_due: bool = false,
     /// Whether the client said that it goes.
     has_terminate: bool = false,
     /// The transactions that the client started inside another one. PostgreSQL only warns of that.
@@ -337,7 +341,25 @@ pub const Server = struct {
         return true;
     }
 
+    /// A standby becomes a primary. It says so before its next "ReadyForQuery", as `ReportChangedGUCOptions` does in
+    /// PostgreSQL's guc.c.
+    pub fn promote(self: *Server) void {
+        if (!self.options.is_standby) return;
+        self.options.is_standby = false;
+        self.is_promotion_due = self.phase == .ready or self.phase == .copying;
+    }
+
+    /// How far the server sees in the log.
+    pub fn position(self: *const Server) u64 {
+        const applied = self.options.applied orelse return self.database.position;
+        return if (self.options.is_standby) @min(applied.*, self.database.position) else self.database.position;
+    }
+
     pub fn send_ready(self: *Server) void {
+        if (self.is_promotion_due) {
+            self.is_promotion_due = false;
+            self.send(server_message.parameter_status, .{ "in_hot_standby", "off" });
+        }
         if (self.work.status() == .idle) server_listen.tell(self);
         self.send(server_message.ready_for_query, .{self.work.status()});
     }
@@ -385,112 +407,3 @@ pub const Server = struct {
         return true;
     }
 };
-
-// Tests. `server_recording_test.zig` compares the messages with those of a real server.
-
-const testing = std.testing;
-const insert: Answer = .{ .sql = "INSERT", .tag = "INSERT 0 1", .writes = true };
-const query_insert = "Q\x00\x00\x00\x0bINSERT\x00";
-const startup_3_2 = "\x00\x00\x00\x10\x00\x03\x00\x02user\x00u\x00\x00";
-
-const Session = struct {
-    database: Database = .{},
-    server: Server = undefined,
-    output: [limits.stream_bytes_max]u8 = undefined,
-
-    fn start(self: *Session, script: []const Answer) void {
-        self.* = .{};
-        self.server.init(script, &self.database, .{});
-        self.server.receive(startup_3_2, 0);
-        _ = self.server.take_output(&self.output);
-    }
-
-    /// The tags of the messages that the server sent.
-    fn tags(self: *Session, buffer: []u8) ![]const u8 {
-        var rest = self.server.take_output(&self.output);
-        var count: usize = 0;
-        while (count < buffer.len and rest.len > 0) : (count += 1) {
-            buffer[count] = rest[0];
-            rest = rest[(try client_message.whole_len(rest, 1)).?..];
-        }
-        return buffer[0..count];
-    }
-};
-
-test "a session starts after the server refuses TLS" {
-    var session: Session = .{};
-    var tags: [limits.report_text_bytes_max]u8 = undefined;
-    session.server.init(&.{}, &session.database, .{ .process_id = 7 });
-    session.server.receive("\x00\x00\x00\x08\x04\xd2\x16\x2f", 0);
-    try testing.expectEqualStrings("N", session.server.take_output(&session.output));
-    session.server.receive(startup_3_2, 0);
-    try testing.expectEqualStrings("vRSSSKZ", try session.tags(&tags));
-    try testing.expectEqual(null, session.server.violation);
-}
-
-test "a cancel names the session that it is for, and ends its connection" {
-    var session: Session = .{};
-    session.server.init(&.{}, &session.database, .{});
-    session.server.receive("\x00\x00\x00\x10\x04\xd2\x16\x2e\x00\x00\x00\x07secr", 0);
-    try testing.expectEqual(7, session.server.cancel_request);
-    try testing.expectEqual(.ended, session.server.phase);
-    try testing.expectEqual(0, session.server.output_len);
-}
-
-test "a client that breaks the protocol is a violation" {
-    const Case = struct { bytes: []const u8, violation: []const u8 };
-    const cases = [_]Case{
-        .{ .bytes = "S\x00\x00\x00\x03", .violation = "a length is too short" },
-        .{ .bytes = "S\x00\x00\x00\x05\x00", .violation = "a request is malformed" },
-        .{ .bytes = "Q\x00\x00\x00\x07no\x00", .violation = "the script has no answer to the SQL" },
-        .{ .bytes = "E\x00\x00\x00\x09\x00\x00\x00\x00\x00", .violation = "an Execute has no portal" },
-    };
-    var session: Session = undefined;
-    for (&cases) |*case| {
-        session.start(&.{insert});
-        session.server.receive(case.bytes, 0);
-        try testing.expectEqualStrings(case.violation, session.server.violation.?);
-        try testing.expectEqual(.ended, session.server.phase);
-    }
-}
-
-test "a statement whose client is gone still commits, and one that the server's end cuts does not" {
-    var slow = insert;
-    slow.delay_ns = 5;
-    var session: Session = undefined;
-    inline for (.{ true, false }) |is_client_gone| {
-        session.start(&.{slow});
-        session.server.receive(query_insert, 1);
-        try testing.expectEqual(6, session.server.deadline());
-        if (is_client_gone) session.server.end_of_input(2) else session.server.end_session();
-        session.server.turn(5);
-        try testing.expectEqual(0, session.database.committed[0]);
-        session.server.turn(6);
-        try testing.expectEqual(@intFromBool(is_client_gone), session.database.committed[0]);
-        try testing.expectEqual(.ended, session.server.phase);
-    }
-}
-
-test "the server can end a session after the commit, and before it says so" {
-    var fatal = insert;
-    fatal.failure = .{ .stage = .committed, .report = .{ .severity = .fatal, .code = "57P01", .message = "ended" } };
-    var session: Session = undefined;
-    var tags: [limits.report_text_bytes_max]u8 = undefined;
-    session.start(&.{fatal});
-    session.server.receive(query_insert, 0);
-    try testing.expectEqualStrings("E", try session.tags(&tags));
-    try testing.expectEqual(1, session.database.committed[0]);
-    try testing.expectEqual(.ended, session.server.phase);
-}
-
-test "an answer waits for a Flush or a Sync" {
-    var session: Session = undefined;
-    var tags: [limits.report_text_bytes_max]u8 = undefined;
-    for ([_][]const u8{ "H\x00\x00\x00\x04", "S\x00\x00\x00\x04" }, [_][]const u8{ "1", "1Z" }) |last, expected| {
-        session.start(&.{insert});
-        session.server.receive("P\x00\x00\x00\x0e\x00INSERT\x00\x00\x00", 0);
-        try testing.expectEqualStrings("", try session.tags(&tags));
-        session.server.receive(last, 0);
-        try testing.expectEqualStrings(expected, try session.tags(&tags));
-    }
-}
