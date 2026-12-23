@@ -15,12 +15,12 @@ permissions:
 jobs:
   measure:
     name: clients, machine ${{ matrix.machine }}
-    runs-on: ubuntu-24.04-arm
+    runs-on: ${{ matrix.machine == 5 && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2, 3, 4]
+        machine: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/zig
@@ -36,10 +36,7 @@ jobs:
           lscpu | grep "Model name\|L1\|L2"; uname -r
           mkdir -p out
           zig build competitors -Drelease --prefix out/0-base
-          for patch in bench/lab/*.patch; do
-            git apply "$patch"
-            zig build competitors -Drelease --prefix "out/$(basename "$patch" .patch)"
-          done
+          cc -O2 -o out/raw bench/lab/raw.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
           cc -O2 -o out/libpq_client bench/competitors/libpq/client.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
       - name: Measure clients
         env:
@@ -52,6 +49,12 @@ jobs:
             printf '#!/bin/sh\nROTOR_BACKEND=epoll exec "%s" "$@"\n' "$PWD/${directory}bin/trompa_client" > "out/epoll-$name"
             chmod +x "out/epoll-$name"
             epoll+=("epoll-$name=out/epoll-$name")
+          done
+          export RAW_SQL='SELECT id, email, name, is_active, created_at FROM bench_users WHERE id = $1'
+          for raw in x d b bt; do
+            printf '#!/bin/sh\nRAW=%s exec "%s" "$@"\n' "$raw" "$PWD/out/raw" > "out/raw-$raw"
+            chmod +x "out/raw-$raw"
+            epoll+=("raw-$raw=out/raw-$raw")
           done
           # shellcheck disable=SC2086 # Each word is a work.
           python3 bench/receive_cost/clients.py /usr/lib/postgresql/18/bin 13 1 $WORKS -- "${names[@]}" "${epoll[@]}" libpq=out/libpq_client
