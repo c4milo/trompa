@@ -8,6 +8,8 @@
 //!     server_check copies
 //!     server_check channels
 //!     server_check logs
+//!     server_check schema
+//!     server_check polled
 //!     server_check login <asked_password|clear_text|bearer>
 //!     server_check socket <user, for a name in the output>
 //!     server_check idle
@@ -26,14 +28,16 @@ const credential_checks = @import("credential_checks.zig");
 const listen_checks = @import("listen_checks.zig");
 const log_checks = @import("log_checks.zig");
 const loss_checks = @import("loss_checks.zig");
+const polled_checks = @import("polled_checks.zig");
 const replica_checks = @import("replica_checks.zig");
 const request_checks = @import("request_checks.zig");
+const schema_checks = @import("schema_checks.zig");
 const statements = @import("statements.zig");
 const type_checks = @import("type_checks.zig");
 const client_module = @import("client.zig");
 const Client = client_module.Client;
 
-const Part = enum { start, tables, types, requests, copies, channels, logs, login, socket, idle, losses, failover, replicas };
+const Part = enum { start, tables, types, requests, copies, channels, logs, schema, polled, login, socket, idle, losses, failover, replicas };
 const TlsMode = enum { request, direct, cleartext };
 
 /// Shorter than the default, so that a pool finds a server that starts again.
@@ -74,6 +78,8 @@ pub fn main(init: std.process.Init) !void {
         .copies => try check_requests(io, config, &copy_checks.checks),
         .channels => try check_requests(io, config, &listen_checks.checks),
         .logs => try check_requests(io, config, &log_checks.checks),
+        .schema => try check_requests(io, config, &schema_checks.checks),
+        .polled => try check_requests(io, config, &polled_checks.checks),
         .login => {
             const kind = try next_of(credential_checks.Kind, &arguments);
             credential_checks.configure(config, kind);

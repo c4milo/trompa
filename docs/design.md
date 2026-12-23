@@ -52,6 +52,10 @@ NOTIFY"), what a log and a tracer need (§4, "Logs and traces"), logins with a t
 changes (§10, "Tokens and passwords that change"), reads from replicas (§9, "Replicas"), and Unix sockets (§4, "A server
 on the same machine").
 
+Version 0.3.0 adds what a program with a database of its own needs around the client: the text that a server stores for a password (§10, "A
+password for another role"), the versions of a schema (§4, "Versions of a schema"), and queries that waiting code polls
+(§4, "Queries to poll").
+
 Left out: replication, an ORM, MD5, GSSAPI and client certificates. §15 decision 14 says how the design leaves room for
 the first one.
 
@@ -135,7 +139,8 @@ The build declares each module with its imports, so the build enforces the direc
   `read_anchors`, and the types of an anchor and of a pin.
 - `io/` holds `trompa_rotor` and its tests. It is the one place that opens a socket, reads a clock or reads a
   file. `io/trompa_rotor.zig` is the root, `io/client.zig` is the client, `io/driver.zig` is the driver, and
-  `io/known_names.zig` finds the names that need no name server.
+  `io/known_names.zig` finds the names that need no name server. `io/polled_queries.zig` and `io/schema_versions.zig`
+  use the calls of the client alone.
 - `bench/` holds the benchmarks (§12). They import the modules and no driver.
 - `wire` imports no `stdx`, so the decoder of the protocol builds with no TLS.
 - Each module has its own `limits.zig` and `constants.zig`.
@@ -529,6 +534,86 @@ only after the commit:
 ```zig
 _ = try client.submit(trompa.Notify, .{ .channel = "jobs", .payload = "42" }, .{});
 ```
+
+### Queries to poll
+
+A server handles many requests on one thread, so a query must not block that thread. The handler of a request waits, and
+the loop goes on with the other requests. A library can turn such a handler into a state machine, which waits for a value
+that it polls. `PolledQueries` makes these values for a client of trompa:
+
+```zig
+const Queries = trompa_rotor.PolledQueries(Client, Rules);
+const ReadUser = Queries.One(SelectUser, User, user_of);      // a row, or null
+const AddUser = Queries.OneAfter(LockTeam, InsertUser, User, user_of); // in the transaction of LockTeam
+const ListUsers = Queries.Many(SelectUsers, User, user_of);   // a page, into a slice of the program
+
+var query: ReadUser = .init(client, .{ .id = id }, .{ .token = call_token, .timeout = .fromSeconds(2) });
+query.wait_poll(); // null until the query has ended, and then its `WaitResult`
+query.wait_stop(); // ends it early
+
+// The loop of the program gives each event of the client to `take`.
+switch (Queries.take(&event)) {
+    .ended => |call_token| wake(call_token),
+    .taken, .other => {},
+}
+```
+
+1. **The first poll submits the query,** and each later one says whether it has ended. A query does not move from its
+   first poll to its end, because the token of its request is its address.
+2. **`take` gives back the token of the program** when the final event has come. The program then polls the query again.
+3. A token under 4,096 is of the program's own request on the same client. `take` says `other` for its events, and the
+   program reads them itself. No query has an address in the first page of the memory.
+4. **`record_of` copies a row into a record of the program.** The slices of a row are valid in that call alone. It can
+   refuse a row with an error, and the query then ends with that error.
+5. **`Rules` names the failures.** It has an error set `Error`, `error_of(*const trompa.Failure) Error` and
+   `warning_error_of(*const trompa.ServerError) ?Error`. The program sees what the server said there, while the texts
+   are valid. The second one says whether a commit with a warning (§7) counts as a failure.
+6. An error says nothing of the outcome by itself. A program that needs it reads `failure.outcome` in `error_of`, and
+   gives `unknown` an error of its own.
+7. **After `wait_stop`, the program polls the query until it has ended.** The result is `error.Stopped`, and the query may
+   have run.
+8. `One` fails with `error.SecondRow` when the statement gives two rows. A change of that statement has committed.
+9. `Many` stops at the end of the slice, and `Page.is_more` says that the server had another row. So the SQL has a LIMIT
+   of one more than the page.
+
+### Versions of a schema
+
+`SchemaVersions` runs database migrations. A program changes its tables over time, and each change is a migration, which
+gives the schema its next version. The program holds the SQL of each one, and applies those that a database lacks. The
+database keeps a table with the versions that it has. There is no migration back, and no command line tool.
+
+```zig
+const Schema = trompa_rotor.SchemaVersions(&.{
+    @embedFile("schema_1.sql"),
+    @embedFile("schema_2.sql"),
+}, .{ .table = "schema_versions" });
+
+const Client = trompa_rotor.Client(.{ .connections = 1, .request_bytes = Schema.request_bytes_min });
+
+switch (try Schema.run(&client, .migrate, .fromSeconds(60))) {
+    .version => |version| {}, // `before` and `now`
+    .newer => |version| {},   // the database has a version that this program does not know
+    .failed => |failed| {},   // `version`, and its `failure`
+}
+```
+
+1. **A version and its SQL commit together.** The script of a version first adds its row to the table, and then runs the
+   SQL. When the SQL fails, the row goes too, and the versions before it stay.
+2. **Two runs at once are safe.** The version is the primary key of the table. So the second run waits at the row until the
+   first one commits. It then fails, changes nothing, reads the table again and goes on after that version.
+3. **A version never changes** once a database has it. A change of the schema is a new version at the end. trompa does not
+   compare the SQL with what the database ran.
+4. The SQL of a version holds no BEGIN and no COMMIT. With a COMMIT, a part of a version could stay. A command that
+   PostgreSQL refuses in a transaction, such as `CREATE INDEX CONCURRENTLY`, cannot be in a version.
+5. **`.read` changes nothing.** `before` and `now` are then the same, and a new database has version 0. A program that starts
+   compares the version with `Schema.latest`, so that an operator chooses when the schema changes.
+6. The timeout is that of each version. It covers the wait for another run. `Config.statement_timeout_ms` counts too.
+7. `run` runs the loop, as `wait` does, and the client has no other request. For a loop with other parts, a value of the type
+   has two calls: `start(&client, goal, options)`, and `take(&client, &event)`, which gives the result at the end.
+8. The name of the table has lowercase letters, digits and `_`, and it lies in the first schema of the search path. The table
+   has the columns `version` and `apply_time`.
+9. A table that holds no number of a version ends the run with `error.VersionsMalformed`. So does a table that lost a
+   version while the run went on.
 
 ### Errors
 
@@ -1274,6 +1359,8 @@ measured, unless the reason says otherwise.
 | `shared_buffers_max`, `shared_buffer_bytes_max` | 32 and 2,048 | the driver's, for short answers (§4) |
 | `short_answers_min` | 4 | the short answers in a row before a connection uses them |
 | `events_per_tick_max` | 64 | what `wait` takes from the loop at one time |
+| `own_tokens_max` | 4,096 | the tokens of the program's own requests, beside polled queries; the first page of the memory has no query |
+| `schema_table_bytes_max` | 58 | the name of the table of versions; its key has 5 bytes more, and a name of PostgreSQL has 63 |
 
 **Memory at the defaults, measured.** `Pool(.{})` takes 2,104,576 bytes, which is 2.01 MiB:
 
@@ -1494,6 +1581,9 @@ Each step ends when its gate passes. `zig build test` runs the lint first in eve
     the pool and the client. Gate: random scripts from 10,000 seeds with a primary and two replicas, in which no read
     misses the change before its position. Also a primary with two replicas on PostgreSQL 15 to 19, with a failover while
     requests run. Done on 2026-12-23.
+18. **Stored passwords, versions of a schema and polled queries**, for 0.3.0. Gate: a login with a stored password, two runs
+    at once that apply each version once, and queries that are polled and stopped, each on a real server. Done on
+    2026-12-23, on 15.20, 16.16, 17.12, 18.7 and 19.0.
 
 Steps 1 to 5 and 8 and 9 let another program start against a server without TLS on a development
 machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any other use.
@@ -1612,6 +1702,15 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
 46. **A send with a call, and not as an operation of the loop.** The end of an operation wakes the loop, and the end of a
     send tells the pool nothing that it waits for. With io_uring, several sends went into the kernel with one call. But the
     wake cost more than those calls: without it, a query of one row took 2% to 8% less CPU time on four Arm machines.
+47. **A polled query has the calls that a waiting function needs, and imports no library for them.** Each such library
+    polls and stops what it waits for. trompa could have a form for one of them, but then it would name it. The program
+    can also write the calls itself, and each program would then write the same 200 lines.
+48. **The program's rules see a failure at its event.** The result could hold the failure for the program to read later. But
+    the texts of the server are valid until the next `take` alone, and each query would need 4 KB to keep them.
+49. **The primary key as the lock of the versions.** Many tools take an advisory lock. Its number must be one that no other
+    program of the database takes, and nobody can check that. The insert of the version waits in the same way.
+50. **A schema version is a number, and no name or hash.** A hash would find a version that changed after a database ran it.
+    But it also changes with a comment, and a program could then not start.
 
 ## 16. The owner's rulings
 

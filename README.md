@@ -40,6 +40,7 @@ The name is Spanish for an elephant's trunk. The elephant is PostgreSQL's animal
 | Security | TLS 1.3, with trusted authorities or pinned keys. SCRAM-SHA-256 and SCRAM-SHA-256-PLUS. Tokens of OAuth |
 | Queries | Prepared statements, batches in one round trip, transactions, SQL built at run time, and scripts for migrations |
 | Many rows | COPY in both directions: rows as Zig structs into a table, and text or CSV into a table and out of it |
+| Migrations | Your program holds its SQL migrations and applies the missing ones in order. Two copies can start together |
 | Notifications | LISTEN and NOTIFY, on a connection of its own that comes back after a loss |
 | Types | [23 types of PostgreSQL](#types), your own enums, arrays of all these, and NULL |
 | Control | A timeout on each request, cancel, and a flow that waits until you ask for more rows |
