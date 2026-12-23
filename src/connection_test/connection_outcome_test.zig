@@ -1,6 +1,7 @@
 //! Each scenario comes to what it expects, whether or not the requests of a transaction go out together.
 const std = @import("std");
 const testing = std.testing;
+const connection = @import("connection");
 const core = @import("core");
 const link_module = @import("connection_link.zig");
 const fixtures = @import("fixtures.zig");
@@ -154,6 +155,24 @@ test "a statement behind a COPY goes out before the refusal, or after it" {
     try testing.expectEqual(.not_committed, link.results[0].outcome);
     try testing.expectEqual(.committed, link.results[1].outcome);
     try link.check_claims();
+}
+
+test "a connection that runs nothing hears the server while the stream is open" {
+    const messages = [_]struct { bytes: []const u8, cause: ?connection.CloseCause }{
+        .{ .bytes = wire.fixtures.notification_response, .cause = null },
+        .{ .bytes = "E\x00\x00\x00\x20SFATAL\x00VFATAL\x00C57P01\x00Mgone\x00\x00", .cause = .server },
+        .{ .bytes = wire.fixtures.ready_for_query_idle, .cause = .protocol },
+    };
+    for (&messages) |*message| {
+        var link: Link = undefined;
+        try link.run_requests(&fixtures.scenarios[0], &.{});
+        const client = &link.connection;
+        try testing.expect(client.is_idle() and client.next() == null);
+        @memcpy(client.receive_buffer()[0..message.bytes.len], message.bytes);
+        client.received(message.bytes.len);
+        const event = client.next();
+        try testing.expectEqual(message.cause, if (event) |*closed| closed.closed.cause else null);
+    }
 }
 
 test "a server that speaks protocol 3.2 gives a longer key" {

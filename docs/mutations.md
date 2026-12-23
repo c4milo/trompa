@@ -310,9 +310,13 @@ caught. Where several tests fail, the table names the first.
 | N63 | `connection.zig` | a cause is always about the first statement of a bundle | "test.each scenario comes to what it expects" |
 | N64 | `connection.zig` | a statement goes out behind a BEGIN with no answer yet | "test.each scenario comes to what it expects" |
 | N65 | `connection.zig` | a statement that must not run never ends | "test.each scenario comes to what it expects" |
+| N66 | `input.zig` | a connection that runs nothing does not hear that the stream ended | "pool_connect_test.test.the server ends an idle connection, and the pool makes another one" |
+| N67 | `input.zig` | a connection that runs nothing does not hear a record | "test.the server's last record ends the session while the stream is open" |
+| N68 | `input.zig` | a connection that runs nothing does not hear a message | "test.a connection that runs nothing hears the server while the stream is open" |
+| N69 | `connection.zig` | a connection with no bytes says nothing of its requests | "test.each scenario comes to what it expects" |
 
 Rows N34 and later were run on 2026-12-23, for what the pool needs of a connection. N1 to N33 were run again
-that day. N45 needs `zig build test-pool_test`, because only a pool makes such a request.
+that day. N45 and N66 need `zig build test-pool_test`, because only a pool makes such a request.
 
 ## pool
 

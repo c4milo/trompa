@@ -316,6 +316,8 @@ pub const Connection = struct {
 
     /// The next event, or null when the connection waits for the socket or for a request.
     pub fn next(self: *Connection) ?Event {
+        // A pool asks each of its connections on each turn, and most of them have nothing.
+        if (self.is_idle() and self.input.is_quiet()) return null;
         self.input.drop_messages(self.rows_bytes);
         self.rows_bytes = 0;
         if (self.phase == .tls_requested) connection_tls.take_answer(self);

@@ -37,6 +37,11 @@ pub const Input = struct {
         return self.buffer[self.start..self.end];
     }
 
+    /// Whether no byte waits, and the stream has not ended.
+    pub fn is_quiet(self: *const Input) bool {
+        return self.start == self.end and self.records_start == self.records_end and !self.is_ended;
+    }
+
     pub fn records(self: *Input) []u8 {
         assert(self.end <= self.records_start or self.records_start == self.records_end);
         return self.buffer[self.records_start..self.records_end];
