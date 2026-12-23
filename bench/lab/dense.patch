@@ -1,0 +1,308 @@
+diff --git a/io/driver.zig b/io/driver.zig
+index a7deae6..73188d1 100644
+--- a/io/driver.zig
++++ b/io/driver.zig
+@@ -127,6 +127,7 @@ fn id_of(tag: u32, event: rotor.Event) ?trompa.OperationId {
+ 
+ /// Gives an event to the resolver, which can have the addresses of a name now.
+ fn apply_to_resolver(self: anytype, event: rotor.Event, now: trompa.Now) bool {
++    @branchHint(.cold);
+     if (@TypeOf(self.*).Resolver == void) return false;
+     const resolver = self.resolver orelse return false;
+     if (!resolver.apply(event, now.monotonic_ns)) return false;
+@@ -156,12 +157,14 @@ fn start_operation(self: anytype, operation: *const trompa.Operation, now: tromp
+     switch (operation.kind) {
+         .resolve => |text| start_name(self, id, text, now),
+         .connect => |*to| {
++            @branchHint(.cold);
+             assert(socket.descriptor == null);
+             socket.address = .{ .ip = address_of(&to.address, to.port) };
+             socket.descriptor = open(socket.address.ip.family) catch return complete(self, id, .failed, now);
+             submit(self, .connect(user_data, socket.descriptor.?, &socket.address.ip));
+         },
+         .connect_unix => |*to| {
++            @branchHint(.cold);
+             assert(socket.descriptor == null);
+             socket.address = .{ .unix = unix_address_of(to) };
+             socket.descriptor = rotor.sync.open_unix_socket() catch return complete(self, id, .failed, now);
+@@ -177,6 +180,7 @@ fn start_operation(self: anytype, operation: *const trompa.Operation, now: tromp
+             submit(self, .send(user_data, socket.descriptor.?, bytes));
+         },
+         .close => {
++            @branchHint(.cold);
+             // The pool closes a connection without a socket only while it waits for a name.
+             const descriptor = socket.descriptor orelse return cancel_name(self, id, now);
+             assert(!socket.is_closing);
+@@ -311,6 +315,7 @@ fn complete(self: anytype, id: trompa.OperationId, result: trompa.Result, now: t
+ }
+ 
+ fn start_name(self: anytype, id: trompa.OperationId, text: []const u8, now: trompa.Now) void {
++    @branchHint(.cold);
+     if (@TypeOf(self.*).Resolver == void) unreachable;
+     if (self.known) |known| if (known.find(text)) |addresses| return complete(self, id, .{ .resolved = addresses }, now);
+     const is_waiting = names_module.start(self.resolver.?, &self.names[id.connection], text, now.monotonic_ns);
+diff --git a/src/connection/connection.zig b/src/connection/connection.zig
+index 7a702f6..0baa6f8 100644
+--- a/src/connection/connection.zig
++++ b/src/connection/connection.zig
+@@ -281,6 +281,7 @@ pub const Connection = struct {
+     /// Runs one step of the keys of the login, about 0.25 ms. The caller serves its other connections between
+     /// two steps.
+     pub fn derive(self: *Connection) void {
++        @branchHint(.cold);
+         assert(self.is_deriving());
+         self.start.derive();
+         send.fill(self);
+diff --git a/src/connection/connection_end.zig b/src/connection/connection_end.zig
+index fcb601d..6ba82ae 100644
+--- a/src/connection/connection_end.zig
++++ b/src/connection/connection_end.zig
+@@ -49,6 +49,7 @@ fn has_error_of_oldest(self: *const Connection) bool {
+ 
+ /// The end of the oldest request, or of the connection once no request is left.
+ pub fn next_end(self: *Connection) *const Event {
++    @branchHint(.cold);
+     if (self.queue_count == 0) {
+         self.phase = .closed;
+         return self.give(.{ .closed = .{
+diff --git a/src/connection/connection_receive.zig b/src/connection/connection_receive.zig
+index 9693b8b..d0b39df 100644
+--- a/src/connection/connection_receive.zig
++++ b/src/connection/connection_receive.zig
+@@ -83,12 +83,21 @@ fn take(self: *Connection, frame: *const wire.Frame) ?*const Event {
+ 
+ /// The first four can come at any time.
+ fn read(self: *Connection, frame: *const wire.Frame) wire.frame.Error!?*const Event {
++    return switch (frame.tag) {
++        .notice_response, .parameter_status, .notification_response, .error_response => read_rare(self, frame),
++        else => if (self.phase == .starting) on_start(self, frame) else on_request(self, frame),
++    };
++}
++
++/// The messages that can come at any time, and an error. Their code lies apart from that of each request.
++fn read_rare(self: *Connection, frame: *const wire.Frame) wire.frame.Error!?*const Event {
++    @branchHint(.cold);
+     return switch (frame.tag) {
+         .notice_response => on_notice(self, &try .parse(frame.body), frame.bytes()),
+         .parameter_status => change_setting(self, &try .parse(frame.body)),
+         .notification_response => on_notification(self, &try .parse(frame.body), frame.bytes()),
+         .error_response => on_error(self, &try .parse(frame.body)),
+-        else => if (self.phase == .starting) on_start(self, &try .parse(frame)) else on_request(self, frame),
++        else => unreachable,
+     };
+ }
+ 
+@@ -132,8 +141,9 @@ fn change_setting(self: *Connection, setting: *const wire.session.Setting) ?*con
+     return null;
+ }
+ 
+-fn on_start(self: *Connection, message: *const Message) ?*const Event {
+-    const has_started = self.start.receive(message, &self.key) catch {
++fn on_start(self: *Connection, frame: *const wire.Frame) wire.frame.Error!?*const Event {
++    @branchHint(.cold);
++    const has_started = self.start.receive(&try .parse(frame), &self.key) catch {
+         self.close(switch (self.start.refusal) {
+             .protocol => .protocol,
+             .authentication => .authentication,
+diff --git a/src/connection/session_start.zig b/src/connection/session_start.zig
+index 867349d..d250249 100644
+--- a/src/connection/session_start.zig
++++ b/src/connection/session_start.zig
+@@ -187,6 +187,7 @@ pub const SessionStart = struct {
+ 
+     /// Writes the startup message or the next one of the login, when it waits.
+     pub fn write_due(self: *SessionStart, writer: *core.Writer) core.Writer.Error!void {
++        @branchHint(.cold);
+         if (self.is_startup_due) {
+             self.write(writer) catch |err| return no_room(err);
+             self.is_startup_due = false;
+diff --git a/src/pool/pool_connect.zig b/src/pool/pool_connect.zig
+index fd314e1..b287a30 100644
+--- a/src/pool/pool_connect.zig
++++ b/src/pool/pool_connect.zig
+@@ -22,6 +22,11 @@ const never = request_slot.never;
+ /// `pool_replica.zig` starts those to the replicas.
+ pub fn start_connections(state: *State) void {
+     if (state.is_closing or state.now.monotonic_ns < state.reconnect.retry_at_ns or !state.has_free_session()) return;
++    start_free(state);
++}
++
++fn start_free(state: *State) void {
++    @branchHint(.cold);
+     const starting_max = if (state.reconnect.failures > 0) 1 else state.memory.rooms.len;
+     var starting: usize = 0;
+     for (state.sessions()) |*slot| starting += @intFromBool(slot.role == .primary and slot.is_starting());
+@@ -36,6 +41,7 @@ pub fn start_connections(state: *State) void {
+ /// Starts the connection of a free slot. False when the pool has nothing to log in with, or no memory for one more
+ /// handshake.
+ pub fn start_slot(state: *State, slot: *ConnectionSlot, endpoint: u8, round: u32) bool {
++    @branchHint(.cold);
+     if (!state.credential.is_ready(state.now.monotonic_ns)) {
+         state.credential.want();
+         return false;
+@@ -106,6 +112,7 @@ fn start(state: *State, slot: *ConnectionSlot, endpoint: u8) void {
+ 
+ /// The end of a resolve or of a connect.
+ pub fn complete_opening(state: *State, index: u8, result: *const connection_slot.Result) void {
++    @branchHint(.cold);
+     const slot = state.connections.change(index);
+     assert(slot.opening_in_flight);
+     slot.opening_in_flight = false;
+@@ -215,6 +222,7 @@ pub fn check_start(state: *State) config_module.InitError!void {
+ 
+ /// The connection did not start a session, or its cancel is over. `closed` says why, when a session did.
+ fn fail_start(state: *State, index: u8, cause: ConnectCause, closed: ?*const connection.Closed) void {
++    @branchHint(.cold);
+     const slot = state.connections.change(index);
+     if (slot.is_canceler) {
+         pool_log.on_cancel_over(state, index, cause);
+@@ -266,6 +274,7 @@ pub fn on_started(state: *State, index: u8) void {
+ 
+ /// The session is over, and each of its requests has its end.
+ pub fn on_closed(state: *State, index: u8, closed: *const connection.Closed) void {
++    @branchHint(.cold);
+     const slot = state.connections.change(index);
+     slot.has_session = false;
+     slot.stop_at_ns = never;
+@@ -339,6 +348,7 @@ fn cause_of(cause: connection.CloseCause) ConnectCause {
+ 
+ /// What the connection waits for did not come in time.
+ pub fn on_limit(state: *State, index: u8) void {
++    @branchHint(.cold);
+     const slot = state.connections.change(index);
+     switch (slot.phase) {
+         .closed => unreachable,
+@@ -361,7 +371,11 @@ pub fn on_limit(state: *State, index: u8) void {
+ 
+ /// Starts the cancels that connections want, and ends those that nobody needs any more.
+ pub fn run_cancels(state: *State) void {
+-    if (state.connections.in_cancel.is_empty()) return;
++    if (!state.connections.in_cancel.is_empty()) follow_cancels(state);
++}
++
++fn follow_cancels(state: *State) void {
++    @branchHint(.cold);
+     for (state.sessions().len..state.connections.all().len) |index| {
+         follow_cancel(state, @intCast(index));
+         if (state.connections.get(index).is_free()) start_cancel(state, @intCast(index));
+@@ -371,6 +385,7 @@ pub fn run_cancels(state: *State) void {
+ }
+ 
+ fn start_cancel(state: *State, index: u8) void {
++    @branchHint(.cold);
+     const slot = state.connections.change(index);
+     assert(slot.is_free() and slot.cancels == null);
+     if (state.is_closing) return;
+@@ -406,6 +421,7 @@ fn follow_cancel(state: *State, index: u8) void {
+ }
+ 
+ fn end_connection(state: *State, slot: *ConnectionSlot) void {
++    @branchHint(.cold);
+     switch (slot.phase) {
+         .closed, .closing => {},
+         .resolving, .connecting => slot.start_closing(state.now.monotonic_ns),
+diff --git a/src/pool/pool_listen.zig b/src/pool/pool_listen.zig
+index 3a7b22b..e9a8b12 100644
+--- a/src/pool/pool_listen.zig
++++ b/src/pool/pool_listen.zig
+@@ -67,6 +67,7 @@ fn ask(state: *State, index: Index) void {
+ 
+ /// Runs the next command, or a probe. The connection has nothing to do.
+ pub fn serve(state: *State, slot: *ConnectionSlot) void {
++    @branchHint(.cold);
+     assert(slot.own == .none and slot.running_count == 0);
+     if (slot.is_retired) return slot.close(.closed, state.now.monotonic_ns);
+     const index = state.commands.pop(state.memory.requests) orelse return work.probe_idle(state, slot);
+@@ -82,6 +83,7 @@ pub fn serve(state: *State, slot: *ConnectionSlot) void {
+ 
+ /// The server ran the command, or refused it, or it is gone.
+ pub fn on_ended(state: *State, slot: *ConnectionSlot, ended: *const connection_module.Ended) void {
++    @branchHint(.cold);
+     const index = slot.running[0];
+     const request = &state.memory.requests[index];
+     // `lose` takes care of what the session knew, and of this one too.
+@@ -101,6 +103,7 @@ pub fn on_ended(state: *State, slot: *ConnectionSlot, ended: *const connection_m
+ 
+ /// The session is gone, and it knew each channel. The next one gets them again.
+ pub fn lose(state: *State) void {
++    @branchHint(.cold);
+     for (state.memory.requests, 0..) |*slot, index| {
+         if (slot.channel == null) continue;
+         switch (slot.phase) {
+@@ -123,6 +126,7 @@ pub fn stop(state: *State, index: Index, cause: core.Cause) void {
+ 
+ /// A notification of a channel that the program hears. Null for another one, whose LISTEN or UNLISTEN is on its way.
+ pub fn on_notification(state: *State, slot: *ConnectionSlot, notification: *const connection_module.Notification) void {
++    @branchHint(.cold);
+     const index = find(state, notification.channel) orelse return;
+     if (state.memory.requests[index].phase != .listening) return;
+     slot.notification = notification.*;
+diff --git a/src/pool/pool_log.zig b/src/pool/pool_log.zig
+index c7452d1..2e4bb1c 100644
+--- a/src/pool/pool_log.zig
++++ b/src/pool/pool_log.zig
+@@ -50,6 +50,7 @@ pub fn on_start_failed(state: *State, index: u8, cause: ConnectCause, closed: ?*
+ }
+ 
+ pub fn on_ended(state: *State, index: u8, closed: *const connection_module.Closed) void {
++    @branchHint(.cold);
+     const slot = state.connections.get(index);
+     add(state, index, .{ .ended = .{ .cause = end_cause(state, slot, closed.cause), .retry_wait_ns = retry_wait(state, slot) } }, text_of(closed.server));
+ }
+@@ -88,6 +89,7 @@ pub fn on_cancel_over(state: *State, index: u8, cause: ConnectCause) void {
+ }
+ 
+ pub fn on_notice(state: *State, index: u8, notice: *const connection_module.Notice) void {
++    @branchHint(.cold);
+     add(state, index, .{ .notice = notice.severity }, .init(notice.state, notice.message));
+ }
+ 
+diff --git a/src/pool/pool_replica.zig b/src/pool/pool_replica.zig
+index 81ce711..e854308 100644
+--- a/src/pool/pool_replica.zig
++++ b/src/pool/pool_replica.zig
+@@ -9,6 +9,11 @@ const State = @import("pool_state.zig").State;
+ /// Starts the connections to replicas that the pool lacks.
+ pub fn start_connections(state: *State) void {
+     if (state.is_closing or state.memory.replica_count == 0 or !has_free_slot(state)) return;
++    start_free(state);
++}
++
++fn start_free(state: *State) void {
++    @branchHint(.cold);
+     var counts = count_connections(state);
+     for (state.sessions(), 0..) |*slot, index| {
+         if (slot.role != .replica or !slot.is_free()) continue;
+@@ -47,6 +52,12 @@ fn is_with_primary(slot: *const ConnectionSlot) bool {
+ /// wait for the first of both.
+ pub fn use_primary(state: *State) void {
+     if (state.replica_queue.is_empty() or state.config.without_replica == .wait) return;
++    move_queue(state);
++}
++
++/// Gives the requests that wait for a replica to the primary, when no replica works.
++fn move_queue(state: *State) void {
++    @branchHint(.cold);
+     if (has_replica(state) or !has_primary(state)) return;
+     for (0..state.memory.requests.len) |_| {
+         const index = state.replica_queue.pop(state.memory.requests) orelse return;
+diff --git a/src/pool/pool_work.zig b/src/pool/pool_work.zig
+index 81cad27..d8f6772 100644
+--- a/src/pool/pool_work.zig
++++ b/src/pool/pool_work.zig
+@@ -89,6 +89,7 @@ fn start_running(slot: *ConnectionSlot, requests: []const Index, is_bundle: bool
+ 
+ /// Submits a request of the pool, which must end in `wait_ns`.
+ pub fn submit_own(state: *State, slot: *ConnectionSlot, own: @FieldType(ConnectionSlot, "own"), request: *const connection_module.Request, wait_ns: u64) void {
++    @branchHint(.cold);
+     slot.own = own;
+     slot.limit_ns = state.now.monotonic_ns +| wait_ns;
+     slot.connection.submit(request);
+@@ -301,6 +302,7 @@ fn end_running(state: *State, index: u8, slot: *ConnectionSlot, ended: *const co
+ 
+ /// The other statements of a bundle end when one of them fails, or the connection.
+ fn end_bundle(state: *State, slot: *ConnectionSlot, running: []const Index, failed: usize, cause: core.Cause, outcome: core.Outcome) void {
++    @branchHint(.cold);
+     const is_lost = slot.connection.is_closing();
+     const other: core.Cause = if (!is_lost) .transaction_aborted else if (cause == .closed) .closed else .connection;
+     for (running, 0..) |request, offset| {
