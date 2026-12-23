@@ -1,0 +1,174 @@
+//! Runs each example program against a simulated server on the loopback, and compares what it prints.
+//!
+//!     check_examples <backend> <root.pem> <one_query> <answer_later> <compare_and_swap>
+//!
+//! The programs get the server from the environment, as they get a real one. The servers run on this thread, and
+//! another one starts the programs and waits for them.
+const std = @import("std");
+const loopback = @import("loopback");
+const rotor = @import("rotor");
+const sim = @import("sim");
+const stdx = @import("stdx");
+
+const uuid_id = 2950;
+const text_id = 25;
+const int8_id = 20;
+const timestamptz_id = 1184;
+
+const first_id = "\x00" ** 15 ++ "\x01";
+const second_id = "\x00" ** 15 ++ "\x02";
+const record_place = 2;
+const advance_place = 3;
+const script: []const sim.Answer = &.{
+    .{
+        .sql = "SELECT id, email, last_seen FROM users WHERE created_at >= $1 ORDER BY created_at LIMIT 20",
+        .parameter_type_ids = &.{timestamptz_id},
+        .columns = &.{ .{ .name = "id", .type_id = uuid_id }, .{ .name = "email", .type_id = text_id }, .{ .name = "last_seen", .type_id = timestamptz_id } },
+        .rows = &.{ &.{ first_id, "ada@example.com", null }, &.{ second_id, "alan@example.com", "\x00" ** 8 } },
+        .tag = "SELECT 2",
+    },
+    .{
+        .sql = "SELECT email FROM users WHERE id = $1",
+        .parameter_type_ids = &.{uuid_id},
+        .columns = &.{.{ .name = "email", .type_id = text_id }},
+        .rows = &.{&.{"ada@example.com"}},
+        .tag = "SELECT 1",
+    },
+    .{
+        .sql = "INSERT INTO advances (request_id, counter_id) VALUES ($1, $2)",
+        .parameter_type_ids = &.{ uuid_id, uuid_id },
+        .tag = "INSERT 0 1",
+        .writes = true,
+    },
+    .{
+        .sql = "UPDATE counters SET value = value + 1 WHERE id = $1 AND value = $2 RETURNING value",
+        .parameter_type_ids = &.{ uuid_id, int8_id },
+        .columns = &.{.{ .name = "value", .type_id = int8_id }},
+        .rows = &.{&.{"\x00" ** 7 ++ "\x01"}},
+        .tag = "UPDATE 1",
+        .writes = true,
+    },
+};
+
+/// The lines that each program prints, in the order of the arguments. Two calls of `answer_later` can end in either
+/// order, so the order of the lines counts for nothing.
+const outputs = [_][]const u8{
+    "00000000-0000-0000-0000-000000000001 ada@example.com\n00000000-0000-0000-0000-000000000002 alan@example.com\n2 users\n",
+    "ada@example.com\n200 \nada@example.com\n200 \n",
+    "advanced\n",
+};
+/// The program that finds its server by its name.
+const program_with_name = 1;
+
+const password = "pencil";
+/// PostgreSQL's own count, which is the least that trompa takes by default.
+const login_iterations = 4096;
+const tick_ns = 10 * std.time.ns_per_ms;
+/// A program that needs longer is stuck.
+const program_limit_ms = 30_000;
+
+const loop_options: rotor.Loop.Options = .{ .operations = 256 };
+var loop_memory: [rotor.Loop.memory_bytes(&loop_options)]u8 align(rotor.memory_alignment) = undefined;
+var loop: rotor.Loop = undefined;
+var server: loopback.Server = undefined;
+var name_server: loopback.NameServer = undefined;
+var identity: sim.certificates.Identity = undefined;
+
+/// What the two threads share.
+const Shared = struct {
+    init: std.process.Init,
+    arguments: []const [:0]const u8,
+    result: anyerror!void = {},
+    has_ended: std.atomic.Value(bool) = .init(false),
+};
+
+pub fn main(init: std.process.Init) !void {
+    const arguments = try init.minimal.args.toSlice(init.arena.allocator());
+    if (arguments.len != 3 + outputs.len) return error.WrongArguments;
+    const backend = std.meta.stringToEnum(rotor.Backend, arguments[1]) orelse return error.UnknownBackend;
+    rotor.require_backend(backend) catch |err| {
+        std.debug.print("this machine cannot run {s}: {t}\n", .{ arguments[1], err });
+        return err;
+    };
+    const crypto = stdx.crypto.init(stdx.platform.CpuFeatures.detect(), .{ .ptr = @constCast(&init.io), .fillFn = fill });
+    try identity.load(crypto, .good);
+    try loop.init(&loop_memory, &loop_options);
+    try server.init(&loop, .{
+        .script = script,
+        .session = .{ .login = .{ .password = password, .iterations = login_iterations } },
+        .tls = .{ .crypto = crypto, .options = .{ .identity = &identity } },
+    });
+    try name_server.init(&loop, .{ .name = sim.certificates.host, .ipv4 = loopback.constants.loopback_ipv4 });
+
+    var shared: Shared = .{ .init = init, .arguments = arguments };
+    const thread = try std.Thread.spawn(.{}, run_programs, .{&shared});
+    try serve(init.io, &shared);
+    thread.join();
+    try shared.result;
+    for ([_]usize{ record_place, advance_place }) |place| {
+        if (server.database.committed[place] != 1) return error.NotCommittedOnce;
+    }
+}
+
+fn fill(pointer: *anyopaque, bytes: []u8) void {
+    const io: *std.Io = @ptrCast(@alignCast(pointer));
+    io.randomSecure(bytes) catch |err| std.debug.panic("no entropy: {t}", .{err});
+}
+
+/// Runs the servers until the programs have ended.
+fn serve(io: std.Io, shared: *Shared) !void {
+    var events: [64]rotor.Event = undefined;
+    while (!shared.has_ended.load(.acquire)) {
+        const now_ns: u64 = @intCast(std.Io.Clock.awake.now(io).nanoseconds);
+        try server.drive(now_ns);
+        const count = try loop.tick(&events, tick_ns);
+        for (events[0..count]) |event| {
+            if (try server.apply(event, now_ns)) continue;
+            if (!try name_server.apply(event)) return error.UnexpectedEvent;
+        }
+    }
+}
+
+fn run_programs(shared: *Shared) void {
+    shared.result = for (outputs, 0..) |expected, index| {
+        run_program(shared, index, expected) catch |err| break err;
+    } else {};
+    shared.has_ended.store(true, .release);
+}
+
+fn run_program(shared: *const Shared, index: usize, expected: []const u8) !void {
+    const allocator = shared.init.arena.allocator();
+    var environment: std.process.Environ.Map = .init(allocator);
+    try environment.put("ROTOR_BACKEND", shared.arguments[1]);
+    try environment.put("PGHOST", sim.certificates.host);
+    if (index != program_with_name) try environment.put("PGHOSTADDR", "127.0.0.1");
+    try environment.put("PGPORT", try std.fmt.allocPrint(allocator, "{d}", .{server.port}));
+    try environment.put("NAME_SERVER", "127.0.0.1");
+    try environment.put("NAME_SERVER_PORT", try std.fmt.allocPrint(allocator, "{d}", .{name_server.port}));
+    try environment.put("PGUSER", "app");
+    try environment.put("PGPASSWORD", password);
+    try environment.put("PGSSLROOTCERT", shared.arguments[2]);
+
+    const path = shared.arguments[3 + index];
+    const result = try std.process.run(allocator, shared.init.io, .{
+        .argv = &.{path},
+        .environ_map = &environment,
+        .timeout = .{ .duration = .{ .raw = .fromMilliseconds(program_limit_ms), .clock = .awake } },
+    });
+    const has_succeeded = result.term == .exited and result.term.exited == 0;
+    if (has_succeeded and std.mem.eql(u8, try sort_lines(allocator, result.stderr), try sort_lines(allocator, expected))) return;
+    std.debug.print("{s} ended with {any}, and printed:\n{s}\n", .{ path, result.term, result.stderr });
+    return error.ExampleFailed;
+}
+
+fn sort_lines(allocator: std.mem.Allocator, text: []const u8) ![]const u8 {
+    var lines: std.ArrayList([]const u8) = .empty;
+    var parts = std.mem.splitScalar(u8, text, '\n');
+    while (parts.next()) |line| try lines.append(allocator, line);
+    std.mem.sort([]const u8, lines.items, {}, is_before);
+    return std.mem.join(allocator, "\n", lines.items);
+}
+
+fn is_before(_: void, first: []const u8, second: []const u8) bool {
+    return std.mem.order(u8, first, second) == .lt;
+}

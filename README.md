@@ -3,9 +3,9 @@
 trompa is a PostgreSQL client library for Zig 0.16. It is for a program that runs an event loop: a
 query never blocks the loop, and its result arrives as an event.
 
-**Status: under construction.** The design is complete, and the code follows its build plan. The
-codec, the types, one connection with TLS and SCRAM, and the pool are done. The layer that opens the sockets
-comes next. There is no client to use yet, and no release.
+**Status: under construction.** The client runs: a program can connect over TLS, log in, and run queries and
+transactions. The checks against real servers of each version come next. There is no release, and the API can
+change.
 
 What the design holds:
 
@@ -20,14 +20,41 @@ What the design holds:
 - After a lost connection, the program learns whether its commit is unknown. trompa never sends a
   request again by itself.
 
-[docs/design.md](docs/design.md) is the design: the API with three example programs, the state machine,
-the limits, the build plan and the alternatives that lost.
+[docs/design.md](docs/design.md) is the design: the API, the state machine, the limits, the build plan and
+the alternatives that lost.
+
+## Use
+
+[examples/](examples) holds three whole programs. Start with [one_query.zig](examples/one_query.zig), and
+with [common.zig](examples/common.zig), which makes the loop, the clocks and the configuration:
+
+- [one_query.zig](examples/one_query.zig) runs one query and prints its rows.
+- [answer_later.zig](examples/answer_later.zig) has many callers on one loop, as an HTTP server has.
+- [compare_and_swap.zig](examples/compare_and_swap.zig) runs a transaction that happens once, also when a
+  connection is lost.
+
+A program gives trompa's driver the rotor of its own build, so that it links one rotor:
+
+```zig
+const options = .{ .target = target, .release = release };
+const rotor = b.dependency("rotor", options).module("rotor");
+const trompa = b.dependency("trompa", options);
+const driver = trompa.module("trompa_rotor");
+driver.addImport("rotor", rotor);
+const stdx = b.dependency("stdx", .{ .target = target, .release = release, .crypto = true }).module("stdx");
+```
+
+The program then imports `rotor`, `stdx`, `trompa.module("trompa")` and `driver`. For one stdx, its
+`build.zig.zon` names the same commit of stdx as [trompa's](build.zig.zon), and its build passes the options
+above. [cocuyo](https://github.com/c4milo/cocuyo) finds the address of a server that is given by its name. A
+program whose servers are addresses does not need it.
 
 ## Build
 
 trompa needs Zig 0.16.0.
 
-- `zig build test` runs the lint, each test and the format check.
+- `zig build test` runs the lint, each test, the examples and the format check.
+- `zig build examples` builds the example programs into `zig-out/bin`.
 - `zig build verify` proves properties of the code for every input, up to a bound, with
   [sapo](https://github.com/c4milo/sapo).
 

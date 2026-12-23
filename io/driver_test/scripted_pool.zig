@@ -1,0 +1,52 @@
+//! A pool that asks for what a test says.
+const trompa = @import("trompa");
+
+/// It gives its operations in one turn, and keeps each result.
+pub const ScriptedPool = struct {
+    const operations_per_socket_max: usize = 3;
+    pub const sockets_max: usize = 4;
+    pub const operations_max: usize = operations_per_socket_max * sockets_max;
+    pub const addresses_max: usize = 16;
+
+    operations: []const trompa.Operation = &.{},
+    deadline_ns: ?u64 = null,
+    /// How many operations ended in each way.
+    connected: usize = 0,
+    closed: usize = 0,
+    failed: usize = 0,
+    /// The bytes of the last receive and of the last send.
+    received: ?usize = null,
+    sent: ?usize = null,
+    /// The addresses of the last name.
+    addresses: [addresses_max]trompa.Address = undefined,
+    address_count: usize = 0,
+
+    pub fn has_names(_: *const ScriptedPool) bool {
+        return false;
+    }
+
+    pub fn turn(self: *ScriptedPool, _: trompa.Now, operations: []trompa.Operation) usize {
+        const count = self.operations.len;
+        @memcpy(operations[0..count], self.operations);
+        self.operations = &.{};
+        return count;
+    }
+
+    pub fn complete(self: *ScriptedPool, _: trompa.OperationId, result: *const trompa.Result, _: trompa.Now) void {
+        switch (result.*) {
+            .connected => self.connected += 1,
+            .closed => self.closed += 1,
+            .failed => self.failed += 1,
+            .resolved => |addresses| {
+                self.address_count = addresses.len;
+                @memcpy(self.addresses[0..addresses.len], addresses);
+            },
+            .received => |count| self.received = count,
+            .sent => |count| self.sent = count,
+        }
+    }
+
+    pub fn deadline(self: *const ScriptedPool) ?u64 {
+        return self.deadline_ns;
+    }
+};

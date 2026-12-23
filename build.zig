@@ -3,6 +3,8 @@
 //! - `zig build test` runs the lint, then each module's tests, the tools' tests, the hook check and
 //!   the format check.
 //! - `zig build test-<module>` runs the tests of one module alone. A mutation is measured against it.
+//! - `zig build test-io` runs the driver on real sockets, and the example programs against a simulated server.
+//! - `zig build examples` builds the example programs into zig-out/bin.
 //! - `zig build lint` scores each function's cognitive complexity and runs the rules of tools/lint.
 //! - `zig build fuzz` gives the decoder broken messages.
 //! - `zig build fuzz-connection` and `zig build fuzz-pool` run random sessions and random programs.
@@ -10,19 +12,20 @@
 //! - `zig build lint-commits` checks the commit messages that this branch adds, and `zig build hooks`
 //!   makes git run that check before each push.
 //!
-//! The module graph is build/modules.zig. pepegrillo and sapo are tools: they are lazy, and only the
-//! root build asks for them. So a program that depends on trompa never fetches them.
+//! The module graph is build/modules.zig. pepegrillo and sapo are tools, and rotor and cocuyo
+//! are for the tests of `trompa_rotor` and the examples. They are lazy, and only the root build asks for them.
 const std = @import("std");
 const assert = std.debug.assert;
 const modules = @import("build/modules.zig");
 const lint = @import("build/lint.zig");
 const commits = @import("build/commits.zig");
 const fuzz = @import("build/fuzz.zig");
+const io = @import("build/io.zig");
 const refused_statements = @import("build/refused_statements.zig");
 const verify = @import("build/verify.zig");
 
 /// Each directory that the complexity score reads and `zig build fmt` checks, beside build.zig.
-const source_directories = [_][]const u8{ "build", "src", "tools", "spec" };
+const source_directories = [_][]const u8{ "build", "examples", "io", "src", "tools", "spec" };
 
 /// Each directory that the rules of tools/lint read.
 const lint_rule_directories = source_directories ++ [_][]const u8{"docs"};
@@ -60,6 +63,7 @@ pub fn build(b: *std.Build) void {
     refused_statements.add(b, graph.value, refused_step);
     test_step.dependOn(refused_step);
     add_tool_tests(b, pepegrillo, test_step);
+    io.add(b, .{ .target = target, .optimize = optimize, .graph = graph, .test_step = test_step, .narrow_step = add_narrow_test_step(b, "io") });
     fuzz.add(b, target, test_step);
     test_step.dependOn(commits.add_hook_check(b, pepegrillo_dependency));
     commits.add_lint(b, tool_module(b, pepegrillo, "tools/commit_lint.zig"));

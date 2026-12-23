@@ -58,7 +58,7 @@ Each was read at its main branch on 2026-12-22, and stdx at the commit that coli
 | Library | Read at | What trompa uses | What is missing |
 | --- | --- | --- | --- |
 | stdx | `942d4fc`, 0.13.0 | `stdx.crypto.tls.Client`, `stdx.crypto.scram`, `stdx.crypto.hash`, `stdx.unicode.utf8` | Unicode normalization (NFKC), which SCRAM needs for a password outside ASCII |
-| rotor | `e37c751`, and `02004e5`, which colibri pins | `rotor.Loop`: connect, receive, send, close and the stored limit | Unix sockets, and an option for TCP keepalive |
+| rotor | `e37c751`, and `02004e5`, which colibri pins and trompa's own tests use | `rotor.Loop`: connect, receive, send, close and the stored limit | Unix sockets, and an option for TCP keepalive |
 | cocuyo | `1695d41`, 0.10.0 | `cocuyo_rotor`'s `Resolver`, in the rotor layer alone | nothing |
 | colibri | `2b7a9ec`, 0.30.0 | its rules and its layout | its TLS client does not give the server's certificate to the program |
 | pepegrillo | `6421376` | lint, the complexity score at 15, the commit linter, and the TLA+ and coverage tools | nothing |
@@ -121,10 +121,14 @@ The build declares each module with its imports, so the build enforces the direc
 | `connection` | `core`, `wire`, `value`, `scram`, `tls` | the state machine of §6 |
 | `pool` | all of the above | connections, request slots, transactions, deadlines, reconnects |
 | `sim` | `core`, `wire`, `stdx` | the simulated server and its script, for tests alone |
-| `connection_test` | `connection`, `sim`, and what they import | the tests that join a connection with the simulated server |
+| `connection_test`, `pool_test` | `connection` or `pool`, `sim`, and what they import | the tests that join each one with the simulated server |
+| `trompa_rotor` | `trompa`, and the program's `rotor` | the driver of a pool on a rotor loop |
+| `loopback`, `driver_test` | `sim`, `trompa_rotor`, rotor and cocuyo | the simulated server on real sockets, a name server, and the tests of the driver |
 
-- `src/trompa.zig` is the root. It exports names and no files, and a test lists each name.
-- `io/` holds `trompa_rotor`, the driver on a rotor loop. It is the one place that opens a socket.
+- `src/trompa.zig` is the root. It exports names and no files, and a test lists each name. `trompa.tls` has
+  `read_anchors`, and the types of an anchor and of a pin.
+- `io/` holds `trompa_rotor`, the driver on a rotor loop, and its tests. It is the one place that opens a
+  socket.
 - `wire` imports no `stdx`, so the decoder of the protocol builds with no TLS.
 - Each module has its own `limits.zig` and `constants.zig`.
 
@@ -314,422 +318,63 @@ The caller keeps these rules:
 5. The memory of a `receive` or a `send` stays where it is until its `complete`.
 6. After `close`, it goes on until `closed` is true.
 
-`Now` holds the monotonic time, and the wall clock for the certificate's dates. `trompa_rotor.Driver`
-maps each operation to rotor and each event back. It has five calls: `init`, `apply`, `drive`,
-`limit`, and `init_with_resolver` for an endpoint that is a name.
+`Now` holds the monotonic time, and the wall clock for the certificate's dates.
+
+### The driver on rotor
+
+`trompa_rotor.Driver` keeps the rules above for a program with a rotor loop. It maps each operation to rotor
+and each event back:
+
+```zig
+pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
+    pub const loop_operations: u32; // the room that it needs in `rotor.Loop.Options.operations`
+
+    pub fn init(driver, pool: *Pool, loop: *rotor.Loop) error{NameNeedsResolver}!void;
+    pub fn init_with_resolver(driver, pool: *Pool, loop: *rotor.Loop, resolver: *Resolver) void;
+    pub fn drive(driver, now: Now) void;                     // starts what the pool needs
+    pub fn apply(driver, event: rotor.Event, now: Now) bool; // false: another part's event
+    pub fn limit(driver) rotor.WaitLimit;                    // for the loop's `wait_until`
+};
+
+pub const DriverOptions = struct {
+    Resolver: type = void, // such as `cocuyo_rotor.Resolver(...)`
+    tag: u32 = 0x7067,     // the high half of each `user_data`
+};
+```
+
+1. The program owns the loop, and other parts of it can use the same one. The driver knows its own events
+   by the tag, and it leaves the others.
+2. An endpoint that is a name needs a resolver, which runs on the same loop and serves this driver alone.
+   The driver takes the type of a question from the resolver. So the program's build gives trompa no
+   cocuyo.
+3. A name is asked for both families. The pool tries one address of each in turn, and IPv6 first. So a family
+   that leads nowhere costs one `connect_ns` before the other one gets its try.
+4. In a loop without enough room, an operation waits in the driver until a later `drive`.
+5. The program's clock and the loop's can differ, so `limit` counts only the time that is left.
+6. The driver needs no end. Once the pool has `closed`, the loop holds nothing of it.
+
+The build of a program gives the module its rotor:
+
+```zig
+const trompa = b.dependency("trompa", .{ .target = target });
+const driver = trompa.module("trompa_rotor");
+driver.addImport("rotor", rotor);
+```
 
 ## 5. Three example programs
 
-Before the library existed, these programs were type-checked against signatures alone, with the real
-stdx and cocuyo, and with rotor at `02004e5`. They have not run yet, and step 9 runs them.
+Each of them is a whole program, in [examples/](../examples). `zig build examples` builds them into
+`zig-out/bin`. `zig build test` runs each one over TLS against a simulated server on the loopback, once for
+each backend of rotor that the machine has.
 
-### `examples/one_query.zig`
-
-```zig
-//! One query on a rotor loop, over TLS. The program reads the users of the last day.
-const std = @import("std");
-const trompa = @import("trompa");
-const trompa_rotor = @import("trompa_rotor");
-const common = @import("common.zig");
-
-const UsersSince = trompa.Statement(
-    "SELECT id, email, last_seen FROM users WHERE created_at >= $1 ORDER BY created_at LIMIT 20",
-    struct { since: trompa.Timestamp },
-    struct { id: trompa.Uuid, email: []const u8, last_seen: ?trompa.Timestamp },
-);
-
-const Pool = trompa.Pool(.{ .statements = &.{UsersSince}, .connections = 1, .requests = 4 });
-const Driver = trompa_rotor.Driver(Pool, .{});
-
-const seconds_per_day = 86_400;
-const query_limit_ns = 5 * std.time.ns_per_s;
-
-var host: common.Host = undefined;
-var pool: Pool = undefined;
-var driver: Driver = undefined;
-
-pub fn main(init: std.process.Init) !void {
-    try host.init(init.io);
-    // The program reads these from its own configuration. An address has no name to check, so an
-    // endpoint that is an address also states the name that the certificate must carry.
-    const endpoints = [_]trompa.Endpoint{.{
-        .host = .{ .address = .{ .family = .ipv4, .bytes = .{ 192, 0, 2, 10 } ++ .{0} ** 12 } },
-        .server_name = "db.example.com",
-    }};
-    const config = common.config(&endpoints, &.{}, "pencil");
-    try pool.init(&config, host.crypto);
-    try driver.init(&pool, &host.loop);
-
-    const now = host.now();
-    const since: trompa.Timestamp = try .from_unix_seconds(now.unix_seconds - seconds_per_day);
-    const options: trompa.RequestOptions = .{ .deadline_ns = now.monotonic_ns + query_limit_ns };
-    _ = try pool.submit(UsersSince, .{ .since = since }, &options, now.monotonic_ns);
-
-    var finished = false;
-    while (!finished) {
-        try host.tick(&driver);
-        while (pool.take()) |event| finished = try on_event(event) or finished;
-    }
-    pool.close(host.now().monotonic_ns);
-    while (!pool.closed()) try host.tick(&driver);
-}
-
-/// Prints the event, and returns whether it was the query's final event.
-fn on_event(event: trompa.Event) !bool {
-    switch (event.kind) {
-        // `row.email` points into the pool's memory, and is valid until the next `take`.
-        .rows => |rows| while (try rows.next(UsersSince)) |row| {
-            std.debug.print("{f} {s}\n", .{ row.id, row.email });
-        },
-        .done => |done| {
-            std.debug.print("{d} users\n", .{done.rows_affected});
-            return true;
-        },
-        .failed => |failure| {
-            std.debug.print("failed: {t}, {t}\n", .{ failure.cause, failure.outcome });
-            return true;
-        },
-    }
-    return false;
-}
-```
-
-### `examples/compare_and_swap.zig`
-
-```zig
-//! A transaction that happens once, however often it is tried. It moves a counter from the value
-//! the caller expects to the next one, and records the request that asked for it.
-//!
-//! `advances` has the primary key `advances_pkey` on `request_id`. The insert goes first, so a
-//! second try waits in the index for the first one to end. It then fails with `unique_violation`
-//! when the first one committed. So `unknown` is safe to try again with the same `request_id`.
-const trompa = @import("trompa");
-
-const Record = trompa.Statement(
-    "INSERT INTO advances (request_id, counter_id) VALUES ($1, $2)",
-    struct { request_id: trompa.Uuid, counter_id: trompa.Uuid },
-    struct {},
-);
-const Advance = trompa.Statement(
-    "UPDATE counters SET value = value + 1 WHERE id = $1 AND value = $2 RETURNING value",
-    struct { id: trompa.Uuid, expected: i64 },
-    struct { value: i64 },
-);
-
-pub const Pool = trompa.Pool(.{ .statements = &.{ Record, Advance } });
-
-pub const Answer = enum {
-    advanced,
-    /// An earlier try of this request committed.
-    advanced_before,
-    /// The counter does not hold the value that the caller expects.
-    conflict,
-    /// Nothing changed, and the same call can succeed now.
-    try_again,
-    /// The connection ended during the commit. The transaction may have happened.
-    unknown,
-    failed,
-};
-
-/// One try. The program gives it each event that carries its token.
-pub const Attempt = struct {
-    pool: *Pool,
-    request_id: trompa.Uuid,
-    counter_id: trompa.Uuid,
-    expected: i64,
-    options: trompa.RequestOptions,
-    transaction: trompa.Transaction = .none,
-    record: trompa.Handle = .none,
-    advance: trompa.Handle = .none,
-    /// The commit or the rollback, which ends the try.
-    end: trompa.Handle = .none,
-    moved: bool = false,
-    answer: Answer = .failed,
-
-    /// The BEGIN, the insert and the update go in one write.
-    pub fn start(attempt: *Attempt, now_ns: u64) trompa.SubmitError!void {
-        const pool = attempt.pool;
-        const deadline_ns = attempt.options.deadline_ns;
-        attempt.transaction = try pool.begin(&.{ .deadline_ns = deadline_ns }, now_ns);
-        errdefer pool.abandon(attempt.transaction, now_ns);
-        attempt.record = try pool.submit_in(attempt.transaction, Record, .{
-            .request_id = attempt.request_id,
-            .counter_id = attempt.counter_id,
-        }, &attempt.options, now_ns);
-        attempt.advance = try pool.submit_in(attempt.transaction, Advance, .{
-            .id = attempt.counter_id,
-            .expected = attempt.expected,
-        }, &attempt.options, now_ns);
-    }
-
-    /// Takes one event, and returns the answer with the last one.
-    pub fn on_event(attempt: *Attempt, event: trompa.Event, now_ns: u64) !?Answer {
-        if (event.handle == attempt.end) return attempt.on_end(event);
-        switch (event.kind) {
-            .rows => |rows| if (try rows.next(Advance)) |_| {
-                attempt.moved = true;
-            },
-            .done => if (event.handle == attempt.advance) {
-                attempt.answer = if (attempt.moved) .advanced else .conflict;
-                try attempt.finish(now_ns);
-            },
-            // The first failure names the cause. The update after a failed insert fails too.
-            .failed => |failure| if (attempt.end == .none) {
-                attempt.answer = answer_of(&failure);
-                try attempt.finish(now_ns);
-            },
-        }
-        return null;
-    }
-
-    fn finish(attempt: *Attempt, now_ns: u64) trompa.SubmitError!void {
-        const pool = attempt.pool;
-        attempt.end = if (attempt.moved)
-            try pool.commit(attempt.transaction, &attempt.options, now_ns)
-        else
-            try pool.rollback(attempt.transaction, &attempt.options, now_ns);
-    }
-
-    fn on_end(attempt: *const Attempt, event: trompa.Event) ?Answer {
-        switch (event.kind) {
-            .rows => return null,
-            .done => return attempt.answer,
-            .failed => |failure| {
-                // A rollback that fails changes nothing: a lost connection rolls back too.
-                if (!attempt.moved) return attempt.answer;
-                return if (failure.outcome == .unknown) .unknown else answer_of(&failure);
-            },
-        }
-    }
-
-    fn answer_of(failure: *const trompa.Failure) Answer {
-        // With no answer from the server, a transaction that was not committed left nothing.
-        const server = failure.server orelse return .try_again;
-        return switch (server.sqlstate) {
-            .unique_violation => if (server.is_constraint("advances_pkey"))
-                .advanced_before
-            else
-                .failed,
-            .serialization_failure, .deadlock_detected => .try_again,
-            else => .failed,
-        };
-    }
-};
-```
-
-### `examples/answer_later.zig`
-
-```zig
-//! Many callers wait on one loop, and each gets its answer when its query ends. The calls stand
-//! for the requests of an HTTP server: `on_request` and `on_gone` are what its handlers do. The
-//! server's name is resolved by cocuyo.
-const std = @import("std");
-const cocuyo = @import("cocuyo");
-const dns = @import("cocuyo_rotor");
-const trompa = @import("trompa");
-const trompa_rotor = @import("trompa_rotor");
-const common = @import("common.zig");
-
-const ReadUser = trompa.Statement(
-    "SELECT email FROM users WHERE id = $1",
-    struct { id: trompa.Uuid },
-    struct { email: []const u8 },
-);
-
-const Pool = trompa.Pool(.{ .statements = &.{ReadUser}, .connections = 8, .requests = calls_max });
-const Resolver = dns.Resolver(.{
-    .lookups = dns.constants.lookups_default,
-    .tag = dns.constants.tag_default,
-    .group_buffers = dns.constants.group_buffers_default,
-    .tcp_connections = dns.constants.tcp_connections_default,
-    .tcp_group_buffers = dns.constants.tcp_group_buffers_default,
-    .requests = null,
-    .tcp_message_bytes = dns.limits.tcp_message_bytes_max,
-    .tls = dns.tls.None,
-    .quic = dns.quic.None,
-    .doh = dns.channel.None,
-});
-const Driver = trompa_rotor.Driver(Pool, .{ .Resolver = Resolver });
-
-const calls_max = 64;
-const call_limit_ns = 2 * std.time.ns_per_s;
-
-/// A call that waits. Its token is its index and its generation, so an event that comes after the
-/// call ended finds no call.
-const Call = struct {
-    generation: u32 = 0,
-    waits: bool = false,
-    query: trompa.Handle = .none,
-    status: u16 = 0,
-
-    fn token(call: *const Call) u64 {
-        const index: u64 = (@intFromPtr(call) - @intFromPtr(&calls)) / @sizeOf(Call);
-        return index << 32 | call.generation;
-    }
-
-    fn of(token_value: u64) ?*Call {
-        const call = &calls[@intCast(token_value >> 32)];
-        const generation: u32 = @truncate(token_value);
-        return if (call.waits and call.generation == generation) call else null;
-    }
-
-    fn end(call: *Call) void {
-        call.waits = false;
-        call.generation +%= 1;
-    }
-};
-
-var calls: [calls_max]Call = @splat(.{});
-var pool: Pool = undefined;
-
-/// The handler. It starts a query and returns, and the loop runs on.
-fn on_request(call: *Call, user_id: trompa.Uuid, now_ns: u64) void {
-    call.waits = true;
-    call.status = 404;
-    const options: trompa.RequestOptions = .{
-        .token = call.token(),
-        .deadline_ns = now_ns + call_limit_ns,
-    };
-    call.query = pool.submit(ReadUser, .{ .id = user_id }, &options, now_ns) catch {
-        // Every request slot is in use: the caller hears so at once, and nothing queues.
-        return respond(call, 503, "");
-    };
-}
-
-/// The caller went away. The query's final event still arrives, and `Call.of` finds no call.
-fn on_gone(call: *Call, now_ns: u64) void {
-    _ = pool.cancel(call.query, now_ns);
-    call.end();
-}
-
-fn on_event(event: trompa.Event) !void {
-    const call = Call.of(event.token) orelse return;
-    switch (event.kind) {
-        // The row lies in the pool's memory until the next `take`, so the response is written here.
-        .rows => |rows| if (try rows.next(ReadUser)) |row| {
-            call.status = 200;
-            write_body(call, row.email);
-        },
-        .done => respond(call, call.status, ""),
-        .failed => respond(call, 503, ""),
-    }
-}
-
-/// The program's loop calls this after each tick.
-pub fn deliver_all() !void {
-    while (pool.take()) |event| try on_event(event);
-}
-
-fn write_body(_: *Call, body: []const u8) void {
-    std.debug.print("{s}\n", .{body});
-}
-
-fn respond(call: *Call, status: u16, body: []const u8) void {
-    std.debug.print("{d} {s}\n", .{ status, body });
-    call.end();
-}
-
-var host: common.Host = undefined;
-var resolver: Resolver = undefined;
-var driver: Driver = undefined;
-
-pub fn main(init: std.process.Init) !void {
-    try host.init(init.io);
-    const name_server = cocuyo.Address.parse("192.0.2.53") orelse return error.BadAddress;
-    const servers = [_]cocuyo.Server{.{ .endpoint = .{ .address = name_server, .port = 53 } }};
-    const names: cocuyo.Config = .{ .servers = &servers, .search = &.{} };
-    const seed = host.crypto.random.int(u64);
-    try resolver.init(&host.loop, &names, null, seed, host.now().monotonic_ns);
-
-    const endpoints = [_]trompa.Endpoint{.{ .host = .{ .name = "db.example.com" } }};
-    const config = common.config(&endpoints, &.{}, "pencil");
-    try pool.init(&config, host.crypto);
-    try driver.init_with_resolver(&pool, &host.loop, &resolver);
-
-    for (calls[0..3], 0..) |*call, index| {
-        on_request(call, .{ .bytes = @splat(@intCast(index)) }, host.now().monotonic_ns);
-    }
-    on_gone(&calls[2], host.now().monotonic_ns);
-    while (calls[0].waits or calls[1].waits) {
-        try host.tick(&driver);
-        try deliver_all();
-    }
-    pool.close(host.now().monotonic_ns);
-    while (!pool.closed()) try host.tick(&driver);
-}
-```
-
-### `examples/common.zig`
-
-```zig
-//! What each example makes before its first query: the loop, the clocks, the random source and
-//! the pool's configuration.
-const std = @import("std");
-const rotor = @import("rotor");
-const stdx = @import("stdx");
-const trompa = @import("trompa");
-
-const loop_options: rotor.Loop.Options = .{ .operations = 64 };
-const events_per_tick = 64;
-
-pub const Host = struct {
-    io: std.Io,
-    crypto: stdx.crypto.Context,
-    loop: rotor.Loop,
-    loop_memory: [rotor.Loop.memory_bytes(&loop_options)]u8 align(rotor.memory_alignment),
-    events: [events_per_tick]rotor.Event,
-
-    /// Starts the host where it lies. A loop does not move after its `init`.
-    pub fn init(host: *Host, io: std.Io) !void {
-        host.io = io;
-        const features = stdx.platform.CpuFeatures.detect();
-        host.crypto = stdx.crypto.init(features, .{ .ptr = host, .fillFn = fill });
-        try host.loop.init(&host.loop_memory, &loop_options);
-    }
-
-    /// The operating system's entropy. A draw that fails ends the program.
-    fn fill(pointer: *anyopaque, bytes: []u8) void {
-        const host: *Host = @ptrCast(@alignCast(pointer));
-        host.io.randomSecure(bytes) catch |err| std.debug.panic("no entropy: {t}", .{err});
-    }
-
-    pub fn now(host: *Host) trompa.Now {
-        return .{
-            .monotonic_ns = @intCast(std.Io.Clock.awake.now(host.io).nanoseconds),
-            .unix_seconds = @intCast(std.Io.Clock.real.now(host.io).toSeconds()),
-        };
-    }
-
-    /// One tick: waits for an event or for the driver's next deadline, then gives each event to
-    /// the driver. `apply` returns false for an event of another part of the program.
-    pub fn tick(host: *Host, driver: anytype) !void {
-        driver.drive(host.now());
-        host.loop.wait_until(driver.limit());
-        const count = try host.loop.tick(&host.events, rotor.constants.wait_ns_max);
-        const now_after = host.now();
-        for (host.events[0..count]) |event| {
-            if (!driver.apply(event, now_after)) return error.UnexpectedEvent;
-        }
-        driver.drive(now_after);
-    }
-};
-
-/// A pool of one user on one server. TLS and the check of the certificate are the default, and
-/// the configuration names no option that turns to cleartext when TLS fails.
-pub fn config(
-    endpoints: []const trompa.Endpoint,
-    anchors: []const trompa.tls.Anchor,
-    password: []const u8,
-) trompa.Config {
-    return .{
-        .endpoints = endpoints,
-        .user = "app",
-        .database = "app",
-        .auth = .{ .scram = .{ .password = password } },
-        .tls = .{ .verify = .{ .anchors = anchors } },
-    };
-}
-```
+- [one_query.zig](../examples/one_query.zig) runs one query and prints its rows.
+- [answer_later.zig](../examples/answer_later.zig) has many callers on one loop, as an HTTP server has. Each
+  gets its answer when its query ends, and one of them goes away before. cocuyo resolves the server's name.
+- [compare_and_swap.zig](../examples/compare_and_swap.zig) runs a transaction that happens once, however
+  often it is tried. It shows what a program does with `unknown`.
+- [common.zig](../examples/common.zig) is what each of them needs: the loop, the clocks, the random source,
+  and the configuration. That comes from `PGHOST`, `PGPASSWORD` and the other variables of PostgreSQL's own
+  programs.
 
 ## 6. The state machine
 
@@ -1046,7 +691,7 @@ measured, unless the reason says otherwise.
 | `flight_bytes_max` | 2,421 | the client's first message with the longest name; the output has this room |
 | `output_bytes` | 32,768, option | one sealed write; a longer request takes several, but it holds the longest statement, sealed |
 | `statement_overhead_bytes_max` | 512 | what a statement needs in the output beside its SQL and its parameters |
-| `handshakes` | 2, option | logins at one time, with 40 KiB of room each |
+| `handshakes` | 2, option | logins at one time, with 40 KiB of room each; a pool with one connection has one |
 | `cancels` | 1, option | `CancelRequest` connections at one time, at most 8; others wait |
 | `cancel_message_bytes_max` | 1,024 | what such a connection sends and receives beside its handshake |
 | `begin_bytes_max` | 80 | the longest BEGIN |
@@ -1069,6 +714,7 @@ measured, unless the reason says otherwise.
 | `farewell_ns_max` | 1 s | how long the last words of a connection wait for the socket |
 | `backoff_doublings_max` | 32 | `backoff_ns_max` stops the wait earlier |
 | `operations_per_connection_max` | 3 | a receive, a send and a close |
+| `family_addresses_max` | 16 | the driver's, for each family of a name; the pool takes as many in all |
 
 **Memory at the defaults, measured.** `Pool(.{})` takes 2,039,168 bytes, which is 1.94 MiB:
 
@@ -1103,6 +749,10 @@ of the message before it. That is one copy for each byte, and rows are read in p
   crash and come back, and a cancel can act late. From each seed, a program submits, cancels, pauses and
   ends transactions at random. A ledger holds each claim of an event against what the servers committed.
   The network also refuses work that a driver would start late, because `deadline` did not say so.
+- **Real sockets.** The simulated server also listens on the loopback, beside a small name server. The tests
+  of the driver and the examples run against it, once for each backend of rotor: io_uring and epoll on
+  Linux, and kqueue on macOS. Each test ends with a look at the descriptors, so a socket that stays open is
+  found.
 - **Fuzz.** The decoder of `wire` takes any bytes, and so do the array and SCRAM parsers. Nothing may
   halt, and nothing may read past its input. A seed corpus holds one of each message.
 - **Mutations.** Each check has a mutation that breaks it and a test that fails, in
@@ -1183,10 +833,9 @@ Each step ends when its gate passes. `zig build test` runs the lint first in eve
    certificate of a table is refused. Done on 2026-12-23. It also logged in to a PostgreSQL 16 server, with
    the login bound to certificates of each kind. That server has no direct TLS, so step 10 checks it.
 8. **`pool`.** The queue, transactions, deadlines, cancel, probes, backoff and endpoints. Gate: random
-   scripts from 10,000 seeds keep the rules of §4 and §7. Done on 2026-12-23. The pool has no driver yet, so
-   a program cannot use it before step 9.
+   scripts from 10,000 seeds keep the rules of §4 and §7. Done on 2026-12-23.
 9. **`trompa_rotor`.** The driver, with cocuyo for names. Gate: the three examples run against a
-   simulated server on the loopback, with io_uring, epoll and kqueue.
+   simulated server on the loopback, with io_uring, epoll and kqueue. Done on 2026-12-23.
 10. **PostgreSQL 15 to 19.** Gate: the real servers' checks of §13, over TLS, on each version.
 11. **The model.** A TLA+ model of a commit, a cancel and a lost connection. Gate: TLC finds no
     `not_committed` for a transaction that committed, and no cancel that hits another request.
@@ -1237,6 +886,9 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
     model covers how they meet.
 17. **PostgreSQL 15 to 19, and not 18 alone.** Version 18 ran on about 3% of the instances in §2. The
     other versions need no second code path, only a server each in the tests.
+18. **One address at a time.** To try both families at once, as RFC 8305 does, finds a server sooner when one
+    family leads nowhere. But the pool opens its connections before a request needs them, and it keeps them. So
+    the time counts little, and one try for each connection is simpler.
 
 ## 16. The owner's rulings
 

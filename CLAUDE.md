@@ -84,7 +84,11 @@ consumer alone.
 - `build.zig` holds the options and the steps, and `build/` holds the rest.
 - `src/<module>/` is one module of §3. `build/modules.zig` declares it with its imports, so the build
   enforces the direction of each import. A file imports another module by its name and never by a path.
-- `tools/` holds the linters and the recorders, which the library never links. `spec/` holds the proofs.
+- `io/trompa_rotor.zig` is the driver. `io/loopback/` is the simulated server on real sockets, and
+  `io/driver_test/` is the driver's tests. Only the tests import those two.
+- `examples/` holds whole programs. Each one uses the library as any program does.
+- `tools/` holds the linters, the recorders and the check of the examples, which the library never links. `spec/`
+  holds the proofs.
 - Each module has its own `limits.zig` and `constants.zig` when it has limits or constants.
 
 ## Ask before
@@ -101,6 +105,10 @@ consumer alone.
   check. Each change passes it before a commit. `zig build test-<module>` runs one module's tests.
 - `zig build lint`: the complexity score and the rules of `tools/lint/`, over the tree and over a canary
   tree that breaks each rule once.
+- `zig build test-io`: the driver's tests on real sockets, once for each backend of rotor, and the example programs
+  against a simulated server. A test skips when the machine cannot run its backend or has no IPv6.
+- `zig build examples`: the example programs, into `zig-out/bin`. They read `PGHOST` and the other variables of
+  PostgreSQL's own programs, so they also run against a real server.
 - `zig build verify`: sapo's proofs. Run it after a change to a module that `spec/sapo/` covers.
   `zig build verify -- <text>` proves the proofs whose names hold the text.
 - `zig build fuzz -- [<count> [<first seed>]]`: gives the decoder of `wire` broken messages. Run it for

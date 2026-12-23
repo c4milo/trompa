@@ -20,11 +20,21 @@ pub const Graph = struct {
     trompa: *std.Build.Module,
 };
 
-/// The graph of a build. A program that depends on trompa finds the module `trompa` by its name.
+/// The graph of a build. A program that depends on trompa finds the modules `trompa` and `trompa_rotor` by
+/// their names.
 pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) Graph {
     const graph = create(b, target, optimize);
     b.modules.put(b.graph.arena, "trompa", graph.trompa) catch @panic("OOM");
+    b.modules.put(b.graph.arena, "trompa_rotor", create_driver(b, graph.trompa, target, optimize)) catch @panic("OOM");
     return graph;
+}
+
+/// The driver of a pool on a rotor loop. The build that uses it adds its own `rotor`, so that the program has
+/// one rotor (docs/design.md §2).
+pub fn create_driver(b: *std.Build, trompa: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    const driver = create_module(b, target, optimize, "io/trompa_rotor.zig");
+    driver.addImport("trompa", trompa);
+    return driver;
 }
 
 /// The same graph with no name, for a tool that needs a mode of its own.
@@ -73,11 +83,11 @@ pub fn create(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
 
 /// The one module of stdx. The options are those that colibri passes. Zig then builds one stdx for a
 /// program that links both libraries (docs/design.md §2).
-fn stdx(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+pub fn stdx(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
     const release = optimize == .ReleaseSafe;
     return b.dependency("stdx", .{ .target = target, .release = release, .crypto = true }).module("stdx");
 }
 
-fn create_module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, root: []const u8) *std.Build.Module {
+pub fn create_module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, root: []const u8) *std.Build.Module {
     return b.createModule(.{ .root_source_file = b.path(root), .target = target, .optimize = optimize });
 }
