@@ -35,7 +35,7 @@ jobs:
           sudo apt-get install -y -q postgresql-18 libpq-dev
       - name: Build
         env:
-          TREES: 0-now=HEAD now6=HEAD+pad:6144 big=HEAD+big big6=HEAD+big+pad:6144 densebig=HEAD+dense+big
+          TREES: 0-now=HEAD dense=HEAD+dense near=HEAD+near densenear=HEAD+dense+near densenear6=HEAD+dense+near+pad:6144 densenear12=HEAD+dense+near+pad:12288
         run: |
           lscpu | grep "Model name\|L1\|L2"; uname -r
           mkdir -p out
@@ -53,7 +53,7 @@ jobs:
           done
           export MANY_SQL='SELECT id, email, name, is_active, created_at FROM bench_users WHERE id >= $1 ORDER BY id LIMIT 100'
           export RAW_SQL='SELECT id, email, name, is_active, created_at FROM bench_users WHERE id = $1'
-          for mode in x umB o p; do
+          for mode in x umB; do
             printf '#!/bin/sh\nRAW=%s exec "%s" "$@" 2>/dev/null\n' "$mode" "$PWD/out/raw" > "out/raw-$mode"
             chmod +x "out/raw-$mode"; epoll+=("raw-$mode=out/raw-$mode")
           done
