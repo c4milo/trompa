@@ -15,13 +15,13 @@ pub const Field = struct {
     type_ids: []const TypeId,
 
     pub fn accepts(self: *const Field, type_id: u32) bool {
-        return std.mem.indexOfScalar(TypeId, self.type_ids, @enumFromInt(type_id)) != null;
+        return @as(TypeId, @enumFromInt(type_id)).is_in(self.type_ids);
     }
 };
 
 /// The types of PostgreSQL that a parameter of the Zig type `Type` can have, or null when §11 does not
 /// list `Type`. An array holds the id of its elements, and PostgreSQL refuses another one. So an array
-/// of texts goes to a `text[]` alone, and SQL casts it for a `varchar[]`.
+/// of texts or of labels goes to a `text[]` alone, and SQL casts it for a `varchar[]` or for an array of an enum.
 pub fn parameter_type_ids(comptime Type: type) ?[]const TypeId {
     if (array.is_element(Type)) return scalar.type_ids(NonNull(Type));
     const Element = SliceElement(NonNull(Type)) orelse return null;
@@ -78,6 +78,7 @@ fn ArrayElement(comptime Type: type) ?type {
 // Tests.
 
 const testing = std.testing;
+const Inet = @import("inet.zig").Inet;
 const longest_bytes: usize = 64;
 
 test "a type has the ids of its parameter and of its column" {
@@ -86,6 +87,8 @@ test "a type has the ids of its parameter and of its column" {
     try testing.expectEqualSlices(TypeId, &.{.text_array}, comptime parameter_type_ids([]const []const u8).?);
     try testing.expectEqualSlices(TypeId, &.{.int8_array}, comptime parameter_type_ids(?[]const ?i64).?);
     try testing.expectEqualSlices(TypeId, &.{ .text_array, .varchar_array, .bpchar_array, .name_array }, comptime column_type_ids(?array.Array(?[]const u8)).?);
+    try testing.expectEqualSlices(TypeId, &.{ .inet, .cidr }, comptime column_type_ids(Inet).?);
+    try testing.expectEqualSlices(TypeId, &.{ .inet_array, .cidr_array }, comptime column_type_ids(array.Array(Inet)).?);
 }
 
 test "a type that is not in the list has no id" {
@@ -93,9 +96,12 @@ test "a type that is not in the list has no id" {
     const Named = struct {
         pub const Element = i64;
     };
-    inline for (.{ u64, i8, f32, void, ??i64, []u8, [*]const u8, [:0]const u8, *const i64, [4]u8, Record, Named }) |Type| {
+    inline for (.{ u64, i8, f16, void, ??i64, []u8, [*]const u8, [:0]const u8, *const i64, [4]u8, Record, Named }) |Type| {
         try testing.expect(comptime parameter_type_ids(Type) == null);
         try testing.expect(comptime column_type_ids(Type) == null);
+    }
+    inline for (.{ enum(u8) { a, _ }, ?enum(u8) { _ } }) |Open| {
+        try testing.expect(comptime parameter_type_ids(Open) == null);
     }
     inline for (.{ array.Array(i64), []const array.Array(i64), []const []const i64, []i64, []const ??i64 }) |Type| {
         try testing.expect(comptime parameter_type_ids(Type) == null);
@@ -109,6 +115,18 @@ test "a field accepts the ids of its type and no other" {
     const field: Field = .{ .name = "name", .type_ids = comptime column_type_ids([]const u8).? };
     for ([_]u32{ 25, 1043, 1042, 19 }) |type_id| try testing.expect(field.accepts(type_id));
     for ([_]u32{ 0, 17, 1009, 3802, 16385, std.math.maxInt(u32) }) |type_id| try testing.expect(!field.accepts(type_id));
+}
+
+test "a field of a label accepts a text and each type that is not built in" {
+    const Mood = enum { sad, ok };
+    const field: Field = .{ .name = "mood", .type_ids = comptime column_type_ids(?Mood).? };
+    const labels: Field = .{ .name = "moods", .type_ids = comptime column_type_ids(array.Array(Mood)).? };
+    for ([_]u32{ 25, 1043, 16_384, 24_577 }) |type_id| try testing.expect(field.accepts(type_id));
+    for ([_]u32{ 0, 17, 23, 3802, 16_383 }) |type_id| try testing.expect(!field.accepts(type_id));
+    for ([_]u32{ 1009, 24_576 }) |type_id| try testing.expect(labels.accepts(type_id));
+    try testing.expect(!labels.accepts(25));
+    // The bytes of an array hold the id of its elements, and only the database knows that of an enum.
+    try testing.expectEqualSlices(TypeId, &.{.text_array}, comptime parameter_type_ids([]const Mood).?);
 }
 
 test "a parameter that is NULL writes no bytes, and an empty array is apart from it" {

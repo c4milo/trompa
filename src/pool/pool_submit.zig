@@ -107,8 +107,7 @@ fn copy_sql(writer: *core.Writer, sql: []const u8) SubmitError![]const u8 {
 pub fn submit_error(err: value.WriteError) SubmitError {
     return switch (err) {
         error.NoSpaceLeft => error.RequestTooLarge,
-        error.InvalidUtf8 => error.InvalidUtf8,
-        error.TimestampOutOfRange => error.TimestampOutOfRange,
+        else => |other| other,
     };
 }
 

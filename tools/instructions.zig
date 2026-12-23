@@ -1,8 +1,8 @@
 //! The instructions that each case of the benchmark takes, held to a file of counts by pepegrillo's counter. It counts
 //! under valgrind's cachegrind, so it needs Linux and valgrind.
 //!
-//! The build makes this program twice, for the decodes and for the requests, because the counter checks about 20
-//! cases at most before Zig ends the check. Each has its own file.
+//! The build makes this program for each group of the cases, because the counter checks about 20 cases at most before
+//! Zig ends the check. Each group has its own file.
 //!
 //! A count is the same on a busy machine as on a quiet one, so it can hold a commit where a time cannot.
 //!

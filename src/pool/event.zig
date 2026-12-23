@@ -80,7 +80,12 @@ pub const SubmitError = error{
     /// The parameters, or the text of a script, do not fit in `request_bytes`.
     RequestTooLarge,
     InvalidUtf8,
+    /// PostgreSQL's type cannot hold the value of a parameter.
     TimestampOutOfRange,
+    DateOutOfRange,
+    TimeOutOfRange,
+    NumericOutOfRange,
+    InetPrefixTooLong,
     /// The SQL holds a zero byte.
     ZeroByteInText,
     /// The SQL starts or ends a transaction. The pool has calls for that.

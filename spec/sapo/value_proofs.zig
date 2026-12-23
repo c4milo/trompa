@@ -2,7 +2,9 @@
 //! assertion or overflow, and each value that is written reads back as itself (docs/design.md §13).
 //! CBMC checks each proof for every value of its inputs, up to the bounds below.
 //!
-//! A text is no part of these proofs: its check is `is_valid` of stdx, which has proofs of its own.
+//! A text is no part of these proofs: its check is `is_valid` of stdx, which has proofs of its own. The days of the
+//! calendar are no part either, because CBMC gave no result in 100 seconds for their divisions. The calendar repeats
+//! after 400 years, and a test of `calendar.zig` takes each day of 800.
 const std = @import("std");
 const sapo = @import("sapo");
 const core = @import("core");
@@ -80,12 +82,17 @@ fn assert_reads_back(comptime Scalar: type) void {
 }
 
 pub fn proof_each_value_of_one_size_reads_back() void {
-    switch (sapo.any(u3)) {
+    switch (sapo.any(u4)) {
         0 => assert_reads_back(bool),
         1 => assert_reads_back(i16),
         2 => assert_reads_back(?i32),
         3 => assert_reads_back(i64),
         4 => assert_reads_back(?value.Uuid),
+        5 => assert_reads_back(u32),
+        6 => assert_reads_back(value.Date),
+        7 => assert_reads_back(?value.Time),
+        8 => assert_reads_back(value.LocalTimestamp),
+        9 => assert_reads_back(value.Interval),
         else => assert_reads_back(value.Timestamp),
     }
 }
@@ -104,4 +111,46 @@ pub fn proof_a_uuid_reads_from_any_text() void {
     const text = sapo.any([value.constants.uuid_text_bytes]u8);
     _ = value.Uuid.parse(&text) catch return;
     for (hyphens) |at| sapo.assert(text[at] == '-', "a UUID has each of its hyphens");
+}
+
+/// A day fails to write only where PostgreSQL's count cannot hold it.
+pub fn proof_a_day_keeps_its_count_in_both_directions() void {
+    const number = sapo.any(i32);
+    const date = value.Date.from_postgres(number) catch return;
+    sapo.assert((date.to_postgres() catch unreachable) == number, "a day that was read can be written");
+}
+
+pub fn proof_an_address_reads_from_any_bytes() void {
+    const inet = value.Inet.parse(any_bytes()) catch return;
+    var buffer: [value_bytes_max]u8 = undefined;
+    var writer = core.Writer.init(&buffer);
+    inet.write(&writer) catch unreachable;
+    const back = value.Inet.parse(writer.written()[@sizeOf(i32)..]) catch unreachable;
+    sapo.assert(std.meta.eql(inet, back), "an address that was read can be written");
+}
+
+// The loop over the digits of a `numeric`. Its invariant is that the reader is in its bytes, and that `place` went
+// down by four decimal digits for each two bytes. So `place` cannot overflow.
+
+fn digits_hold(reader: core.Reader, place: i32, digits: []const u8, weight: i16, scale: u16) bool {
+    if (reader.bytes.ptr != digits.ptr or reader.bytes.len != digits.len) return false;
+    if (reader.index > digits.len or reader.index % value.constants.numeric_digit_bytes != 0) return false;
+    const passes: i32 = @intCast(reader.index / value.constants.numeric_digit_bytes);
+    return place == (@as(i32, weight) - passes) * value.constants.numeric_decimals + scale;
+}
+
+fn digits_fall(reader: core.Reader, place: i32, digits: []const u8, weight: i16, scale: u16) usize {
+    _ = .{ place, weight, scale };
+    return digits.len - reader.index;
+}
+
+pub const proof_a_number_of_any_count_of_digits_is_read_in_its_value_options: sapo.Options = .{
+    .loop_invariants = &.{sapo.loop_invariant(value.numeric.sum_digits, digits_hold, .{
+        .values = &.{ "reader", "place", "digits", "weight", "scale" },
+        .decreases = digits_fall,
+    })},
+};
+pub fn proof_a_number_of_any_count_of_digits_is_read_in_its_value() void {
+    const number = value.Numeric.from_postgres(any_bytes()) catch return;
+    sapo.assert(number.scale <= value.limits.numeric_scale_max, "a number that was read can be written");
 }

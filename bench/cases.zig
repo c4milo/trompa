@@ -3,9 +3,12 @@ const std = @import("std");
 const Case = @import("case.zig").Case;
 const Program = @import("program.zig").Program;
 
-pub const decodes = @import("decode_cases.zig").all;
+const decode_cases = @import("decode_cases.zig");
+
+pub const decodes_fixed = decode_cases.fixed;
+pub const decodes_in_place = decode_cases.in_place;
 pub const requests = @import("query_cases.zig").all ++ @import("connect_cases.zig").all;
-pub const all = decodes ++ requests;
+pub const all = decode_cases.all ++ requests;
 
 // Tests.
 

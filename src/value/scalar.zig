@@ -3,6 +3,12 @@ const std = @import("std");
 const core = @import("core");
 const stdx = @import("stdx");
 const constants = @import("constants.zig");
+const Date = @import("date.zig").Date;
+const Inet = @import("inet.zig").Inet;
+const Interval = @import("interval.zig").Interval;
+const LocalTimestamp = @import("timestamp.zig").LocalTimestamp;
+const Numeric = @import("numeric.zig").Numeric;
+const Time = @import("time.zig").Time;
 const Timestamp = @import("timestamp.zig").Timestamp;
 const TypeId = @import("type_id.zig").TypeId;
 const Uuid = @import("uuid.zig").Uuid;
@@ -14,18 +20,24 @@ pub const Bytes = struct { bytes: []const u8 };
 /// A `jsonb`, as the text of its JSON. PostgreSQL checks the JSON, and this library does not.
 pub const Jsonb = struct { text: []const u8 };
 
-pub const ReadError = core.Reader.Error || Timestamp.Error || error{
+/// A `json`, as its text. PostgreSQL keeps each space of it, and a `jsonb` is quicker to search.
+pub const Json = struct { text: []const u8 };
+
+pub const ReadError = core.Reader.Error || Timestamp.Error || Date.Error || Numeric.Error || error{
     /// A text is not UTF-8, which the session asked for.
     InvalidUtf8,
     /// The value is NULL, and the type of its field is not optional.
     UnexpectedNull,
     /// The array has two dimensions or more.
     ArrayHasDimensions,
+    /// The Zig enum has no field with the name that the server sent.
+    UnknownEnumLabel,
 };
 
-pub const WriteError = core.Writer.Error || Timestamp.Error || error{InvalidUtf8};
+pub const WriteError = core.Writer.Error || Timestamp.Error || Date.Error || Time.Error || Numeric.Error || Inet.Error || error{InvalidUtf8};
 
-const Kind = enum { bool, int2, int4, int8, float8, text, bytea, uuid, timestamptz, jsonb };
+/// PostgreSQL's name for the type. A `label` is a value of an enum that someone made.
+const Kind = enum { bool, int2, int4, int8, oid, float4, float8, numeric, text, label, bytea, uuid, date, time, timestamp, timestamptz, interval, json, jsonb, inet };
 
 fn kind_of(comptime Scalar: type) ?Kind {
     return switch (Scalar) {
@@ -33,13 +45,30 @@ fn kind_of(comptime Scalar: type) ?Kind {
         i16 => .int2,
         i32 => .int4,
         i64 => .int8,
+        u32 => .oid,
+        f32 => .float4,
         f64 => .float8,
+        Numeric => .numeric,
         []const u8 => .text,
         Bytes => .bytea,
         Uuid => .uuid,
+        Date => .date,
+        Time => .time,
+        LocalTimestamp => .timestamp,
         Timestamp => .timestamptz,
+        Interval => .interval,
+        Json => .json,
         Jsonb => .jsonb,
-        else => null,
+        Inet => .inet,
+        else => if (is_label(Scalar)) .label else null,
+    };
+}
+
+/// Whether the type is an enum whose fields are its only values. Another value has no name to send.
+fn is_label(comptime Type: type) bool {
+    return switch (@typeInfo(Type)) {
+        .@"enum" => |info| info.is_exhaustive,
+        else => false,
     };
 }
 
@@ -48,49 +77,47 @@ pub fn is_scalar(comptime Type: type) bool {
 }
 
 /// The types of PostgreSQL that `Scalar` holds. A parameter has the first one, unless the server chose
-/// another of them.
+/// another of them. An enum's own type has an id that only its database knows, so a label also takes each type
+/// that is not built in.
 pub fn type_ids(comptime Scalar: type) []const TypeId {
-    return switch (kind_of(Scalar).?) {
-        .bool => &.{.bool},
-        .int2 => &.{.int2},
-        .int4 => &.{.int4},
-        .int8 => &.{.int8},
-        .float8 => &.{.float8},
+    return switch (comptime kind_of(Scalar).?) {
         .text => &.{ .text, .varchar, .bpchar, .name },
-        .bytea => &.{.bytea},
-        .uuid => &.{.uuid},
-        .timestamptz => &.{.timestamptz},
-        .jsonb => &.{.jsonb},
+        .label => &.{ .text, .varchar, .bpchar, .name, .first_made },
+        .inet => &.{ .inet, .cidr },
+        inline else => |kind| &.{@field(TypeId, @tagName(kind))},
     };
 }
 
 /// The types of an array of `Scalar`, in the order of `type_ids`.
 pub fn array_type_ids(comptime Scalar: type) []const TypeId {
-    return switch (kind_of(Scalar).?) {
-        .bool => &.{.bool_array},
-        .int2 => &.{.int2_array},
-        .int4 => &.{.int4_array},
-        .int8 => &.{.int8_array},
-        .float8 => &.{.float8_array},
+    return switch (comptime kind_of(Scalar).?) {
         .text => &.{ .text_array, .varchar_array, .bpchar_array, .name_array },
-        .bytea => &.{.bytea_array},
-        .uuid => &.{.uuid_array},
-        .timestamptz => &.{.timestamptz_array},
-        .jsonb => &.{.jsonb_array},
+        .label => &.{ .text_array, .varchar_array, .bpchar_array, .name_array, .first_made },
+        .inet => &.{ .inet_array, .cidr_array },
+        inline else => |kind| &.{@field(TypeId, @tagName(kind) ++ "_array")},
     };
 }
 
-/// The value that `bytes` holds. A text, a `bytea` and a `jsonb` are slices of `bytes`.
+/// The value that `bytes` holds. A text, a `bytea`, a `json` and a `jsonb` are slices of `bytes`.
 pub fn read(comptime Scalar: type, bytes: []const u8) ReadError!Scalar {
     return switch (comptime kind_of(Scalar).?) {
         .bool => read_bool(bytes),
-        .int2, .int4, .int8 => read_int(Scalar, bytes),
+        .int2, .int4, .int8, .oid => read_int(Scalar, bytes),
+        .float4 => @bitCast(try read_int(u32, bytes)),
         .float8 => @bitCast(try read_int(u64, bytes)),
+        .numeric => Numeric.from_postgres(bytes),
         .text => read_text(bytes),
+        .label => std.meta.stringToEnum(Scalar, bytes) orelse error.UnknownEnumLabel,
         .bytea => .{ .bytes = bytes },
         .uuid => read_uuid(bytes),
+        .date => Date.from_postgres(try read_int(i32, bytes)),
+        .time => read_time(bytes),
+        .timestamp => LocalTimestamp.from_postgres(try read_int(i64, bytes)),
         .timestamptz => Timestamp.from_postgres(try read_int(i64, bytes)),
+        .interval => Interval.parse(bytes),
+        .json => .{ .text = try read_text(bytes) },
         .jsonb => read_jsonb(bytes),
+        .inet => Inet.parse(bytes),
     };
 }
 
@@ -113,6 +140,11 @@ fn read_text(bytes: []const u8) ReadError![]const u8 {
     return if (is_utf8(bytes)) bytes else error.InvalidUtf8;
 }
 
+fn read_time(bytes: []const u8) ReadError!Time {
+    const time: Time = .{ .microseconds = try read_int(i64, bytes) };
+    return if (time.is_valid()) time else error.Malformed;
+}
+
 fn read_uuid(bytes: []const u8) ReadError!Uuid {
     if (bytes.len != constants.uuid_bytes) return error.Malformed;
     return .{ .bytes = bytes[0..constants.uuid_bytes].* };
@@ -128,12 +160,18 @@ fn read_jsonb(bytes: []const u8) ReadError!Jsonb {
 pub fn write(comptime Scalar: type, writer: *core.Writer, scalar: Scalar) WriteError!void {
     return switch (comptime kind_of(Scalar).?) {
         .bool => write_int(u8, writer, @intFromBool(scalar)),
-        .int2, .int4, .int8 => write_int(Scalar, writer, scalar),
+        .int2, .int4, .int8, .oid => write_int(Scalar, writer, scalar),
+        .float4 => write_int(u32, writer, @bitCast(scalar)),
         .float8 => write_int(u64, writer, @bitCast(scalar)),
+        .numeric, .interval, .inet => scalar.write(writer),
         .text => write_text(writer, scalar),
+        .label => write_text(writer, @tagName(scalar)),
         .bytea => writer.value(scalar.bytes),
         .uuid => writer.value(&scalar.bytes),
-        .timestamptz => write_int(i64, writer, try scalar.to_postgres()),
+        .date => write_int(i32, writer, try scalar.to_postgres()),
+        .time => if (scalar.is_valid()) write_int(i64, writer, scalar.microseconds) else error.TimeOutOfRange,
+        .timestamp, .timestamptz => write_int(i64, writer, try scalar.to_postgres()),
+        .json => write_text(writer, scalar.text),
         .jsonb => write_jsonb(writer, scalar.text),
     };
 }
@@ -166,7 +204,7 @@ fn is_utf8(text: []const u8) bool {
     return utf8.is_valid(text, .{});
 }
 
-// Tests. The bytes come from the `_send` functions of PostgreSQL 16, such as `int8send`.
+// Tests. The bytes come from the `_send` functions of PostgreSQL 16 and 18, such as `int8send`.
 
 const testing = std.testing;
 const longest_bytes: usize = 64;
@@ -194,15 +232,49 @@ test "each number has the bytes that PostgreSQL gives it" {
     try expect_bytes(i16, -2, "\xff\xfe");
     try expect_bytes(i32, -2, "\xff\xff\xff\xfe");
     try expect_bytes(i64, 1_234_567_890_123_456_789, "\x11\x22\x10\xf4\x7d\xe9\x81\x15");
+    try expect_bytes(i32, -1, "\xff\xff\xff\xff");
+    try expect_bytes(u32, 4_294_967_295, "\xff\xff\xff\xff");
+    try expect_bytes(f32, -1.5, "\xbf\xc0\x00\x00");
     try expect_bytes(f64, -1.5, "\xbf\xf8\x00\x00\x00\x00\x00\x00");
+    try expect_bytes(Numeric, .{ .coefficient = -15, .scale = 1 }, "\x00\x02\x00\x00\x40\x00\x00\x01\x00\x01\x13\x88");
     try expect_bytes(Timestamp, .{ .unix_microseconds = 0 }, "\xff\xfc\xa2\xfe\xc4\xc8\x20\x00");
     try expect_bytes(Timestamp, .infinity, "\x7f\xff\xff\xff\xff\xff\xff\xff");
     try expect_bytes(Timestamp, .negative_infinity, "\x80\x00\x00\x00\x00\x00\x00\x00");
 }
 
+test "each date, time and interval has the bytes that PostgreSQL gives it" {
+    try expect_bytes(Date, try .from_calendar(2026, 12, 23), "\x00\x00\x26\x7d");
+    try expect_bytes(Date, .infinity, "\x7f\xff\xff\xff");
+    try expect_bytes(Time, try .from_clock(23, 59, 59, 999_999), "\x00\x00\x00\x14\x1d\xd7\x5f\xff");
+    try expect_bytes(LocalTimestamp, .{ .microseconds = 1_798_003_865_000_001 }, "\x00\x03\x06\x45\x2a\x75\xb8\x41");
+    // 1 year 2 mons 3 days 04:05:06.000007, and -1 mons +1 day -00:00:01.
+    try expect_bytes(Interval, .{ .months = 14, .days = 3, .microseconds = 14_706_000_007 }, "\x00\x00\x00\x03\x6c\x8b\xc0\x87\x00\x00\x00\x03\x00\x00\x00\x0e");
+    try expect_bytes(Interval, .{ .months = -1, .days = 1, .microseconds = -1_000_000 }, "\xff\xff\xff\xff\xff\xf0\xbd\xc0\x00\x00\x00\x01\xff\xff\xff\xff");
+    try expect_bytes(Interval, .infinity, "\x7f\xff\xff\xff\xff\xff\xff\xff\x7f\xff\xff\xff\x7f\xff\xff\xff");
+    try expect_bytes(Interval, .negative_infinity, "\x80\x00\x00\x00\x00\x00\x00\x00\x80\x00\x00\x00\x80\x00\x00\x00");
+}
+
+const Mood = enum { sad, ok, @"very happy" };
+
+test "a label is the name of its field, and another name is refused" {
+    try expect_bytes(Mood, .@"very happy", "very happy");
+    try expect_bytes(Mood, .sad, "sad");
+    for ([_][]const u8{ "", "Sad", "sad ", "\xff" }) |name| try testing.expectError(error.UnknownEnumLabel, read(Mood, name));
+}
+
+test "a time out of its day is refused in both directions" {
+    var writer = core.Writer.init(&.{});
+    for ([_]i64{ -1, 86_400_000_001 }) |microseconds| {
+        try testing.expectError(error.TimeOutOfRange, write(Time, &writer, .{ .microseconds = microseconds }));
+        var bytes: [@sizeOf(i64)]u8 = undefined;
+        std.mem.writeInt(i64, &bytes, microseconds, .big);
+        try testing.expectError(error.Malformed, read(Time, &bytes));
+    }
+}
+
 test "the ends of each integer keep their value" {
-    inline for (.{ i16, i32, i64 }) |Int| {
-        for ([_]Int{ std.math.minInt(Int), -1, 0, 1, std.math.maxInt(Int) }) |number| {
+    inline for (.{ i16, i32, i64, u32 }) |Int| {
+        for ([_]Int{ std.math.minInt(Int), 0, 1, std.math.maxInt(Int) }) |number| {
             var bytes: [@sizeOf(Int)]u8 = undefined;
             std.mem.writeInt(Int, &bytes, number, .big);
             try expect_bytes(Int, number, &bytes);
@@ -226,6 +298,8 @@ test "each value of bytes has the bytes that PostgreSQL gives it" {
     try expect_bytes(Bytes, .{ .bytes = "\x00\xff" }, "\x00\xff");
     try expect_bytes(Bytes, .{ .bytes = "" }, "");
     try expect_bytes(Uuid, try .parse("00112233-4455-6677-8899-aabbccddeeff"), "\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb\xcc\xdd\xee\xff");
+    try expect_bytes(Inet, .{ .address = .{ .family = .ipv4, .bytes = .{ 192, 168, 1, 5 } ++ .{0} ** 12 }, .prefix_bits = 24 }, "\x02\x18\x00\x04\xc0\xa8\x01\x05");
+    try expect_bytes(Json, .{ .text = "{\"a\":  1}" }, "{\"a\":  1}");
     try expect_bytes(Jsonb, .{ .text = "{\"a\": [1, null]}" }, "\x01{\"a\": [1, null]}");
 }
 
@@ -237,6 +311,12 @@ test "a value of the wrong size or the wrong bytes is malformed" {
     try testing.expectError(error.Malformed, read(i64, "\x00\x00\x00\x01"));
     try testing.expectError(error.Malformed, read(i32, "\x00\x00\x00\x00\x01"));
     try testing.expectError(error.Malformed, read(f64, "\x00" ** 9));
+    try testing.expectError(error.Malformed, read(f32, "\x00" ** 8));
+    try testing.expectError(error.Malformed, read(Date, "\x00" ** 8));
+    try testing.expectError(error.Malformed, read(Time, "\x00" ** 4));
+    try testing.expectError(error.Malformed, read(LocalTimestamp, "\x00" ** 4));
+    try testing.expectError(error.Malformed, read(Interval, "\x00" ** 15));
+    try testing.expectError(error.Malformed, read(Interval, "\x00" ** 17));
     try testing.expectError(error.Malformed, read(Timestamp, "\x00" ** 7));
     try testing.expectError(error.Malformed, read(Uuid, "\x00" ** 15));
     try testing.expectError(error.Malformed, read(Uuid, "\x00" ** 17));
@@ -250,9 +330,11 @@ test "a text and a jsonb are UTF-8 in both directions" {
     for ([_][]const u8{ "\xc3", "a\xff", "\xed\xa0\x80", "\xc0\x80" }) |text| {
         var writer = core.Writer.init(&buffer);
         try testing.expectError(error.InvalidUtf8, write([]const u8, &writer, text));
+        try testing.expectError(error.InvalidUtf8, write(Json, &writer, .{ .text = text }));
         try testing.expectError(error.InvalidUtf8, write(Jsonb, &writer, .{ .text = text }));
         try testing.expectEqual(@as(usize, 0), writer.index);
         try testing.expectError(error.InvalidUtf8, read([]const u8, text));
+        try testing.expectError(error.InvalidUtf8, read(Json, text));
     }
     try testing.expectError(error.InvalidUtf8, read(Jsonb, "\x01\"\xff\""));
 }

@@ -5,9 +5,7 @@ const assert = std.debug.assert;
 const core = @import("core");
 const constants = @import("constants.zig");
 const scalar = @import("scalar.zig");
-const Timestamp = @import("timestamp.zig").Timestamp;
 const TypeId = @import("type_id.zig").TypeId;
-const Uuid = @import("uuid.zig").Uuid;
 const ReadError = scalar.ReadError;
 const WriteError = scalar.WriteError;
 
@@ -43,7 +41,7 @@ pub fn Array(comptime ArrayElement: type) type {
         /// Reads each element once, so a fault is found here and no later read can fail.
         pub fn parse(bytes: []const u8) ReadError!Self {
             const header = try Header.parse(bytes);
-            if (!header.has_type(scalar.type_ids(NonNull(Element)))) return error.Malformed;
+            if (!header.element_type.is_in(scalar.type_ids(NonNull(Element)))) return error.Malformed;
             try check_elements(header.elements, header.count);
             return .{ .elements = header.elements, .count = header.count };
         }
@@ -100,10 +98,6 @@ const Header = struct {
         _ = try reader.int(i32); // The index of the first element.
         return .{ .element_type = element_type, .count = count, .elements = reader.rest() };
     }
-
-    fn has_type(self: *const Header, expected: []const TypeId) bool {
-        return std.mem.indexOfScalar(TypeId, expected, self.element_type) != null;
-    }
 };
 
 fn take_element(comptime Element: type, reader: *core.Reader) ReadError!Element {
@@ -156,7 +150,16 @@ fn is_null(comptime Element: type, element: Element) bool {
 // Tests. The bytes come from `array_send` of PostgreSQL 16.
 
 const testing = std.testing;
+const Date = @import("date.zig").Date;
+const Inet = @import("inet.zig").Inet;
+const Interval = @import("interval.zig").Interval;
+const LocalTimestamp = @import("timestamp.zig").LocalTimestamp;
+const Numeric = @import("numeric.zig").Numeric;
+const Time = @import("time.zig").Time;
+const Timestamp = @import("timestamp.zig").Timestamp;
+const Uuid = @import("uuid.zig").Uuid;
 const longest_bytes: usize = 128;
+const pair_count: usize = 2;
 
 const int4_and_null = "\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x17\x00\x00\x00\x03\x00\x00\x00\x01" ++
     "\x00\x00\x00\x04\x00\x00\x00\x01\xff\xff\xff\xff\x00\x00\x00\x04\x00\x00\x00\x03";
@@ -208,22 +211,47 @@ test "an array writes the bytes that PostgreSQL gives it" {
     try expect_written(?i64, &.{}, no_int8);
 }
 
+fn expect_read_back(comptime Element: type, elements: [pair_count]Element) !void {
+    var buffer: [longest_bytes]u8 = undefined;
+    var writer = core.Writer.init(&buffer);
+    try write(Element, &writer, &elements);
+    try expect_elements(Element, writer.written()[@sizeOf(i32)..], &elements);
+}
+
+const Mood = enum { sad, ok };
+
 test "an array of each type reads back" {
-    inline for (.{ bool, i16, i32, i64, f64, []const u8, scalar.Bytes, scalar.Jsonb, Timestamp, Uuid }) |Element| {
-        const elements: [2]Element = switch (Element) {
-            bool => .{ true, false },
-            []const u8 => .{ "a", "" },
-            scalar.Bytes => .{ .{ .bytes = "\xff" }, .{ .bytes = "" } },
-            scalar.Jsonb => .{ .{ .text = "1" }, .{ .text = "[]" } },
-            Timestamp => .{ .{ .unix_microseconds = 1 }, .infinity },
-            Uuid => .{ .{ .bytes = @splat(1) }, .{ .bytes = @splat(2) } },
-            else => .{ 1, -2 },
-        };
-        var buffer: [longest_bytes]u8 = undefined;
-        var writer = core.Writer.init(&buffer);
-        try write(Element, &writer, &elements);
-        try expect_elements(Element, writer.written()[@sizeOf(i32)..], &elements);
-    }
+    try expect_read_back(bool, .{ true, false });
+    inline for (.{ i16, i32, i64, f32, f64 }) |Number| try expect_read_back(Number, .{ 1, -2 });
+    try expect_read_back(u32, .{ 0, 4_294_967_295 });
+    try expect_read_back(Numeric, .{ .{ .coefficient = -1990, .scale = 2 }, .nan });
+    try expect_read_back([]const u8, .{ "a", "" });
+    try expect_read_back(Mood, .{ .ok, .sad });
+    try expect_read_back(scalar.Bytes, .{ .{ .bytes = "\xff" }, .{ .bytes = "" } });
+    try expect_read_back(Uuid, .{ .{ .bytes = @splat(1) }, .{ .bytes = @splat(2) } });
+    try expect_read_back(Date, .{ .{ .unix_days = 1 }, .infinity });
+    try expect_read_back(Time, .{ .{ .microseconds = 0 }, .{ .microseconds = 1 } });
+    try expect_read_back(LocalTimestamp, .{ .{ .microseconds = 1 }, .infinity });
+    try expect_read_back(Timestamp, .{ .{ .unix_microseconds = 1 }, .infinity });
+    try expect_read_back(Interval, .{ .{ .months = 1 }, .{ .days = -1 } });
+    try expect_read_back(scalar.Json, .{ .{ .text = "1" }, .{ .text = "[]" } });
+    try expect_read_back(scalar.Jsonb, .{ .{ .text = "1" }, .{ .text = "[]" } });
+    try expect_read_back(Inet, .{ .host(.{ .family = .ipv4, .bytes = @splat(0) }), .host(.{ .family = .ipv6, .bytes = @splat(1) }) });
+}
+
+test "an array of labels has the type of an enum that a database made" {
+    // `array_send(ARRAY['sad', 'ok']::mood[])`, where the server gave `mood` the id 24,577.
+    const labels = "\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x60\x01\x00\x00\x00\x02\x00\x00\x00\x01\x00\x00\x00\x03sad\x00\x00\x00\x02ok";
+    try expect_elements(Mood, labels, &.{ .sad, .ok });
+    try testing.expectError(error.Malformed, Array([]const u8).parse(labels));
+    try testing.expectError(error.UnknownEnumLabel, Array(enum { sad }).parse(labels));
+    // Only the database knows the id of its enum, so a parameter is an array of texts.
+    var buffer: [longest_bytes]u8 = undefined;
+    var writer = core.Writer.init(&buffer);
+    try write(Mood, &writer, &.{ .sad, .ok });
+    var texts = labels.*;
+    std.mem.writeInt(u32, texts[@sizeOf([2]u32)..][0..@sizeOf(u32)], @intFromEnum(TypeId.text), .big);
+    try testing.expectEqualSlices(u8, &texts, writer.written()[@sizeOf(i32)..]);
 }
 
 test "an array that this library does not hold is refused by name" {

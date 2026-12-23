@@ -736,24 +736,41 @@ trust, and libpq takes it. Such a server needs a new certificate.
 | --- | --- | --- |
 | `bool` | `bool` | |
 | `int2`, `int4`, `int8` | `i16`, `i32`, `i64` | exact: an `i64` field does not read an `int4` column |
-| `float8` | `f64` | |
+| `oid` | `u32` | |
+| `float4`, `float8` | `f32`, `f64` | |
+| `numeric` | `trompa.Numeric` | exact: an `i128` and the count of its decimals; `NaN` and the infinities are kinds of their own |
 | `text`, `varchar`, `bpchar`, `name` | `[]const u8` | checked as UTF-8 on the way in and out |
+| an enum that a database made | a Zig `enum` with the same names | a name that the Zig enum does not have is `error.UnknownEnumLabel` |
 | `bytea` | `trompa.Bytes` | |
 | `uuid` | `trompa.Uuid` | 16 bytes |
-| `timestamptz` | `trompa.Timestamp` | microseconds from 1970; `infinity` is a value of its own |
-| `jsonb` | `trompa.Jsonb` | the JSON text, for `stdx.encoding.json`; the version byte must be 1 |
+| `date` | `trompa.Date` | days from 1970; `infinity` is a value of its own, here and in the next rows |
+| `time` | `trompa.Time` | microseconds from midnight |
+| `timestamp` | `trompa.LocalTimestamp` | a day and a time with no zone, so it is no moment |
+| `timestamptz` | `trompa.Timestamp` | microseconds from 1970 |
+| `interval` | `trompa.Interval` | months, days and microseconds, because no part is a fixed count of another |
+| `json`, `jsonb` | `trompa.Json`, `trompa.Jsonb` | the JSON text, for `stdx.encoding.json`; the version byte of a `jsonb` must be 1 |
+| `inet`, `cidr` | `trompa.Inet` | an address and the bits of its prefix |
 | arrays of these | `trompa.Array(T)`; `[]const T` as a parameter | one dimension; `Array(?T)` allows NULL elements |
 | any, as NULL | `?T` | NULL into a field that is not optional is `error.UnexpectedNull` |
 
 - `client_encoding` is set to UTF-8 at the start, and a server that reports another one is refused.
-- A column of a domain reads as its base type. An enum is not in the first version.
+- A column of a domain reads as its base type.
+- Each database gives an enum an id of its own, which trompa cannot know when a program compiles. So a Zig enum
+  takes each type that is not built in, and it checks the names in each value. A field of another Zig type never
+  takes such a type.
 - The server chooses the type of each parameter, and trompa checks it. PostgreSQL gives a parameter of a
   domain the type of the domain, and an array the exact type of its column. So such a parameter needs a
-  cast in the SQL, as `$1::text` or `$1::text[]`. A `[]const u8` goes to each of the four text types.
+  cast in the SQL, as `$1::text` or `$1::text[]`. A `[]const u8` goes to each of the four text types. An
+  array of an enum needs two casts, as `$1::text[]::mood[]`.
 - `$1 IS NULL` alone gives the server no type to choose, and it answers with an error. A cast helps here
   too.
-- A `timestamptz` later than January 294247 reads as `error.TimestampOutOfRange`. PostgreSQL can hold
-  almost 30 years more, and an `i64` that counts from 1970 cannot.
+- A `timestamptz` or a `timestamp` later than January 294247 reads as `error.TimestampOutOfRange`. PostgreSQL
+  can hold almost 30 years more, and an `i64` that counts from 1970 cannot.
+- A `numeric` with more digits than an `i128` holds reads as `error.NumericOutOfRange`, and it is never cut. Each
+  number of 38 digits fits, whatever its scale. PostgreSQL can hold 131,072 digits, and SQL can cast such a number
+  to `text`.
+- `Numeric`, `Date`, `Time`, `Timestamp` and `LocalTimestamp` have a `format`, so `{f}` prints them. No type here
+  reads a text of a date or a time, because PostgreSQL has a setting for the order of its parts.
 - An array is read in place by an iterator, so its length needs no limit of its own. The read of the row
   checks each element first, so no step of the iterator can fail.
 
@@ -771,6 +788,8 @@ measured, unless the reason says otherwise.
 | `parameters_max` | 64 | the protocol allows 65,535 |
 | `columns_max` | 64 | PostgreSQL allows 1,664 in a result |
 | `batch_statements_max` | 16 | bounds the results that one handle waits for |
+| `numeric_scale_max` | 16,383 | PostgreSQL's own limit for the decimals of a `numeric` |
+| `numeric_digits_max` | 11 | the digits of base 10,000 that an `i128` can fill |
 | `requests_max` | 32 | the requests of one transaction that a connection has sent or will send |
 | `settings_max` | 8 | the settings of a startup message |
 | `request_bytes` | 8,192, option | the parameters of one request; more is `error.RequestTooLarge` |
@@ -836,8 +855,9 @@ connections open, in cleartext. A row has four columns.
 | Work | Instructions | Fastest time |
 | --- | --- | --- |
 | Read a row with no column | 153 | 12 ns |
-| Each scalar of §11 in a row, beside that | 53 to 103 | 2 to 5 ns |
-| An array of 8 `int8`, beside that | 709 | 32 ns |
+| Each scalar of §11 in a row, beside that | 53 to 144 | 2 to 12 ns |
+| A `numeric` of 10 digits, beside that | 363 | 23 ns |
+| An array of 8 `int8`, beside that | 688 | 33 ns |
 | A statement with no row | 15,069 | 0.80 µs |
 | A statement with one row | 16,740 | 0.90 µs |
 | A statement with 100 rows | 78,734 | 4.8 µs |

@@ -17,7 +17,15 @@ pub const Statement = value.Statement;
 pub const Value = value.Value;
 pub const Array = value.Array;
 pub const Bytes = value.Bytes;
+pub const CalendarDay = value.CalendarDay;
+pub const Date = value.Date;
+pub const Inet = value.Inet;
+pub const Interval = value.Interval;
+pub const Json = value.Json;
 pub const Jsonb = value.Jsonb;
+pub const LocalTimestamp = value.LocalTimestamp;
+pub const Numeric = value.Numeric;
+pub const Time = value.Time;
 pub const Timestamp = value.Timestamp;
 pub const Uuid = value.Uuid;
 
@@ -67,7 +75,7 @@ comptime {
 
 test "the root exports each name of docs/design.md §4 that a step has built, and nothing else" {
     const expected = [_][]const u8{
-        "Cause", "Outcome", "ServerError", "SqlState", "Statement", "Value", "Array", "Bytes", "Jsonb", "Timestamp", "Uuid", "Pool", "PoolOptions", "Config", "Endpoint", "Address", "Auth", "Tls", "InitError", "tls", "RequestOptions", "BeginOptions", "Flow", "SubmitError", "Handle", "Transaction", "Event", "Done", "Failure", "Rows", "RowsError", "Status", "ConnectCause", "ConnectFailure", "Now", "Operation", "OperationId", "Result",
+        "Cause", "Outcome", "ServerError", "SqlState", "Statement", "Value", "Array", "Bytes", "CalendarDay", "Date", "Inet", "Interval", "Json", "Jsonb", "LocalTimestamp", "Numeric", "Time", "Timestamp", "Uuid", "Pool", "PoolOptions", "Config", "Endpoint", "Address", "Auth", "Tls", "InitError", "tls", "RequestOptions", "BeginOptions", "Flow", "SubmitError", "Handle", "Transaction", "Event", "Done", "Failure", "Rows", "RowsError", "Status", "ConnectCause", "ConnectFailure", "Now", "Operation", "OperationId", "Result",
     };
     const declarations = @typeInfo(@This()).@"struct".decls;
     try std.testing.expectEqual(expected.len, declarations.len);

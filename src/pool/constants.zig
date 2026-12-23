@@ -2,9 +2,6 @@
 
 pub const port: u16 = 5432;
 
-/// The bytes of an IPv6 address. An IPv4 address has the first four.
-pub const address_bytes: usize = 16;
-
 pub const nanoseconds_per_second: u64 = 1_000_000_000;
 
 pub const statement_timeout_ms_default: u32 = 30_000;

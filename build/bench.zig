@@ -1,5 +1,5 @@
 //! `zig build bench`: the times of the cases of bench/. `zig build instructions`: their instructions, held to
-//! bench/instructions_decodes.zon and bench/instructions_requests.zon.
+//! the files bench/instructions_*.zon.
 //!
 //! A benchmark is ReleaseSafe, whatever `-Drelease` says, because that is what a program runs. `zig build test`
 //! compiles both programs, and runs each case a few times in Debug.
@@ -7,7 +7,7 @@ const std = @import("std");
 const modules = @import("modules.zig");
 
 /// The lists of bench/cases.zig that have their own counts.
-const groups = [_][]const u8{ "decodes", "requests" };
+const groups = [_][]const u8{ "decodes_fixed", "decodes_in_place", "requests" };
 
 pub const Options = struct {
     target: std.Build.ResolvedTarget,

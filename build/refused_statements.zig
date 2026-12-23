@@ -22,8 +22,8 @@ const all = [_]Refused{
     },
     .{
         .name = "column_type",
-        .statement = "value.Statement(\"SELECT 1\", struct {}, struct { ratio: f32 })",
-        .message = "trompa: the column 'ratio' has the type f32, which docs/design.md §11 does not list",
+        .statement = "value.Statement(\"SELECT 1\", struct {}, struct { ratio: f16 })",
+        .message = "trompa: the column 'ratio' has the type f16, which docs/design.md §11 does not list",
     },
     .{
         .name = "column_slice",

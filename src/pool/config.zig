@@ -5,11 +5,7 @@ const tls = @import("tls");
 const constants = @import("constants.zig");
 const limits = @import("limits.zig");
 
-pub const Address = struct {
-    family: enum { ipv4, ipv6 },
-    /// In the order of the network. An IPv4 address has the first four.
-    bytes: [constants.address_bytes]u8,
-};
+pub const Address = @import("core").Address;
 
 pub const Endpoint = struct {
     host: union(enum) { name: []const u8, address: Address },

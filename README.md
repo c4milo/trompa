@@ -38,7 +38,7 @@ The name is Spanish for an elephant's trunk. The elephant is PostgreSQL's animal
 | PostgreSQL | 15, 16, 17, 18 and 19, with protocol 3.0 and 3.2 |
 | Security | TLS 1.3, with trusted authorities or pinned keys. SCRAM-SHA-256 and SCRAM-SHA-256-PLUS |
 | Queries | Prepared statements, batches in one round trip, transactions, SQL built at run time, and scripts for migrations |
-| Types | `bool`, `int2`, `int4`, `int8`, `float8`, `text`, `bytea`, `uuid`, `timestamptz`, `jsonb`, arrays of these, and NULL |
+| Types | [23 types of PostgreSQL](#types), your own enums, arrays of all these, and NULL |
 | Control | A timeout on each request, cancel, and a flow that waits until you ask for more rows |
 | Pool | A fixed count of connections, with health checks, reconnects and failover to another server |
 | Errors | The SQLSTATE, the message, and the name of the constraint, the table and the column |
@@ -192,6 +192,31 @@ Give each request a `token`, such as the index of its caller. Each event of the 
 | [answer_later.zig](examples/answer_later.zig) | Many callers on one loop, as in an HTTP server, with cancel |
 | [compare_and_swap.zig](examples/compare_and_swap.zig) | A transaction that takes effect once, also when a connection dies in its commit |
 
+### Types
+
+A value travels in PostgreSQL's binary form. trompa checks each type of a statement against the server before the
+statement runs. A wrong type is an error, and never a wrong value.
+
+| PostgreSQL | Zig |
+| --- | --- |
+| `bool` | `bool` |
+| `int2`, `int4`, `int8`, `oid` | `i16`, `i32`, `i64`, `u32` |
+| `float4`, `float8` | `f32`, `f64` |
+| `numeric` | `trompa.Numeric`, which is exact and has up to 38 digits |
+| `text`, `varchar`, `char`, `name` | `[]const u8` |
+| `bytea` | `trompa.Bytes` |
+| `uuid` | `trompa.Uuid` |
+| `date`, `time` | `trompa.Date`, `trompa.Time` |
+| `timestamptz`, `timestamp` | `trompa.Timestamp`, and `trompa.LocalTimestamp` for the one without a time zone |
+| `interval` | `trompa.Interval`, with months, days and microseconds |
+| `json`, `jsonb` | `trompa.Json`, `trompa.Jsonb`, with the text of the JSON |
+| `inet`, `cidr` | `trompa.Inet` |
+| An enum of your own | A Zig `enum` with the same names |
+| An array of any of these | `trompa.Array(T)` in a row, and `[]const T` as a parameter |
+| A value that can be NULL | `?T` |
+
+[Section 11 of the design](docs/design.md#11-types) has the details, such as the largest value of each type.
+
 ## What an outcome means
 
 | Outcome | What trompa knows | What you can do |
@@ -227,8 +252,8 @@ design](docs/design.md#4-the-public-api) has the rules.
 - **You want a call that blocks until the rows arrive.** [pg.zig](https://github.com/karlseguin/pg.zig) and
   [libpq](https://www.postgresql.org/docs/current/libpq.html) have that.
 - **You need COPY, LISTEN and NOTIFY, or replication.** trompa does not have them yet.
-- **You read a type that is not in the table above,** such as `numeric`, `date` or an enum. Cast it to `text` in
-  the SQL, or use another client.
+- **You read a type that is not [in the table](#types),** such as a range or a type of PostGIS. Cast it to `text`
+  in the SQL, or use another client.
 - **Your server is reached through a Unix socket,** or it logs in with GSSAPI, LDAP or a cleartext password.
 - **Your program runs on Windows.** rotor has no backend for it.
 

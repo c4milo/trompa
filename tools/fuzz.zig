@@ -167,13 +167,17 @@ fn run_seed(seed: u64) Outcome {
 fn run_array_seed(seed: u64) bool {
     var generator = std.Random.DefaultPrng.init(seed);
     const random = generator.random();
-    return switch (random.uintLessThan(u8, 4)) {
+    return switch (random.uintLessThan(u8, 6)) {
         0 => check_array(?i32, random),
         1 => check_array(?[]const u8, random),
         2 => check_array(value.Timestamp, random),
+        3 => check_array(?value.Numeric, random),
+        4 => check_array(Label, random),
         else => check_array(?value.Jsonb, random),
     };
 }
+
+const Label = enum { sad, ok, @"very happy" };
 
 const array_elements_max: usize = 6;
 
@@ -202,7 +206,13 @@ fn check_array(comptime Element: type, random: std.Random) bool {
     statement.write_parameters(&again, &.{ .array = found[0..found_count] }) catch unreachable;
     const back = statement.read_row(again.written()) catch unreachable;
     std.debug.assert(back.array.count == row.array.count);
-    std.debug.assert(std.mem.eql(u8, back.array.elements, row.array.elements));
+    // A `numeric` can come with zeros at its ends, and no write sends them. Each other type has one form.
+    if (Element == ?value.Numeric) {
+        var numbers = back.array.iterator();
+        for (found[0..found_count]) |number| std.debug.assert(std.meta.eql(number, numbers.next().?));
+    } else {
+        std.debug.assert(std.mem.eql(u8, back.array.elements, row.array.elements));
+    }
     return true;
 }
 
@@ -214,6 +224,8 @@ fn random_element(comptime Element: type, random: std.Random) Element {
         i32 => random.int(i32),
         []const u8 => texts[random.uintLessThan(usize, texts.len)],
         value.Timestamp => .{ .unix_microseconds = random.int(i48) },
+        value.Numeric => .{ .coefficient = random.int(i128) >> random.int(u7), .scale = random.int(u6) },
+        Label => random.enumValue(Label),
         value.Jsonb => .{ .text = texts[random.uintLessThan(usize, texts.len)] },
         else => comptime unreachable,
     };

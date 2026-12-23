@@ -1,6 +1,7 @@
 //! core: what more than one module needs (docs/design.md §3). It imports no other module.
 pub const constants = @import("constants.zig");
 pub const limits = @import("limits.zig");
+pub const Address = @import("address.zig").Address;
 pub const outcome = @import("outcome.zig");
 pub const Cause = outcome.Cause;
 pub const Outcome = outcome.Outcome;

@@ -70,8 +70,8 @@ Run on 2026-12-22, with `zig build test-wire`. Each one was caught.
 ## value
 
 Run on 2026-12-22, with `zig build test-value`, and V38, V39 and V48 with
-`zig build test-refused-statements`. V23 was not caught at first, and its test was then added. Each one is
-caught now.
+`zig build test-refused-statements`. V51 and the later ones ran on 2026-12-23. V23, V54, V59, V100
+and V104 were not caught at first, and their tests were then added. Each one is caught now.
 
 | Id | File | Change | What fails |
 | --- | --- | --- | --- |
@@ -125,6 +125,60 @@ caught now.
 | V48 | `statement.zig` | a statement can end a transaction | the statement `transaction_control` of build/refused_statements.zig |
 | V49 | `transaction_control.zig` | a letter outside ASCII ends a word | "other SQL is left alone" |
 | V50 | `transaction_control.zig` | an underscore ends a word | "other SQL is left alone" |
+| V51 | `numeric.zig` | a digit of a `numeric` can be 10,000 or more | "a number that breaks its form is malformed" |
+| V52 | `numeric.zig` | a digit after the scale is dropped | "a number that breaks its form is malformed" |
+| V53 | `numeric.zig` | the scale has no limit | "a number that breaks its form is malformed" |
+| V54 | `numeric.zig` | digits after the count are taken | "a number that breaks its form is malformed" |
+| V55 | `numeric.zig` | a sign that has no meaning is a plus | "a number that breaks its form is malformed" |
+| V56 | `numeric.zig` | a number with too many zeros at its end loses them | "a number that is too large is refused, and it is not cut" |
+| V57 | `numeric.zig` | the zeros that PostgreSQL leaves out stay out | "a number has the text and the bytes that PostgreSQL gives it" |
+| V58 | `numeric.zig` | the zeros at the end are sent | "a number has the text and the bytes that PostgreSQL gives it" |
+| V59 | `numeric.zig` | a `NaN` sends the digits of its coefficient | "the values that are no number have a sign of their own" |
+| V60 | `numeric.zig` | a scale over the limit is written | "a number that is too large is refused, and it is not cut" |
+| V61 | `numeric.zig` | a write with no room leaves a part of the number | "each number has the bytes that PostgreSQL gives it" |
+| V62 | `numeric.zig` | a text can have hexadecimal digits | "a text that is no number is refused" |
+| V63 | `numeric.zig` | a text with no digit is zero | "a text that is no number is refused" |
+| V64 | `numeric.zig` | the smallest `i128` does not fit | "a number has the text and the bytes that PostgreSQL gives it" |
+| V65 | `numeric.zig` | a number under 1 has no zero before the point | "a number has the text and the bytes that PostgreSQL gives it" |
+| V66 | `numeric.zig` | the zeros after the point are not written | "a number has the text and the bytes that PostgreSQL gives it" |
+| V67 | `numeric.zig` | the digits before and after the point are counted down to a whole four | "an array of each type reads back" |
+| V68 | `calendar.zig` | each fourth year is a leap year | "the days of 800 years follow one another" |
+| V69 | `calendar.zig` | each month has 31 days | "the days of 800 years follow one another" |
+| V70 | `calendar.zig` | March belongs to the year before | "each day has the number that PostgreSQL gives it" |
+| V71 | `calendar.zig` | the last day of an era is a day later | "each day has the number that PostgreSQL gives it" |
+| V72 | `calendar.zig` | 1 BC is the year 0 in a text | "a date is written as PostgreSQL writes it" |
+| V73 | `date.zig` | a day that no calendar has is taken | "a date comes from a calendar and goes back to it" |
+| V74 | `date.zig` | a day that has the number of `infinity` is taken from a calendar | "a date comes from a calendar and goes back to it" |
+| V75 | `date.zig` | PostgreSQL's day reads as `infinity` | "a day that only one of the two counts can hold is refused" |
+| V76 | `date.zig` | a day is written as `-infinity` | "a day that only one of the two counts can hold is refused" |
+| V77 | `date.zig` | `infinity` is read as a day | "an array of each type reads back" |
+| V78 | `date.zig` | `infinity` is written as a day | "an array of each type reads back" |
+| V79 | `date.zig` | a year before the first one has no `BC` | "a date is written as PostgreSQL writes it" |
+| V80 | `time.zig` | 24:00 is no time | "a time comes from a clock" |
+| V81 | `time.zig` | a time can have 60 minutes | "a time comes from a clock" |
+| V82 | `time.zig` | a second can have a million microseconds | "a time comes from a clock" |
+| V83 | `time.zig` | a fraction keeps the zeros at its end | "a time is written as PostgreSQL writes it" |
+| V84 | `timestamp.zig` | a local timestamp takes a time after 24:00 | "a local timestamp has the count of a moment, and its own parts" |
+| V85 | `timestamp.zig` | a moment has no `Z` | "a moment is written by RFC 3339, and a local timestamp has no zone" |
+| V86 | `inet.zig` | a prefix can be longer than its address | "an address that breaks its form is malformed" |
+| V87 | `inet.zig` | an IPv4 address can have another length | "an address that breaks its form is malformed" |
+| V88 | `inet.zig` | bytes can follow an address | "an address that breaks its form is malformed" |
+| V89 | `inet.zig` | a prefix that is too long is written | "a prefix that is longer than the address is refused, and nothing is written" |
+| V90 | `inet.zig` | a write with no room leaves a part of the address | "each value of bytes has the bytes that PostgreSQL gives it" |
+| V91 | `interval.zig` | bytes can follow an interval | "a value of the wrong size or the wrong bytes is malformed" |
+| V92 | `interval.zig` | a write with no room leaves a part of the interval | "each date, time and interval has the bytes that PostgreSQL gives it" |
+| V93 | `interval.zig` | the months come before the days | "an array of each type reads back" |
+| V94 | `scalar.zig` | a time after 24:00 is read | "a time out of its day is refused in both directions" |
+| V95 | `scalar.zig` | a time after 24:00 is written | "a time out of its day is refused in both directions" |
+| V96 | `scalar.zig` | a `json` that is not UTF-8 is read | "a text and a jsonb are UTF-8 in both directions" |
+| V97 | `scalar.zig` | a `json` that is not UTF-8 is written | "a text and a jsonb are UTF-8 in both directions" |
+| V98 | `scalar.zig` | a Zig enum can have values with no name | "a type that is not in the list has no id" |
+| V99 | `scalar.zig` | a label takes no type that a database made | "an array of labels has the type of an enum that a database made" |
+| V100 | `scalar.zig` | an array of labels goes with the id of an unknown type | "an array of labels has the type of an enum that a database made" |
+| V101 | `type_id.zig` | no list takes a type that a database made | "a field of a label accepts a text and each type that is not built in" |
+| V102 | `type_id.zig` | each list takes such a type | "an array of labels has the type of an enum that a database made" |
+| V103 | `limits.zig` | a `numeric` has room for ten digits of base 10,000 | "each scale reads back" |
+| V104 | `scalar.zig` | a `cidr` is no address | "a type has the ids of its parameter and of its column" |
 
 ## sim
 
@@ -535,7 +589,7 @@ Run on 2026-12-23 against PostgreSQL 18.7, with `tools/check_servers.py`. Each o
 
 ## The proofs
 
-Run on 2026-12-22, with `zig build verify -- <proof>`. Each one was caught.
+Run on 2026-12-22, with `zig build verify -- <proof>`, and P22 to P24 on 2026-12-23. Each one was caught.
 
 | Id | File | Change | The proof that fails |
 | --- | --- | --- | --- |
@@ -560,6 +614,9 @@ Run on 2026-12-22, with `zig build verify -- <proof>`. Each one was caught.
 | P19 | `scram/server_message.zig` | an attribute has no value | `proof_the_final_message_is_read_in_its_bytes` |
 | P20 | `scram/server_message.zig` | the count multiplies with no check | `proof_a_count_never_overflows` |
 | P21 | `connection/progress.zig` | a bundle needs no transaction | `proof_a_part_ends_only_with_a_result_in_a_transaction` |
+| P22 | `value/numeric.zig` | a digit can lie any distance after the scale | `proof_a_number_of_any_count_of_digits_is_read_in_its_value` |
+| P23 | `value/inet.zig` | an address can have any length | `proof_an_address_reads_from_any_bytes` |
+| P24 | `value/date.zig` | PostgreSQL's day reads as `infinity` | `proof_a_day_keeps_its_count_in_both_directions` |
 
 Run them in the tree itself. In a copy of the tree with its `.zig-cache`, Zig can find the first tree's
 files, and the proof then passes.
