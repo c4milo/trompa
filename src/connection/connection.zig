@@ -4,7 +4,7 @@
 //!
 //! - `connection.zig` holds the queue of requests. `input.zig` and `output.zig` hold the buffers.
 //! - `connection_send.zig` writes the requests, `connection_receive.zig` takes the server's messages, and
-//!   `connection_tls.zig` starts and ends TLS.
+//!   `connection_tls.zig` starts and ends TLS. `connection_copy.zig` moves the data of a COPY from the client.
 //! - `progress.zig` holds the rules of one request, and `write_cursor.zig` writes its messages.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -12,6 +12,7 @@ const core = @import("core");
 const tls = @import("tls");
 const value = @import("value");
 const wire = @import("wire");
+const connection_copy = @import("connection_copy.zig");
 const connection_tls = @import("connection_tls.zig");
 const receive = @import("connection_receive.zig");
 const request_module = @import("request.zig");
@@ -26,9 +27,13 @@ const WriteCursor = write_cursor.WriteCursor;
 
 pub const limits = @import("limits.zig");
 pub const progress = @import("progress.zig");
+pub const progress_copy = @import("progress_copy.zig");
 pub const Parameters = request_module.Parameters;
 pub const Part = request_module.Part;
 pub const Request = request_module.Request;
+pub const Data = @import("rows.zig").Data;
+pub const Room = @import("room.zig").Room;
+pub const RoomError = @import("room.zig").Error;
 pub const Rows = @import("rows.zig").Rows;
 pub const ServerError = server_error.ServerError;
 pub const StoredError = server_error.StoredError;
@@ -85,6 +90,10 @@ pub const Event = union(enum) {
     started,
     /// Rows of the oldest request.
     rows: Rows,
+    /// The oldest request is a COPY from the client, and the program can give its data.
+    room: *Room,
+    /// The oldest request is a COPY to the client, and this is its data.
+    data: Data,
     /// A statement of the oldest request ran, and its transaction goes on. Only a bundle has this event.
     part_ended: PartEnded,
     /// The oldest request has ended. It gets this event once, and no other event after it.
@@ -137,7 +146,7 @@ pub const Connection = struct {
     close_cause: CloseCause = .ended,
 
     input: Input,
-    /// The bytes of the rows that the last event holds.
+    /// The bytes of the rows or of the data that the last event holds.
     rows_bytes: usize = 0,
     /// The bytes of a row that is too long, which have not arrived or are not dropped.
     long_row_left: usize = 0,
@@ -148,7 +157,9 @@ pub const Connection = struct {
     /// Null in cleartext.
     session: ?*tls.Session = null,
     tls_failure: ?tls.Failure = null,
+    /// The answer to a COPY that the program did not ask for as one.
     copy_refusal: enum { none, alone, with_sync } = .none,
+    room: Room = .{},
 
     start: session_start.SessionStart = .{},
     settings: session_start.Settings = .{},
@@ -314,21 +325,34 @@ pub const Connection = struct {
         const says_terminate = self.is_idle() and cause.is_of_client();
         self.phase = .closing;
         self.close_cause = cause;
+        self.room.end();
         self.start.forget_login();
         self.farewell = connection_tls.end(self, says_terminate);
+    }
+
+    /// Takes back the room that the program has, and sends what is in it. When `waits` is true, the next room comes
+    /// after `go_on`.
+    pub fn end_room(self: *Connection, waits: bool) void {
+        connection_copy.end_room(self, waits);
+    }
+
+    /// Stops the oldest request when it is a COPY from the client. The server then keeps nothing of it.
+    pub fn refuse_data(self: *Connection) void {
+        connection_copy.refuse(self);
     }
 
     /// The next event, or null when the connection waits for the socket or for a request. The event is valid until
     /// the next call.
     pub fn next(self: *Connection) ?*const Event {
         // A pool asks each of its connections on each turn, and most of them wait for the server or for a request.
-        if (self.phase == .ready and self.input.is_quiet() and !self.has_unwanted()) return null;
+        if (self.phase == .ready and self.input.is_quiet() and self.room.internal.phase == .none and !self.has_unwanted()) return null;
+        if (self.room.is_given()) self.end_room(self.room.is_empty());
         self.input.drop_messages(self.rows_bytes);
         self.rows_bytes = 0;
         if (self.phase == .tls_requested) connection_tls.take_answer(self);
         if (self.phase == .tls_handshake) connection_tls.shake_hands(self);
         if (self.phase == .starting or self.phase == .ready) {
-            if (self.next_unwanted() orelse receive.next(self)) |event| return event;
+            if (self.next_unwanted() orelse receive.next(self) orelse connection_copy.next_room(self)) |event| return event;
         }
         return switch (self.phase) {
             .tls_requested, .tls_handshake, .starting, .ready, .closed => null,
@@ -346,7 +370,8 @@ pub const Connection = struct {
             .cause = if (lacks_commit) end.cause orelse .transaction_aborted else end.cause,
             .outcome = if (lacks_commit) .not_committed else end.outcome,
             .rows = end.rows,
-            .server = if (self.has_error_of_oldest()) self.server_error.view() else null,
+            // The error that follows wrong types is the server's answer to a refused COPY.
+            .server = if (self.has_error_of_oldest() and end.cause != .type_mismatch) self.server_error.view() else null,
             .warning = self.take_warning(),
         };
         self.queue_count -= 1;
@@ -427,6 +452,7 @@ comptime {
 }
 
 test {
+    _ = @import("connection_copy.zig");
     _ = @import("connection_receive.zig");
     _ = @import("connection_send.zig");
     _ = @import("connection_tls.zig");
@@ -435,6 +461,8 @@ test {
     _ = @import("progress.zig");
     _ = @import("progress_test.zig");
     _ = @import("server_error.zig");
+    _ = @import("room.zig");
+    _ = @import("rows.zig");
     _ = @import("session_start.zig");
     _ = @import("write_cursor.zig");
 }

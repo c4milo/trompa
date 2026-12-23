@@ -15,6 +15,8 @@ const statement: Progress.Options = .{ .kind = .statements, .part_count = 1 };
 const statement_in_transaction: Progress.Options = .{ .kind = .statements, .part_count = 1, .is_in_transaction = true };
 const commit: Progress.Options = .{ .kind = .commit, .is_in_transaction = true };
 const script: Progress.Options = .{ .kind = .script };
+const copy: Progress.Options = .{ .kind = .statements, .part_count = 1, .copy = .stream };
+const load: Progress.Options = .{ .kind = .statements, .part_count = 1, .copy = .load };
 
 const done: Received = .{ .complete = .{ .command = .other, .rows = 1 } };
 const done_commit: Received = .{ .complete = .{ .command = .commit, .rows = 0 } };
@@ -28,6 +30,9 @@ const in_failed: Received = .{ .ready = .failed };
 const whole: Sent = .{ .is_whole = true };
 const cut: Sent = .{ .is_whole = false };
 const with_commit: Sent = .{ .is_whole = true, .is_commit_whole = true };
+
+/// A load whose table has the right columns.
+const load_begins = [_]Received{ .parse_complete, .{ .parameters = true }, .{ .columns = true }, .parse_complete, .bind_complete };
 
 /// Gives the messages to a request, and returns what the last one does.
 fn receive_all(progress: *Progress, messages: []const Received) !Step {
@@ -48,6 +53,10 @@ test "each end that the server states has its outcome" {
         .{ .options = statement, .messages = &.{ .bind_complete, done, failed, idle }, .cause = .server, .outcome = .not_committed },
         .{ .options = statement, .messages = &.{ .bind_complete, .long_row, done, idle }, .cause = .row_too_large, .outcome = .committed },
         .{ .options = statement, .messages = &.{ .bind_complete, .copy_out, .copy_data, .copy_done, done, idle }, .cause = .copy, .outcome = .committed },
+        .{ .options = copy, .messages = &.{ .parse_complete, .bind_complete, .copy_out, .copy_data, .copy_done, done, idle }, .outcome = .committed },
+        .{ .options = copy, .messages = &.{ .parse_complete, .bind_complete, .copy_out, .long_copy_data, .copy_done, done, idle }, .cause = .row_too_large, .outcome = .committed },
+        // A COPY of a file of the server has no data.
+        .{ .options = copy, .messages = &.{ .parse_complete, .bind_complete, done, idle }, .outcome = .committed },
         .{ .options = statement, .messages = &.{ .bind_complete, done, in_transaction }, .cause = .transaction_left_open, .outcome = .not_committed, .is_usable = false },
         .{ .options = statement_in_transaction, .messages = &.{ .bind_complete, done, in_transaction }, .outcome = .in_transaction },
         .{ .options = statement_in_transaction, .messages = &.{ failed, in_failed }, .cause = .server, .outcome = .not_committed },
@@ -164,6 +173,12 @@ test "a message that the state does not allow breaks the protocol" {
         .{ .options = script, .last = idle },
         .{ .options = script, .messages = &.{ done, .copy_out }, .last = idle },
         .{ .options = .{ .kind = .probe }, .last = done },
+        .{ .options = copy, .messages = &.{ .parse_complete, .bind_complete }, .last = .row },
+        .{ .options = copy, .messages = &.{ .parse_complete, .bind_complete, .copy_out, .copy_done }, .last = .copy_out },
+        .{ .options = copy, .messages = &.{ .parse_complete, .bind_complete, .copy_out, .copy_done }, .last = .copy_in },
+        .{ .options = load, .last = .bind_complete },
+        .{ .options = load, .messages = &load_begins, .last = .copy_out },
+        .{ .options = load, .messages = &load_begins, .last = done },
     };
     for (&cases, 0..) |*case, index| {
         errdefer std.debug.print("the case is {d}\n", .{index});

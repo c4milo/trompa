@@ -11,8 +11,10 @@ const constants = @import("constants.zig");
 const limits = @import("limits.zig");
 const run = @import("server_run.zig");
 const script_module = @import("script.zig");
+const server_copy = @import("server_copy.zig");
 const server_login = @import("server_login.zig");
 const server_message = @import("server_message.zig");
+const server_statements = @import("server_statements.zig");
 const Answer = script_module.Answer;
 const Database = script_module.Database;
 
@@ -30,25 +32,6 @@ pub const Options = struct {
     login: ?server_login.Options = null,
 };
 
-/// A text that the server keeps after the message that held it.
-const Name = struct {
-    bytes: [limits.statement_name_bytes_max]u8 = undefined,
-    len: usize = 0,
-
-    fn init(text: []const u8) Name {
-        assert(text.len <= limits.statement_name_bytes_max);
-        var name: Name = .{ .len = text.len };
-        @memcpy(name.bytes[0..text.len], text);
-        return name;
-    }
-
-    fn is(self: *const Name, text: []const u8) bool {
-        return std.mem.eql(u8, self.bytes[0..self.len], text);
-    }
-};
-
-pub const Prepared = struct { name: Name, command: run.Command };
-
 pub const Server = struct {
     script: []const Answer,
     database: *Database,
@@ -63,25 +46,30 @@ pub const Server = struct {
     input_bytes: usize = 0,
     output: [limits.stream_bytes_max]u8 = undefined,
     output_len: usize = 0,
+    /// The bytes of it that the server has sent. It keeps the others until it has a reason to send.
+    flushed_len: usize = 0,
     /// The bytes of the output that the caller has taken.
     taken: usize = 0,
     /// The bytes up to the end of "AuthenticationOk".
     login_bytes: usize = 0,
 
     login: server_login.Login = undefined,
-    client_encoding: Name = .init("UTF8"),
-    prepared: [limits.statements_max]Prepared = undefined,
-    prepared_count: usize = 0,
+    client_encoding: server_statements.Name = .init("UTF8"),
+    prepared: server_statements.Statements = .{},
     portal: ?run.Command = null,
     /// After an error, the server drops each message until a Sync.
     is_skipping: bool = false,
     work: run.Work = .{},
+    copy: server_copy.Copy = .{},
     statement_timeout_ns: ?u64 = null,
     is_client_gone: bool = false,
     /// Whether the client said that it goes.
     has_terminate: bool = false,
     /// The transactions that the client started inside another one. PostgreSQL only warns of that.
     nested_begins: usize = 0,
+    /// The messages of a COPY that came outside one. PostgreSQL drops them, because a client can have sent them before
+    /// it knew that its COPY failed. trompa sends none after that.
+    stray_data: usize = 0,
     /// The key of a cancel that this connection carried. The caller gives it to the session it names.
     cancel_request: ?u32 = null,
 
@@ -117,6 +105,7 @@ pub const Server = struct {
     /// Another connection asked to cancel what this session runs. A session that runs nothing drops it.
     pub fn cancel(self: *Server, now_ns: u64) void {
         if (self.work.wait) |*wait| wait.is_canceled = true;
+        if (self.phase == .copying) self.copy.is_canceled = true;
         self.turn(now_ns);
     }
 
@@ -135,10 +124,11 @@ pub const Server = struct {
 
     /// Takes the bytes that the server sent.
     pub fn take_output(self: *Server, buffer: []u8) []const u8 {
-        const count = @min(buffer.len, self.output_len);
+        const count = @min(buffer.len, self.flushed_len);
         @memcpy(buffer[0..count], self.output[0..count]);
         std.mem.copyForwards(u8, &self.output, self.output[count..self.output_len]);
         self.output_len -= count;
+        self.flushed_len -= count;
         self.taken += count;
         return buffer[0..count];
     }
@@ -185,7 +175,7 @@ pub const Server = struct {
         }
         if (self.phase == .login_first or self.phase == .login_final) return self.log_in(message);
         const request = client_message.parse_request(message) catch return self.fault("a request is malformed");
-        if (self.phase == .copying) return self.copy(&request);
+        if (self.phase == .copying) return server_copy.handle(self, &request, now_ns);
         if (request == .terminate) {
             self.has_terminate = true;
             return self.end_session();
@@ -274,7 +264,8 @@ pub const Server = struct {
             .describe_statement => |name| self.describe(name),
             .close_statement => |name| self.close(name),
             .execute => run.execute(self, self.portal orelse return self.fault("an Execute has no portal"), .extended, now_ns),
-            .copy_fail => self.fault("a CopyFail outside a COPY"),
+            .flush => self.flush(),
+            .copy_data, .copy_done, .copy_fail => self.stray_data += 1,
             .sync, .terminate => unreachable,
         }
     }
@@ -282,21 +273,18 @@ pub const Server = struct {
     fn prepare(self: *Server, parse: *const client_message.Request.Parse) void {
         const command = run.Command.of(self.script, parse.sql) orelse return self.fault("the script has no answer to the SQL");
         self.work.begin();
-        if (parse.name.len == 0) self.forget(parse.name);
+        if (parse.name.len == 0) self.prepared.remove(parse.name);
         if (self.refuses_in_failed(&command)) return;
         if (command.failure_at(self.script, .parse)) |report| return run.fail(self, report);
-        if (self.find_prepared(parse.name) != null) {
+        if (self.prepared.find(parse.name) != null) {
             return run.fail(self, &.{ .code = "42P05", .message = "prepared statement already exists" });
         }
-        assert(self.prepared_count < self.prepared.len);
-        self.prepared[self.prepared_count] = .{ .name = .init(parse.name), .command = command };
-        self.prepared_count += 1;
+        self.prepared.add(parse.name, command);
         self.send(server_message.empty, .{'1'});
     }
 
     fn bind_portal(self: *Server, bind: *const client_message.Request.Bind) void {
-        const statement = self.find_prepared(bind.statement) orelse return self.fail_unknown_statement();
-        const command = self.prepared[statement].command;
+        const command = self.prepared.find(bind.statement) orelse return self.fail_unknown_statement();
         const expected = command.parameter_type_ids(self.script).len;
         if (bind.value_count != expected) {
             return run.fail(self, &.{ .code = "08P01", .message = "bind message supplies the wrong count of parameters" });
@@ -312,8 +300,7 @@ pub const Server = struct {
     }
 
     fn describe(self: *Server, name: []const u8) void {
-        const statement = self.find_prepared(name) orelse return self.fail_unknown_statement();
-        const command = self.prepared[statement].command;
+        const command = self.prepared.find(name) orelse return self.fail_unknown_statement();
         self.work.begin();
         if (command.columns(self.script).len > 0 and self.refuses_in_failed(&command)) return;
         self.send(server_message.parameter_description, .{command.parameter_type_ids(self.script)});
@@ -322,7 +309,7 @@ pub const Server = struct {
     }
 
     fn close(self: *Server, name: []const u8) void {
-        self.forget(name);
+        self.prepared.remove(name);
         self.send(server_message.empty, .{'3'});
     }
 
@@ -337,37 +324,6 @@ pub const Server = struct {
         return true;
     }
 
-    fn find_prepared(self: *const Server, name: []const u8) ?usize {
-        for (self.prepared[0..self.prepared_count], 0..) |*item, index| {
-            if (item.name.is(name)) return index;
-        }
-        return null;
-    }
-
-    fn forget(self: *Server, name: []const u8) void {
-        const index = self.find_prepared(name) orelse return;
-        self.prepared_count -= 1;
-        self.prepared[index] = self.prepared[self.prepared_count];
-    }
-
-    /// A server that waits for the data of a COPY drops each Sync, because a client can have sent it
-    /// before it knew of the COPY (src/backend/commands/copyfromparse.c, `CopyGetData`). Any other message
-    /// ends the session.
-    fn copy(self: *Server, request: *const client_message.Request) void {
-        switch (request.*) {
-            .sync => {},
-            .copy_fail => {
-                self.phase = .ready;
-                run.fail(self, &.{ .code = "57014", .message = "COPY from stdin failed" });
-            },
-            else => {
-                const report: script_module.Report = .{ .code = "08P01", .message = "unexpected message type during COPY from stdin" };
-                run.fail(self, &report);
-                run.fail(self, &.{ .severity = .fatal, .code = report.code, .message = "protocol synchronization was lost" });
-            },
-        }
-    }
-
     pub fn send_ready(self: *Server) void {
         self.send(server_message.ready_for_query, .{self.work.status()});
     }
@@ -378,13 +334,31 @@ pub const Server = struct {
             .opening, .login_first, .login_final => {},
             .ready, .copying, .ended => writer.put(self.options.interruption) catch unreachable,
         }
+        const start_index = writer.index;
         @call(.auto, write, .{&writer} ++ arguments) catch unreachable;
         self.output_len = writer.index;
+        if (self.flushes_after(self.output[start_index])) self.flush();
+    }
+
+    /// Whether the server sends what it has, once it has written a message with this tag. A client that forgets a Flush
+    /// waits forever for the others.
+    fn flushes_after(self: *const Server, tag: u8) bool {
+        if (self.phase != .ready and self.phase != .copying) return true;
+        if (self.output_len - self.flushed_len >= constants.send_buffer_bytes) return true;
+        return switch (tag) {
+            'Z', 'G', 'E', 'N' => true,
+            else => false,
+        };
+    }
+
+    fn flush(self: *Server) void {
+        self.flushed_len = self.output_len;
     }
 
     fn put_byte(self: *Server, byte: u8) void {
         self.output[self.output_len] = byte;
         self.output_len += 1;
+        self.flush();
     }
 
     pub fn fault(self: *Server, text: []const u8) void {
@@ -456,7 +430,6 @@ test "a client that breaks the protocol is a violation" {
         .{ .bytes = "S\x00\x00\x00\x05\x00", .violation = "a request is malformed" },
         .{ .bytes = "Q\x00\x00\x00\x07no\x00", .violation = "the script has no answer to the SQL" },
         .{ .bytes = "E\x00\x00\x00\x09\x00\x00\x00\x00\x00", .violation = "an Execute has no portal" },
-        .{ .bytes = "f\x00\x00\x00\x05\x00", .violation = "a CopyFail outside a COPY" },
     };
     var session: Session = undefined;
     for (&cases) |*case| {
@@ -494,4 +467,16 @@ test "the server can end a session after the commit, and before it says so" {
     try testing.expectEqualStrings("E", try session.tags(&tags));
     try testing.expectEqual(1, session.database.committed[0]);
     try testing.expectEqual(.ended, session.server.phase);
+}
+
+test "an answer waits for a Flush or a Sync" {
+    var session: Session = undefined;
+    var tags: [limits.report_text_bytes_max]u8 = undefined;
+    for ([_][]const u8{ "H\x00\x00\x00\x04", "S\x00\x00\x00\x04" }, [_][]const u8{ "1", "1Z" }) |last, expected| {
+        session.start(&.{insert});
+        session.server.receive("P\x00\x00\x00\x0e\x00INSERT\x00\x00\x00", 0);
+        try testing.expectEqualStrings("", try session.tags(&tags));
+        session.server.receive(last, 0);
+        try testing.expectEqualStrings(expected, try session.tags(&tags));
+    }
 }

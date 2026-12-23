@@ -66,6 +66,9 @@ Run on 2026-12-22, with `zig build test-wire`. Each one was caught.
 | W32 | `client.zig` | `begin` leaves a tag with no length | "the messages of a login" |
 | W33 | `bind.zig` | NULL is written as an empty value | "a bind holds each parameter, with NULL apart from an empty value" |
 | W34 | `bind.zig` | the format of the results is missing | "a bind holds each parameter, with NULL apart from an empty value" |
+| W35 | `client.zig` | a Flush has another tag | "the messages of a copy" |
+| W36 | `client.zig` | the last byte of a part of the data is missing | "the messages of a copy" |
+| W37 | `client.zig` | the end of the data has another tag | "the messages of a copy" |
 
 ## value
 
@@ -179,6 +182,16 @@ and V104 were not caught at first, and their tests were then added. Each one is 
 | V102 | `type_id.zig` | each list takes such a type | "an array of labels has the type of an enum that a database made" |
 | V103 | `limits.zig` | a `numeric` has room for ten digits of base 10,000 | "each scale reads back" |
 | V104 | `scalar.zig` | a `cidr` is no address | "a type has the ids of its parameter and of its column" |
+| V105 | `load.zig` | a column has no quote before its name | "a load writes its own SQL, with each name in quotes" |
+| V106 | `load.zig` | a quote in the name of a column is not doubled | "a load writes its own SQL, with each name in quotes" |
+| V107 | `load.zig` | a row that does not fit leaves a part of itself | "a row is the count of its fields and each field, or nothing" |
+| V108 | `load.zig` | the count of fields is one too high | "a row is the count of its fields and each field, or nothing" |
+| V109 | `load.zig` | the check of a load has other SQL | "a load writes its own SQL, with each name in quotes" |
+| V110 | `transaction_control.zig` | `copy` is not the word COPY | "the first command of the SQL is found behind blanks and comments" |
+| V111 | `transaction_control.zig` | a word that starts with COPY is one | "the first command of the SQL is found behind blanks and comments" |
+| V112 | `load.zig` | a load can have no table | the build of `load_with_no_table` in `build/refused_statements.zig` |
+| V113 | `load.zig` | the name of a table can hold a zero byte | the build of `zero_byte_in_table` |
+| V114 | `load.zig` | a load can have no column | the build of `load_with_no_column` |
 
 ## sim
 
@@ -214,6 +227,20 @@ Run on 2026-12-22, with `zig build test-sim`. Each one was caught.
 | S26 | `server_run.zig` | a query goes on after its COPY from the client | "the simulated server answers as PostgreSQL does" |
 | S27 | `server.zig` | the refusal of a COPY makes a query wait for a Sync | "the simulated server answers as PostgreSQL does" |
 | S28 | `server.zig` | the server sends nothing between its messages | "a server that changes its encoding loses the session" |
+| S29 | `server_copy.zig` | a trigger that fails before the data does not fail | "the simulated server answers as PostgreSQL does" |
+| S30 | `server_copy.zig` | a cancel does not reach a COPY whose data has ended | "the simulated server answers as PostgreSQL does" |
+| S31 | `server_copy.zig` | a cancel does not reach a COPY at its next data | "the simulated server answers as PostgreSQL does" |
+| S32 | `server_copy.zig` | data that is wrong at once fails at the end | "the simulated server answers as PostgreSQL does" |
+| S33 | `server_copy.zig` | data that is wrong at the end does not fail | "the simulated server answers as PostgreSQL does" |
+| S34 | `server_copy.zig` | the binary format has an extension | "the rows of binary data are counted, and data that is cut is refused" |
+| S35 | `server_copy.zig` | a COPY with no row changes the database | "the simulated server answers as PostgreSQL does" |
+| S36 | `server.zig` | an answer goes out with no Flush | "an answer waits for a Flush or a Sync" |
+| S37 | `server.zig` | the server keeps its request for the data | "each scenario comes to what it expects" |
+| S38 | `server.zig` | data outside a COPY breaks the protocol | "the simulated server answers as PostgreSQL does" |
+| S39 | `server_copy.zig` | a row can have any count of fields | "the rows of binary data are counted, and data that is cut is refused" |
+| S40 | `server_copy.zig` | bytes can follow the end of the binary format | "the rows of binary data are counted, and data that is cut is refused" |
+| S41 | `server_copy.zig` | a Sync in a COPY has an answer | "the simulated server answers as PostgreSQL does" |
+| S42 | `server_copy.zig` | a cancel ends a COPY that has no row | "the simulated server answers as PostgreSQL does" |
 
 ## scram
 
@@ -370,9 +397,45 @@ caught. Where several tests fail, the table names the first.
 | N69 | `connection.zig` | a connection with no bytes says nothing of its requests | "test.each scenario comes to what it expects" |
 | N70 | `connection.zig` | a busy connection with no bytes does not end a statement that must not run | "test.each scenario comes to what it expects" |
 | N71 | `connection.zig` | a connection that closed with no bytes gives no end | "test.no program hears something false, and each request ends" |
+| N72 | `room.zig` | each room of a load starts with the header of the binary format | "the header comes before the first row, and the trailer behind the last one" |
+| N73 | `room.zig` | the binary format has no end | "the header comes before the first row, and the trailer behind the last one" |
+| N74 | `room.zig` | a room takes the rows of another load | "the header comes before the first row, and the trailer behind the last one" |
+| N75 | `room.zig` | a row that is too long waits for the next room | "a row that is too long for one room is too long for each" |
+| N76 | `room.zig` | a room with nothing in it sends an empty message | "a load with no row is whole, and a room with nothing sends nothing" |
+| N77 | `room.zig` | no Sync goes out behind the end of the data | "the header comes before the first row, and the trailer behind the last one" |
+| N78 | `room.zig` | a room leaves no place for the end of the data | "a row that is too long for one room is too long for each" |
+| N79 | `room.zig` | a room that the program left empty comes again at once | "test.a program that has nothing for a room gets another one after `more`" |
+| N80 | `connection_copy.zig` | a room comes before the socket has taken what came before | "test.no program hears something false, and each request ends" |
+| N81 | `connection_copy.zig` | a stopped COPY keeps its room | "test.no program hears something false, and each request ends" |
+| N82 | `connection_copy.zig` | a stopped COPY sends no CopyFail | "test.a program that stops a COPY keeps nothing of it, and its connection goes on" |
+| N83 | `progress_copy.zig` | a Sync goes out behind the Execute of a COPY | "test.each scenario comes to what it expects" |
+| N84 | `progress_copy.zig` | no Sync goes out behind an error of a COPY | "test.each scenario comes to what it expects" |
+| N85 | `progress_copy.zig` | a COPY that was stopped early still gives its data | "test.each scenario comes to what it expects" |
+| N86 | `progress_copy.zig` | a load with wrong types still gives its rows | "test.each scenario comes to what it expects" |
+| N87 | `progress_copy.zig` | a stop that comes before the server asks for the data is forgotten | "test.no program hears something false, and each request ends" |
+| N88 | `progress.zig` | the server's error hides that the types of a load are wrong | "test.each scenario comes to what it expects" |
+| N89 | `connection.zig` | a load with wrong types shows the error of its own refusal | "test.each scenario comes to what it expects" |
+| N90 | `connection_receive.zig` | a load goes on in the text format | "a load goes on only in the binary format, with each of its columns" |
+| N91 | `progress_copy.zig` | data that is too long is no failure | "test.each scenario comes to what it expects" |
+| N92 | `progress_copy.zig` | data still comes to the program after a part of it was dropped | "test.each scenario comes to what it expects" |
+| N93 | `write_cursor.zig` | a COPY sends no Flush | "test.each scenario comes to what it expects" |
+| N94 | `write_cursor.zig` | a load does not ask for the types of its columns | "test.each scenario comes to what it expects" |
+| N95 | `progress_copy.zig` | a load ends with no data | "test.a message that the state does not allow breaks the protocol" |
+| N96 | `progress_copy.zig` | a load can give data of the server | "test.a message that the state does not allow breaks the protocol" |
+| N97 | `progress_copy.zig` | a request has two COPYs | "test.a message that the state does not allow breaks the protocol" |
+| N98 | `connection.zig` | a room that the program left empty comes again in the next event | "test.a program that has its data late changes nothing" |
+| N99 | `connection.zig` | a connection with no bytes gives no room | "test.rooms come one after the other with no word of the program" |
+| N100 | `connection.zig` | a connection that closed keeps its room | "test.a room that the program did not take is gone when the request is stopped or the pool closes" |
+| N101 | `connection_receive.zig` | the Sync of a COPY waits for the next write | "test.a load, a COPY of text and a COPY to the program" |
+| N102 | `connection_copy.zig` | the last byte of a COPY is not noted | "test.no program hears something false, and each request ends" |
+| N103 | `room.zig` | a room with nothing counts as the start of the binary format | "a load with no row is whole, and a room with nothing sends nothing" |
+| N104 | `room.zig` | a load with no row sends no data | "a load with no row is whole, and a room with nothing sends nothing" |
 
 Rows N34 and later were run on 2026-12-23, for what the pool needs of a connection. N1 to N33 were run again
 that day. N45, N66 and N71 need `zig build test-pool_test`, because only a pool makes such a request.
+
+N72 and later are of COPY. Those with a test of a room or of a program that stops need `zig build
+test-pool_test`, and so do N80, N81, N87 and N102.
 
 ## pool
 
@@ -520,6 +583,20 @@ several tests fail, the table names the first.
 | Q137 | `connection_url.zig` | `target_session_attrs=any` takes a primary alone | "a URL with each part gives a configuration" |
 | Q138 | `connection_url.zig` | `min_protocol_version=3.2` takes 3.0 | "a URL with each part gives a configuration" |
 | Q139 | `connection_url.zig` | `channel_binding=require` does not refuse a server without it | "a URL with each part gives a configuration" |
+| Q140 | `pool_submit.zig` | text that is no COPY is taken as one | "test.text that is no COPY is refused at once" |
+| Q141 | `event.zig` | a COPY has no manual flow | "test.with a manual flow, each room and each part of the data wait for `more`" |
+| Q142 | `pool_work.zig` | a COPY goes out together with the statements of its transaction | "test.no program hears something false, and each request ends" |
+| Q143 | `pool_work.zig` | a COPY of a transaction counts as a part of a bundle | "test.no program hears something false, and each request ends" |
+| Q144 | `pool_work.zig` | a COPY that fails does not end the statements behind it | "test.a COPY that fails ends the statements of its transaction" |
+| Q145 | `pool_stop.zig` | a stopped COPY waits for the data of the program | "test.no program hears something false, and each request ends" |
+| Q146 | `pool_state.zig` | a room stays for the program after its connection closed | "test.a room that the program did not take is gone when the request is stopped or the pool closes" |
+| Q147 | `pool_state.zig` | a room with a manual flow does not wait for `more` | "test.with a manual flow, each room and each part of the data wait for `more`" |
+| Q148 | `connection_slot.zig` | a room that the program left empty comes again at once | "test.a program that has nothing for a room gets another one after `more`" |
+| Q149 | `connection_slot.zig` | a `more` that comes before the room is back is forgotten | "test.`more` counts when it comes before the program lets go of an empty room" |
+| Q150 | `pool_submit.zig` | `more` gives no room | "test.a program that has nothing for a room gets another one after `more`" |
+| Q151 | `pool_work.zig` | a stopped COPY still gives data to the program | "test.no program hears something false, and each request ends" |
+| Q152 | `pool_work.zig` | a stopped COPY that lost data says that it is done | "test.no program hears something false, and each request ends" |
+| Q153 | `pool_submit.zig` | a COPY runs outside its transaction | "test.no program hears something false, and each request ends" |
 
 ## io
 
@@ -597,6 +674,10 @@ With the change, the comparison of `bench/competitors/` failed on such a machine
 | D66 | `known_names.zig` | a line that is too long ends the file | "a text that is an address, a name of the file and localhost need no name server" |
 | D67 | `client.zig` | a client leaves its thread in the other mode on arm64 | "a client puts its thread in the mode that AES needs on arm64" |
 | D68 | `client.zig` | a wait stops at the event of another part, and drops those that come after it | "a wait that fails loses no event of the client" |
+| D69 | `client.zig` | a COPY has no token | "a load and a COPY take the options of the program" |
+| D70 | `client.zig` | a COPY has the timeout of the library | "a load and a COPY take the options of the program" |
+| D71 | `client.zig` | a COPY has no manual flow | "a load and a COPY take the options of the program" |
+| D72 | `client.zig` | a COPY is not in its transaction | "a load and a COPY take the options of the program" |
 
 ## Real servers
 
@@ -612,7 +693,7 @@ Run on 2026-12-23 against PostgreSQL 18.7, with `tools/check_servers.py`. Each o
 
 ## The proofs
 
-Run on 2026-12-22, with `zig build verify -- <proof>`, and P22 to P24 on 2026-12-23. Each one was caught.
+Run on 2026-12-22, with `zig build verify -- <proof>`, and P22 to P28 on 2026-12-23. Each one was caught.
 
 | Id | File | Change | The proof that fails |
 | --- | --- | --- | --- |
@@ -640,6 +721,10 @@ Run on 2026-12-22, with `zig build verify -- <proof>`, and P22 to P24 on 2026-12
 | P22 | `value/numeric.zig` | a digit can lie any distance after the scale | `proof_a_number_of_any_count_of_digits_is_read_in_its_value` |
 | P23 | `value/inet.zig` | an address can have any length | `proof_an_address_reads_from_any_bytes` |
 | P24 | `value/date.zig` | PostgreSQL's day reads as `infinity` | `proof_a_day_keeps_its_count_in_both_directions` |
+| P25 | `connection/progress_copy.zig` | a COPY that was stopped early still gives its data | `proof_data_goes_only_to_a_copy_of_the_program` |
+| P26 | `connection/progress_copy.zig` | a COPY waits for data after its end | `proof_the_program_keeps_a_copy_valid` |
+| P27 | `connection/progress_copy.zig` | a stop that comes before the server asks for the data is forgotten | `proof_a_stopped_copy_takes_no_data` |
+| P28 | `connection/progress_copy.zig` | a Sync goes out while the server drops it | `proof_data_goes_only_to_a_copy_of_the_program` |
 
 Run them in the tree itself. In a copy of the tree with its `.zig-cache`, Zig can find the first tree's
 files, and the proof then passes.
@@ -661,3 +746,15 @@ Run on 2026-12-23, with `zig build tla`, which runs each of them on each push. T
 | T9 | `result_is_a_commit.cfg` | the result of a statement counts as its commit | `NoFalseCommit` |
 | T10 | `stop_is_a_loss.cfg` | a request that was stopped counts as one that did not commit | `NoFalseLoss` |
 | T11 | `end_not_seen.cfg` | the client does not see that its session ended | `EachRequestEnds` |
+
+The second model is of the data of a COPY.
+
+| Id | File in `spec/tla/copy_data/mutants/` | Change | What is violated |
+| --- | --- | --- | --- |
+| T12 | `no_cancel.cfg` | a stop sends no cancel, and the server waits for a lock | `EachStopEnds` |
+| T13 | `no_flush.cfg` | no Flush goes out behind the Execute | `EachAnswerGoesOut` |
+| T14 | `no_refusal.cfg` | a stop sends no CopyFail, and the server waits for data | `EachStopEnds` |
+| T15 | `no_sync_at_error.cfg` | no Sync goes out behind an error | `EachStopEnds` |
+| T16 | `refusal_is_an_end.cfg` | a stop sends CopyDone in place of CopyFail | `NoPartOfTheData` |
+| T17 | `sync_behind_execute.cfg` | a Sync goes out behind the Execute | `EachAnswerHasItsRequest` |
+| T18 | `sync_twice.cfg` | an error after the end of the data brings a second Sync | `EachAnswerHasItsRequest` |

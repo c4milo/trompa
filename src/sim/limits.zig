@@ -22,6 +22,9 @@ pub const answers_max: usize = 64;
 /// The most fields of an error that the server writes.
 pub const report_text_bytes_max: usize = 256;
 
+/// The longest tag of a COPY that the server builds.
+pub const tag_bytes_max: usize = 32;
+
 /// The longest chain of a certificate that a test uses, and the memory of a chain.
 pub const certificates_max: usize = 2;
 pub const certificate_bytes_max: usize = 2048;

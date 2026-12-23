@@ -116,6 +116,7 @@ pub const Client = struct {
             if (event.handle != handle) return error.OtherRequest;
             switch (event.kind) {
                 .rows => {},
+                .room, .data => return error.UnexpectedCopy,
                 .done => |done| return .{ .done = done },
                 .failed => |failure| return .{ .failed = failure },
             }
@@ -124,35 +125,15 @@ pub const Client = struct {
     }
 
     pub fn expect_done(self: *Client, handle: trompa.Handle, outcome: trompa.Outcome) !trompa.Done {
-        switch (try self.end_of(handle)) {
-            .done => |done| {
-                if (done.outcome == outcome) return done;
-                std.debug.print("expected {t}, found {t}\n", .{ outcome, done.outcome });
-            },
-            .failed => |failure| print_failure(&failure),
-        }
-        return error.UnexpectedEnd;
+        return check_done(try self.end_of(handle), outcome);
     }
 
     pub fn expect_failure(self: *Client, handle: trompa.Handle, cause: trompa.Cause, outcome: trompa.Outcome) !trompa.Failure {
-        switch (try self.end_of(handle)) {
-            .done => |done| std.debug.print("expected {t}, found done, {t}\n", .{ cause, done.outcome }),
-            .failed => |failure| {
-                if (failure.cause == cause and failure.outcome == outcome) return failure;
-                std.debug.print("expected {t}, {t}\n", .{ cause, outcome });
-                print_failure(&failure);
-            },
-        }
-        return error.UnexpectedEnd;
+        return check_failure(try self.end_of(handle), cause, outcome);
     }
 
-    /// Expects that the server refuses the request with this code, and that nothing changed.
     pub fn expect_server_error(self: *Client, handle: trompa.Handle, sqlstate: trompa.SqlState) !trompa.ServerError {
-        const failure = try self.expect_failure(handle, .server, .not_committed);
-        const server = failure.server orelse return error.NoServerError;
-        if (server.sqlstate == sqlstate) return server;
-        print_failure(&failure);
-        return error.UnexpectedCode;
+        return check_server_error(try self.end_of(handle), sqlstate);
     }
 
     /// The only row of a statement with one column. The value lies in the statement's own type, without a slice.
@@ -167,7 +148,7 @@ pub const Client = struct {
                 _ = try self.expect_done(handle, .committed);
                 return row.value;
             },
-            .done => return error.NoRow,
+            .done, .room, .data => return error.NoRow,
             .failed => |failure| print_failure(&failure),
         }
         return error.UnexpectedEnd;
@@ -183,6 +164,38 @@ pub const Client = struct {
         return error.Stuck;
     }
 };
+
+pub fn check_done(end: End, outcome: trompa.Outcome) !trompa.Done {
+    switch (end) {
+        .done => |done| {
+            if (done.outcome == outcome) return done;
+            std.debug.print("expected {t}, found {t}\n", .{ outcome, done.outcome });
+        },
+        .failed => |failure| print_failure(&failure),
+    }
+    return error.UnexpectedEnd;
+}
+
+pub fn check_failure(end: End, cause: trompa.Cause, outcome: trompa.Outcome) !trompa.Failure {
+    switch (end) {
+        .done => |done| std.debug.print("expected {t}, found done, {t}\n", .{ cause, done.outcome }),
+        .failed => |failure| {
+            if (failure.cause == cause and failure.outcome == outcome) return failure;
+            std.debug.print("expected {t}, {t}\n", .{ cause, outcome });
+            print_failure(&failure);
+        },
+    }
+    return error.UnexpectedEnd;
+}
+
+/// Expects that the server refused the request with this code, and that nothing changed.
+pub fn check_server_error(end: End, sqlstate: trompa.SqlState) !trompa.ServerError {
+    const failure = try check_failure(end, .server, .not_committed);
+    const server = failure.server orelse return error.NoServerError;
+    if (server.sqlstate == sqlstate) return server;
+    print_failure(&failure);
+    return error.UnexpectedCode;
+}
 
 pub fn print_failure(failure: *const trompa.Failure) void {
     std.debug.print("found {t}, {t}", .{ failure.cause, failure.outcome });

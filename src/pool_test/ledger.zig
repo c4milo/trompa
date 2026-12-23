@@ -25,6 +25,10 @@ pub const Request = struct {
     selects: usize = 0,
     rows: usize = 0,
     is_slow_select: bool = false,
+    /// A COPY from the client: which one, what the program gave, and whether it said that this was all.
+    copy: ?usize = null,
+    given: usize = 0,
+    is_finished: bool = false,
     is_manual: bool = false,
     submitted_at_ns: u64,
     /// The first of its deadline and of the time when the program canceled it.
@@ -56,7 +60,7 @@ pub const Ledger = struct {
     requests_count: usize = 0,
     transactions: [limits.program_transactions_max]Transaction = undefined,
     transactions_count: usize = 0,
-    write_owners: [fixtures.writes_count]?usize = @splat(null),
+    write_owners: [fixtures.changes_count]?usize = @splat(null),
     /// Changes with each event, so two runs of one seed can be compared.
     trace: u64 = 0,
 
@@ -89,7 +93,8 @@ pub const Ledger = struct {
         self.transactions_count += 1;
     }
 
-    fn find(self: *Ledger, handle: Handle) !*Request {
+    /// The request of an event.
+    pub fn find(self: *Ledger, handle: Handle) !*Request {
         for (self.all_requests()) |*request| {
             if (request.handle == handle and request.final == null) return request;
         }
@@ -114,7 +119,21 @@ pub const Ledger = struct {
                 try testing.expect(request.stops_at_ns > now_ns);
                 request.rows += try count_rows(rows);
             },
-            .done => |*done| request.final = .{ .cause = null, .outcome = done.outcome, .at_ns = now_ns },
+            .data => |data| {
+                try testing.expect(request.stops_at_ns > now_ns);
+                for (0..limits.event_rows_max) |_| {
+                    try testing.expectEqualStrings("1\n", data.next() orelse break);
+                    request.rows += 1;
+                } else return error.TooManyRows;
+            },
+            // The program gives its data after this.
+            .room => try testing.expect(request.stops_at_ns > now_ns and request.copy != null and !request.is_finished),
+            .done => |*done| {
+                request.final = .{ .cause = null, .outcome = done.outcome, .at_ns = now_ns };
+                if (request.copy == null) return;
+                try testing.expect(request.is_finished);
+                try testing.expectEqual(request.given, done.rows_affected);
+            },
             .failed => |*failed| {
                 request.final = .{ .cause = failed.cause, .outcome = failed.outcome, .at_ns = now_ns };
                 if (failed.server) |*server| try testing.expect(server.message.len > 0);
@@ -128,20 +147,23 @@ pub const Ledger = struct {
 
     /// Fails when a cancel hits something that nobody stopped.
     pub fn check_cancel(self: *Ledger, server: *const sim.Server, now_ns: u64) !void {
-        const wait = &server.work.wait.?;
+        const wait = if (server.work.wait) |*wait| wait else return self.check_stopped_write(server.copy.index, now_ns);
         const write = switch (wait.then) {
             .execute => |*execute| if (execute.index < fixtures.writes_count) execute.index else null,
+            .copy => server.copy.index,
             .commit => null,
         };
-        if (write) |index| {
-            const owner = self.write_owners[index] orelse return error.UnknownWrite;
-            return testing.expect(self.is_stopped(&self.requests[owner], now_ns));
-        }
+        if (write) |index| return self.check_stopped_write(index, now_ns);
         for (self.all_requests()) |*request| {
             const is_like = if (wait.then == .commit) request.has_standby() else request.is_slow_select;
             if (is_like and self.is_stopped(request, now_ns)) return;
         }
         return error.CanceledAnother;
+    }
+
+    fn check_stopped_write(self: *Ledger, write: usize, now_ns: u64) !void {
+        const owner = self.write_owners[write] orelse return error.UnknownWrite;
+        try testing.expect(self.is_stopped(&self.requests[owner], now_ns));
     }
 
     /// Whether the program or a deadline stopped the request. What stops one statement stops its transaction.
@@ -157,7 +179,7 @@ pub const Ledger = struct {
 
     /// Fails when an event said something false, or came late.
     pub fn check(self: *Ledger, database: *const sim.Database, cancel_wait_ns: u64) !void {
-        for (database.committed[0..fixtures.writes_count]) |count| try testing.expect(count <= 1);
+        for (database.committed[0..fixtures.changes_count]) |count| try testing.expect(count <= 1);
         for (self.all_requests()) |*request| {
             errdefer std.debug.print("{any}\n", .{request.*});
             const final = request.final orelse return error.NoFinalEvent;

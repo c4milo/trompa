@@ -21,3 +21,6 @@ pub const other_tag: u16 = 0x7068;
 /// The sizes of a client. It has fewer places for requests than a test submits in all.
 pub const client_connections: usize = 2;
 pub const client_requests: usize = 4;
+
+/// The rounds of the loop in which nothing must come.
+pub const quiet_ticks: usize = 20;

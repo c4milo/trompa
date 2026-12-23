@@ -2,8 +2,10 @@
 //! this program, once for each part:
 //!
 //!     server_check start <request|direct|cleartext> <3.0|3.2> <ready, or the cause of the failure>
+//!     server_check tables
 //!     server_check types
 //!     server_check requests
+//!     server_check copies
 //!     server_check idle
 //!     server_check losses
 //!     server_check failover <port of the standby>
@@ -14,6 +16,7 @@ const std = @import("std");
 const common = @import("common");
 const rotor = @import("rotor");
 const trompa = @import("trompa");
+const copy_checks = @import("copy_checks.zig");
 const loss_checks = @import("loss_checks.zig");
 const request_checks = @import("request_checks.zig");
 const statements = @import("statements.zig");
@@ -21,7 +24,7 @@ const type_checks = @import("type_checks.zig");
 const client_module = @import("client.zig");
 const Client = client_module.Client;
 
-const Part = enum { start, types, requests, idle, losses, failover };
+const Part = enum { start, tables, types, requests, copies, idle, losses, failover };
 const TlsMode = enum { request, direct, cleartext };
 
 /// Shorter than the default, so that a pool finds a server that starts again.
@@ -45,12 +48,19 @@ pub fn main(init: std.process.Init) !void {
     _ = arguments.next();
     switch (try next_of(Part, &arguments)) {
         .start => try check_start(io, config, &arguments),
+        .tables => {
+            try client.open(io, &loop, config);
+            const script = try client.inner.submit_script(statements.tables, client_module.options);
+            _ = try client.expect_done(script, .committed);
+            try client.close();
+        },
         .types => {
             try client.open(io, &loop, config);
             try type_checks.run(&client);
             try client.close();
         },
-        .requests => try check_requests(io, config),
+        .requests => try check_requests(io, config, &request_checks.checks),
+        .copies => try check_requests(io, config, &copy_checks.checks),
         .idle => {
             config.idle_probe_ns = request_checks.idle_probe_ns;
             config.probe_wait_ns = request_checks.probe_wait_ns;
@@ -97,12 +107,10 @@ fn check_start(io: std.Io, config: *trompa.Config, arguments: *std.process.Args.
     try client.close();
 }
 
-fn check_requests(io: std.Io, config: *trompa.Config) !void {
+fn check_requests(io: std.Io, config: *trompa.Config, checks: []const request_checks.Check) !void {
     config.statement_timeout_ms = request_checks.statement_timeout_ms;
     try client.open(io, &loop, config);
-    const script = try client.inner.submit_script(statements.tables, client_module.options);
-    _ = try client.expect_done(script, .committed);
-    for (request_checks.checks) |check| {
+    for (checks) |check| {
         check.run(&client) catch |err| {
             std.debug.print("{s}: {t}\n", .{ check.name, err });
             return err;

@@ -129,6 +129,7 @@ pub const ConnectionSlot = struct {
     own: enum { none, probe, rollback } = .none,
     stash: ?Stash = null,
     rows: Rows = undefined,
+    data: connection.Data = undefined,
     /// The request whose rows wait for `more`.
     paused_by: ?Index = null,
     /// Whether the program called `more` before it let go of the rows.
@@ -184,6 +185,13 @@ pub const ConnectionSlot = struct {
         self.phase = .closing;
         self.limit_ns = now_ns +| limits.farewell_ns_max;
         self.finish_closing();
+    }
+
+    /// The program gave its data for now. When it gave none, it says with `more` that it has some.
+    pub fn release_room(self: *ConnectionSlot, waits: bool) void {
+        const room = &self.connection.room;
+        if (!room.is_given()) return;
+        self.connection.end_room(waits or (room.is_empty() and !self.wants_more));
     }
 
     fn has_operation(self: *const ConnectionSlot) bool {

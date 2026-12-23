@@ -70,7 +70,7 @@ pub const Session = struct {
     }
 
     pub fn has_output(self: *const Session) bool {
-        return if (self.has_tls) self.tls_server.output_len > 0 else self.server.output_len > 0;
+        return if (self.has_tls) self.tls_server.output_len > 0 else self.server.flushed_len > 0;
     }
 
     /// Whether the client reads the end of the stream next. The server ends the stream of a cancel after it has acted.

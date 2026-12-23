@@ -126,6 +126,8 @@ fn stop_running(state: *State, index: u8, cause: core.Cause) void {
 fn stop_connection(state: *State, index: u8) void {
     const slot = &state.memory.connections[index];
     if (slot.stop_at_ns == never) slot.stop_at_ns = state.now.monotonic_ns +| state.config.cancel_wait_ns;
+    // The server sees a cancel only once more data has come, and it sees the refusal only once it asks for the data.
+    if (slot.running_count > 0) slot.connection.refuse_data();
     drop_rows(state, index);
     if (slot.cancel == .none and slot.running_count > 0 and slot.connection.cancel_key() != null) slot.cancel = .wanted;
 }

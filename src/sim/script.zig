@@ -23,6 +23,8 @@ pub const Stage = enum {
     parse,
     /// The statement runs, before its first row.
     execute,
+    /// The server has asked for the data of a COPY, and has read none of it. A trigger can do that.
+    before_data,
     /// The statement has given its rows.
     after_rows,
     /// The transaction commits, as for a constraint that is deferred. The transaction then rolls back.
@@ -32,6 +34,15 @@ pub const Stage = enum {
 };
 
 pub const Failure = struct { stage: Stage, report: Report };
+
+/// Data of a COPY that the server refuses.
+pub const DataFailure = struct {
+    /// What the data holds.
+    text: []const u8,
+    /// Whether the server says so as soon as it has the text. If not, it says so at the end of the data.
+    is_at_once: bool,
+    report: Report,
+};
 
 pub const Answer = struct {
     sql: []const u8,
@@ -47,13 +58,28 @@ pub const Answer = struct {
     writes: bool = false,
     warning: ?Report = null,
     failure: ?Failure = null,
+    /// A COPY has the count of `columns`, and its SQL says whether the format is binary.
     copy: Copy = .none,
+    /// The data that a COPY from the client must have, or null when any will do.
+    data: ?[]const u8 = null,
+    data_failures: []const DataFailure = &.{},
+    /// The time from the end of the data to the result.
+    data_delay_ns: u64 = 0,
     /// The time that the statement runs.
     delay_ns: u64 = 0,
     /// The time that the commit waits for a standby.
     standby_ns: u64 = 0,
 
     pub const Copy = enum { none, from_client, to_client };
+
+    /// What the server describes. A COPY has no columns there.
+    pub fn described_columns(self: *const Answer) []const Column {
+        return if (self.copy == .none) self.columns else &.{};
+    }
+
+    pub fn is_binary(self: *const Answer) bool {
+        return std.mem.endsWith(u8, self.sql, "(FORMAT binary)");
+    }
 };
 
 /// What the server knows and the client may not: how often the change of each answer has committed.

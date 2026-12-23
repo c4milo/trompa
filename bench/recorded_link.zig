@@ -96,7 +96,7 @@ fn take_events(link: anytype, read: *const fn (*pool_module.Rows) usize) usize {
         switch (event.kind) {
             .rows => |rows| link.rows += read(rows),
             .done => ended += 1,
-            .failed => unreachable,
+            .failed, .room, .data => unreachable,
         }
     }
     unreachable;

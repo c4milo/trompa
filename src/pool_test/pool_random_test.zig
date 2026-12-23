@@ -3,6 +3,7 @@ const std = @import("std");
 const testing = std.testing;
 const pool_module = @import("pool");
 const sim = @import("sim");
+const copy_fixtures = @import("copy_fixtures.zig");
 const fixtures = @import("fixtures.zig");
 const ledger_module = @import("ledger.zig");
 const constants = @import("constants.zig");
@@ -17,9 +18,9 @@ pub const Trusted = @import("trusted.zig").Trusted;
 const Pool = pool_module.Pool(fixtures.random);
 const never: u64 = std.math.maxInt(u64);
 
-const Action = enum { single, dynamic, batch, script, begin, statement, commit, rollback, abandon, cancel, more, change_host, crash, wait };
+const Action = enum { single, dynamic, batch, script, copy, begin, statement, copy_in, commit, rollback, abandon, cancel, more, change_host, crash, wait };
 /// How often a program does each thing.
-const actions = [_]Action{ .single, .single, .dynamic, .batch, .script, .begin, .begin, .statement, .statement, .statement, .statement, .commit, .commit, .rollback, .abandon, .cancel, .more, .more, .change_host, .crash, .wait, .wait };
+const actions = [_]Action{ .single, .single, .dynamic, .batch, .script, .copy, .copy, .begin, .begin, .statement, .statement, .statement, .statement, .copy_in, .commit, .commit, .rollback, .abandon, .cancel, .more, .more, .change_host, .crash, .wait, .wait };
 
 const Program = struct {
     pool: Pool,
@@ -75,6 +76,8 @@ const Program = struct {
     fn act(self: *Program) !void {
         switch (actions[self.draw.below(actions.len)]) {
             .single, .dynamic, .batch, .script => |action| try self.submit(action),
+            .copy => try self.submit_copy(null),
+            .copy_in => if (self.draw_open()) |transaction| try self.submit_copy(transaction),
             .begin => try self.begin(),
             .statement => if (self.draw_open()) |transaction| try self.submit_in(transaction),
             .commit => if (self.draw_open()) |transaction| try self.end(transaction, true),
@@ -177,6 +180,36 @@ const Program = struct {
         return self.pool.submit_script(sql, options, self.now());
     }
 
+    /// Starts a COPY from the client that no request has yet, or one to the client.
+    fn submit_copy(self: *Program, transaction: ?usize) !void {
+        if (!self.ledger.has_room()) return;
+        const drawn = self.draw_options();
+        var request = self.new_request(&drawn);
+        request.transaction = transaction;
+        const id = if (transaction) |index| self.ledger.transactions[index].id else .none;
+        const options: pool_module.CopyOptions = .{ .token = drawn.token, .deadline_ns = drawn.deadline_ns, .flow = drawn.flow, .transaction = id };
+        const copy = self.draw.below(copy_fixtures.copies_count);
+        const place = fixtures.writes_count + copy;
+        const is_from_client = self.ledger.write_owners[place] == null;
+        if (is_from_client) request.add_write(place) else request.selects = 1;
+        if (is_from_client) request.copy = copy;
+        const handle = if (is_from_client) copy_fixtures.submit(&self.pool, copy, &options, self.now()) else self.pool.submit_copy(copy_fixtures.copy_out, &options, self.now());
+        request.handle = handle catch |err| return self.expect_refusal(err);
+        self.ledger.add(&request);
+    }
+
+    /// Gives some rows to a COPY, or none, or the last ones.
+    fn give_data(self: *Program, handle: pool_module.Handle, room: *pool_module.Room) !void {
+        const request = try self.ledger.find(handle);
+        for (0..self.draw.below(constants.few)) |_| {
+            if (!try copy_fixtures.put(room, request.copy.?)) break;
+            request.given += 1;
+        }
+        if (request.given == 0 or !self.draw.once_in(constants.few)) return;
+        request.is_finished = true;
+        room.finish();
+    }
+
     fn begin(self: *Program) !void {
         if (self.ledger.transactions_count == self.ledger.transactions.len) return;
         const deadline_ns = self.now() + self.draw.below(limits.wait_ns_max);
@@ -243,7 +276,7 @@ const Program = struct {
 
     fn ask_for_more(self: *Program) void {
         for (self.ledger.all_requests()) |*request| {
-            if (request.is_manual and request.final == null) _ = self.pool.more(request.handle);
+            if ((request.is_manual or request.copy != null) and request.final == null) _ = self.pool.more(request.handle);
         }
     }
 
@@ -262,6 +295,7 @@ const Program = struct {
             self.network.is_quiet = false;
             if (self.draw.once_in(constants.few)) _ = try self.network.step(at_ns);
             try self.ledger.take(&event, at_ns);
+            if (event.kind == .room) try self.give_data(event.handle, event.kind.room);
         }
         return error.TooManyEvents;
     }

@@ -4,6 +4,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const limits = @import("limits.zig");
 const script_module = @import("script.zig");
+const server_copy = @import("server_copy.zig");
 const server_message = @import("server_message.zig");
 const Answer = script_module.Answer;
 const Report = script_module.Report;
@@ -36,7 +37,7 @@ pub const Command = union(enum) {
 
     pub fn columns(self: *const Command, script: []const Answer) []const script_module.Column {
         const found = self.answer(script) orelse return &.{};
-        return found.columns;
+        return found.described_columns();
     }
 
     pub fn parameter_type_ids(self: *const Command, script: []const Answer) []const u32 {
@@ -74,6 +75,8 @@ const Wait = struct {
     then: union(enum) {
         execute: struct { index: usize, place: Place },
         commit: Reply,
+        /// A COPY has all its data.
+        copy,
     },
 };
 
@@ -116,7 +119,7 @@ pub const failed_transaction: Report = .{
     .code = "25P02",
     .message = "current transaction is aborted, commands ignored until end of transaction block",
 };
-const user_cancel: Report = .{ .code = "57014", .message = "canceling statement due to user request" };
+pub const user_cancel: Report = .{ .code = "57014", .message = "canceling statement due to user request" };
 const timeout: Report = .{ .code = "57014", .message = "canceling statement due to statement timeout" };
 /// The commit is local when this arrives (src/backend/replication/syncrep.c, `SyncRepWaitForLSN`).
 const standby_cancel: Report = .{
@@ -128,7 +131,7 @@ const standby_cancel: Report = .{
 const already_in_transaction: Report = .{ .severity = .warning, .code = "25001", .message = "there is already a transaction in progress" };
 const no_transaction: Report = .{ .severity = .warning, .code = "25P01", .message = "there is no transaction in progress" };
 
-fn failure_of(answer: *const Answer, stage: script_module.Stage) ?*const Report {
+pub fn failure_of(answer: *const Answer, stage: script_module.Stage) ?*const Report {
     const failure = if (answer.failure) |*failure| failure else return null;
     return if (failure.stage == stage) &failure.report else null;
 }
@@ -153,7 +156,7 @@ pub fn next_piece(server: *Server, now_ns: u64) void {
 }
 
 /// Drops the text of the "Query" once no command of it is left.
-fn end_query(server: *Server) void {
+pub fn end_query(server: *Server) void {
     if (server.work.query == null) return;
     server.work.query = null;
     server.drop_input(server.work.query_bytes);
@@ -214,31 +217,33 @@ fn finish_scripted(server: *Server, index: usize, place: Place, now_ns: u64) voi
     const answer = &server.script[index];
     if (answer.warning) |*warning| server.send(server_message.report, .{warning});
     if (failure_of(answer, .execute)) |report| return fail(server, report);
-    if (place != .extended and answer.columns.len > 0) server.send(server_message.row_description, .{answer.columns});
+    const columns = answer.described_columns();
+    if (place != .extended and columns.len > 0) server.send(server_message.row_description, .{columns});
     switch (answer.copy) {
         .none => {},
-        .from_client => {
-            // A client of these tests refuses each COPY, so the rest of a query never runs.
-            end_query(server);
-            server.send(server_message.copy_response, .{'G'});
-            server.phase = .copying;
-            return;
-        },
-        .to_client => server.send(server_message.copy_response, .{'H'}),
+        // A client of these tests refuses a COPY of a query, so the rest of the query never runs.
+        .from_client => return server_copy.start(server, index, place),
+        .to_client => server.send(server_message.copy_response, .{ 'H', answer.columns.len, answer.is_binary() }),
     }
     for (answer.rows) |row| {
         if (answer.copy == .none) server.send(server_message.data_row, .{row}) else server.send(server_message.copy_data, .{row[0].?});
     }
     if (failure_of(answer, .after_rows)) |report| return fail(server, report);
     if (answer.copy == .to_client) server.send(server_message.empty, .{'c'});
-    server.work.pending[index] += @intFromBool(answer.writes);
-    if (failure_of(answer, .commit)) |report| server.work.commit_failure = report;
-    if (failure_of(answer, .committed)) |report| server.work.committed_failure = report;
-    server.work.standby_ns = @max(server.work.standby_ns, answer.standby_ns);
+    note_changes(server, index, true);
     complete(server, answer.tag, place, now_ns);
 }
 
-fn complete(server: *Server, tag: []const u8, place: Place, now_ns: u64) void {
+/// Keeps what the statement does to the database and to its commit.
+pub fn note_changes(server: *Server, index: usize, has_rows: bool) void {
+    const answer = &server.script[index];
+    server.work.pending[index] += @intFromBool(answer.writes and has_rows);
+    if (failure_of(answer, .commit)) |report| server.work.commit_failure = report;
+    if (failure_of(answer, .committed)) |report| server.work.committed_failure = report;
+    server.work.standby_ns = @max(server.work.standby_ns, answer.standby_ns);
+}
+
+pub fn complete(server: *Server, tag: []const u8, place: Place, now_ns: u64) void {
     if (place == .last and server.work.transaction == .implicit) {
         return commit(server, .{ .tag = tag, .is_ready = true }, now_ns);
     }
@@ -284,6 +289,7 @@ pub fn end_wait(server: *Server, now_ns: u64) void {
             if (wait.is_canceled) server.send(server_message.report, .{&standby_cancel});
             finish_commit(server, reply);
         },
+        .copy => if (wait.is_canceled) fail(server, &user_cancel) else server_copy.complete(server, now_ns),
     }
 }
 

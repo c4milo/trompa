@@ -92,6 +92,26 @@ pub fn set_dynamic(slot: *RequestSlot, sql: []const u8, values: []const value.Va
     set_statements(slot, 1);
 }
 
+/// Makes the request of a COPY, whose SQL and check the program has for as long as it runs.
+pub fn set_load(slot: *RequestSlot, sql: []const u8, check: *const value.Description) void {
+    slot.parts[0] = .{ .statement = .{ .copy = .{ .sql = sql, .check = check } } };
+    set_statements(slot, 1);
+}
+
+/// Copies the SQL of a COPY that is known only at run time.
+pub fn set_copy(slot: *RequestSlot, sql: []const u8) SubmitError!void {
+    if (!value.starts_with_command(sql, "COPY")) return error.NotCopy;
+    var writer: core.Writer = .init(slot.memory);
+    slot.parts[0] = .{ .statement = .{ .copy = .{ .sql = try copy_sql(&writer, sql) } } };
+    set_statements(slot, 1);
+}
+
+/// Puts a COPY into the queue, or behind the statements of its transaction. The slot has its request.
+pub fn add_copy(state: *State, slot: *RequestSlot, options: *const event.CopyOptions) SubmitError!Handle {
+    if (options.transaction == .none) return add(state, slot, &options.request());
+    return add_in(state, try find_open(state, options.transaction), slot, &options.request());
+}
+
 pub fn set_script(slot: *RequestSlot, sql: []const u8) SubmitError!void {
     var writer: core.Writer = .init(slot.memory);
     slot.request = .{ .kind = .script, .script = try copy_sql(&writer, sql) };
@@ -172,7 +192,8 @@ pub fn cancel(state: *State, handle: Handle, now_ns: u64) bool {
     return true;
 }
 
-/// Lets the pool read the next rows of a request with a manual flow. False when the request has ended.
+/// Lets the pool read the next rows of a request with a manual flow, or give the next room of a COPY. False when the
+/// request has ended.
 pub fn more(state: *State, handle: Handle) bool {
     const slot = state.find(@intFromEnum(handle)) orelse return false;
     if (slot.phase != .sent) return slot.phase == .queued;
@@ -180,6 +201,7 @@ pub fn more(state: *State, handle: Handle) bool {
     const connection = &state.memory.connections[slot.connection.?];
     state.awake.set(slot.connection.?);
     if (connection.paused_by == index) connection.paused_by = null;
+    if (slot.request.copy() != null) connection.connection.room.go_on();
     const stash = connection.stash orelse return true;
     if (stash.request == index) connection.wants_more = true;
     return true;

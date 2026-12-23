@@ -36,6 +36,14 @@ pub const first_start: []const u8 = "n=,r=";
 /// The count of a server that a test logs in to. PostgreSQL's is 4,096, which takes long at each byte.
 pub const login_iterations: u32 = 2;
 
+/// The start of the data of a COPY in the binary format, and the count of fields that stands behind its last row
+/// (docs/specs/copy.sgml, "Binary Format").
+pub const copy_signature: []const u8 = "PGCOPY\n\xff\r\n\x00";
+pub const copy_trailer: i16 = -1;
+
+/// A server sends what it has when its buffer is full (src/backend/libpq/pqcomm.c, `PQ_SEND_BUFFER_SIZE`).
+pub const send_buffer_bytes: usize = 8192;
+
 pub const nanoseconds_per_millisecond: u64 = 1_000_000;
 pub const decimal: u8 = 10;
 pub const state_code_bytes: usize = 5;

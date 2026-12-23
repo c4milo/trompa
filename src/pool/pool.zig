@@ -31,6 +31,8 @@ pub const Operation = connection_slot.Operation;
 pub const OperationId = connection_slot.OperationId;
 pub const Result = connection_slot.Result;
 pub const BeginOptions = event_module.BeginOptions;
+pub const CopyOptions = event_module.CopyOptions;
+pub const Data = connection.Data;
 pub const Done = event_module.Done;
 pub const Event = event_module.Event;
 pub const Failure = event_module.Failure;
@@ -42,6 +44,8 @@ pub const SubmitError = event_module.SubmitError;
 pub const Transaction = event_module.Transaction;
 pub const ConnectFailure = pool_state.ConnectFailure;
 pub const Status = pool_state.Status;
+pub const Room = connection.Room;
+pub const RoomError = connection.RoomError;
 pub const Rows = @import("rows.zig").Rows;
 pub const RowsError = @import("rows.zig").Error;
 
@@ -75,10 +79,15 @@ pub const Options = struct {
         var sql_bytes_max: usize = 0;
         for (self.statements) |S| sql_bytes_max = @max(sql_bytes_max, S.description.sql.len);
         const longest = sql_bytes_max + self.request_bytes + connection.limits.statement_overhead_bytes_max;
-        const least = @max(tls.sealed_bytes_max(longest), tls.sealed_bytes_max(scram.limits.message_bytes_max)) + tls.limits.flight_bytes_max;
+        const least = output_bytes_least(@max(longest, scram.limits.message_bytes_max));
         if (self.output_bytes < least) @compileError(std.fmt.comptimePrint("trompa: `output_bytes` must be {d} for these statements", .{least}));
     }
 };
+
+/// The output that holds messages of `bytes` bytes. They go out together.
+fn output_bytes_least(bytes: usize) usize {
+    return tls.sealed_bytes_max(bytes) + tls.limits.flight_bytes_max;
+}
 
 /// A pool. It does not move after `init`, and `init` needs no other memory. docs/design.md §4 says what each call
 /// promises.
@@ -173,6 +182,22 @@ pub fn Pool(comptime options: Options) type {
             return submit_module.add(&self.internal.state, slot, request);
         }
 
+        /// Fills a table with rows that the program gives. `S` is a `Load`. The program gives them in the `room` events.
+        pub fn submit_load(self: *Self, comptime S: type, copy: *const CopyOptions, now_ns: u64) SubmitError!Handle {
+            comptime check_load(options.output_bytes, S);
+            const slot = try submit_module.claim(&self.internal.state, now_ns);
+            submit_module.set_load(slot, S.sql, &S.check);
+            return submit_module.add_copy(&self.internal.state, slot, copy);
+        }
+
+        /// Runs a COPY of the program's own text, `FROM STDIN` or `TO STDOUT`. Its data comes in `room` events or in
+        /// `data` events.
+        pub fn submit_copy(self: *Self, sql: []const u8, copy: *const CopyOptions, now_ns: u64) SubmitError!Handle {
+            const slot = try submit_module.claim(&self.internal.state, now_ns);
+            try submit_module.set_copy(slot, sql);
+            return submit_module.add_copy(&self.internal.state, slot, copy);
+        }
+
         /// Starts a transaction. The program must end it once, with `commit`, `rollback` or `abandon`.
         pub fn begin(self: *Self, begin_options: *const BeginOptions, now_ns: u64) SubmitError!Transaction {
             return submit_module.begin(&self.internal.state, begin_options, now_ns);
@@ -207,7 +232,8 @@ pub fn Pool(comptime options: Options) type {
             return submit_module.cancel(&self.internal.state, handle, now_ns);
         }
 
-        /// Lets the pool read the next rows of a request with a manual flow. False when the request has ended.
+        /// Lets the pool read the next rows of a request with a manual flow, or give the next room of a COPY. False when
+        /// the request has ended.
         pub fn more(self: *Self, handle: Handle) bool {
             return submit_module.more(&self.internal.state, handle);
         }
@@ -273,6 +299,11 @@ pub fn Pool(comptime options: Options) type {
             };
         }
     };
+}
+
+fn check_load(comptime output_bytes: usize, comptime S: type) void {
+    const least = output_bytes_least(S.sql.len + connection.limits.statement_overhead_bytes_max);
+    if (output_bytes < least) @compileError("trompa: `output_bytes` is too small for this load");
 }
 
 /// The place of a statement in `Options.statements`.

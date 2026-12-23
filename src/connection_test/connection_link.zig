@@ -7,6 +7,7 @@ const core = @import("core");
 const scram = @import("scram");
 const sim = @import("sim");
 const tls = @import("tls");
+const copy_fixtures = @import("copy_fixtures.zig");
 const fixtures = @import("fixtures.zig");
 const limits = @import("limits.zig");
 const test_crypto = @import("test_crypto.zig");
@@ -39,6 +40,8 @@ pub const Options = struct {
     login: ?Login = null,
     /// Whether the requests of a transaction go out together.
     is_pipelined: bool = false,
+    /// Whether the program has the data of a COPY only after it saw a room with no use for it.
+    is_data_late: bool = false,
     /// The program says before this request that a statement of its transaction did not run.
     spoils_before: ?usize = null,
     output_bytes: usize = limits.output_bytes_max,
@@ -91,6 +94,11 @@ pub const Link = struct {
     results: [limits.scenario_requests_max]Result = undefined,
     ended: usize = 0,
     rows_seen: u64 = 0,
+    /// What the program gave to the COPY that runs: rows or bytes.
+    given: usize = 0,
+    has_seen_room: bool = false,
+    /// The program gave nothing for the last room, so no other one comes until `go_on`.
+    has_no_room: bool = false,
     parts: [connection.limits.batch_statements_max]?core.Cause = @splat(null),
     part_count: usize = 0,
     parts_warned: usize = 0,
@@ -166,7 +174,7 @@ pub const Link = struct {
 
     /// What the server has sent and the client has not got.
     fn waiting_bytes(self: *Link) usize {
-        if (self.options.tls == null) return self.server.output_len;
+        if (self.options.tls == null) return self.server.flushed_len;
         self.tls_server.flush();
         return self.tls_server.output_len;
     }
@@ -216,6 +224,8 @@ pub const Link = struct {
             switch (event.*) {
                 .started => self.has_started = true,
                 .rows => |rows| try self.take_rows(rows),
+                .room => |copy_room| try self.give_data(copy_room),
+                .data => |data| try self.take_data(data),
                 .part_ended => |ended| try self.take_part_end(&ended),
                 .ended => |ended| try self.take_end(&ended),
                 .closed => |closed| {
@@ -239,6 +249,47 @@ pub const Link = struct {
             _ = left.next() orelse break;
             self.rows_seen += 1;
         }
+    }
+
+    fn take_data(self: *Link, data: connection.Data) !void {
+        try testing.expect(self.ended < self.submitted);
+        try testing.expectEqual(0, self.connection.receive_buffer().len);
+        var left = data;
+        for (0..data.internal.messages.len) |_| {
+            _ = left.next() orelse break;
+            self.rows_seen += 1;
+        }
+    }
+
+    /// What the program gives to the COPY that is the request at `index`.
+    fn given_to(self: *const Link, index: usize) ?*const copy_fixtures.Given {
+        for (self.scenario.given) |*given| {
+            if (given.request == index) return given;
+        }
+        return null;
+    }
+
+    fn give_data(self: *Link, room: *connection.Room) !void {
+        // Nothing that the program gave before still waits.
+        try testing.expect(self.connection.output.is_empty());
+        try testing.expect(!self.has_no_room);
+        self.has_seen_room = !self.has_seen_room;
+        self.has_no_room = self.options.is_data_late and self.has_seen_room;
+        if (self.has_no_room) return;
+        const given = self.given_to(self.ended) orelse return error.UnexpectedRoom;
+        if (given.rows.len > 0) {
+            for (given.rows[self.given..]) |*row| {
+                if (!try copy_fixtures.put(room, &self.scenario.requests[self.ended], row)) break;
+                self.given += 1;
+            }
+            if (self.given < given.rows.len) return;
+        } else {
+            self.given += try room.write(given.bytes[self.given..]);
+            if (self.given < given.bytes.len) return;
+        }
+        if (given.end == .finish) return room.finish();
+        self.connection.refuse_data();
+        try testing.expectError(error.DataEnded, room.write("more"));
     }
 
     fn take_part_end(self: *Link, ended: *const connection.PartEnded) !void {
@@ -266,6 +317,9 @@ pub const Link = struct {
         };
         self.ended += 1;
         self.rows_seen = 0;
+        self.given = 0;
+        self.has_seen_room = false;
+        self.has_no_room = false;
         self.parts = @splat(null);
         self.part_count = 0;
         self.parts_warned = 0;
@@ -281,11 +335,17 @@ pub const Link = struct {
             if (self.options.spoils_before == index) self.connection.spoil();
             self.connection.submit(request);
             self.submitted += 1;
+            if (self.given_to(index)) |given| if (given.end == .stop_early) self.connection.refuse_data();
         }
     }
 
     /// Nothing moves, so the server waits for the time or for a cancel. Returns whether that was so.
     fn pass_time(self: *Link) bool {
+        if (self.connection.room.internal.phase == .paused) {
+            self.has_no_room = false;
+            self.connection.room.go_on();
+            return true;
+        }
         const until_ns = self.server.deadline() orelse return false;
         if (self.scenario.cancels) {
             self.server.cancel(self.now_ns);
@@ -363,6 +423,7 @@ pub const Link = struct {
             total += self.count(switch (part.statement) {
                 .declared => |statement| fixtures.statements[statement].sql,
                 .dynamic => |dynamic| dynamic.sql,
+                .copy => |copy| copy.sql,
             }, is_in_database);
         }
         var pieces = std.mem.tokenizeScalar(u8, request.script, ';');

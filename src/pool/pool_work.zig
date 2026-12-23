@@ -96,26 +96,30 @@ fn serve_transaction(state: *State, index: u8, owner: Index) void {
     slot.connection.submit(&state.memory.requests[owner].request);
 }
 
-/// The statements share one Sync. So when BEGIN or one of them fails, the server runs none of those behind it.
+/// The statements share one Sync. So when BEGIN or one of them fails, the server runs none of those behind it. A COPY
+/// has a Sync of its own, behind its data, so it goes out alone.
 fn submit_bundle(state: *State, index: u8, owner: Index) void {
     const slot = &state.memory.connections[index];
     const transaction = &state.memory.requests[owner].transaction;
     var requests: [connection_module.limits.batch_statements_max]Index = undefined;
     var count: usize = 0;
+    var is_copy = false;
     for (&requests, &slot.bundle_parts) |*request, *part| {
         request.* = transaction.waiting.first orelse break;
         const statement = &state.memory.requests[request.*];
+        if (count > 0 and (is_copy or statement.request.copy() != null)) break;
+        is_copy = statement.request.copy() != null;
         stop.leave_queue(state, statement);
         statement.phase = .sent;
         statement.connection = index;
         part.* = statement.parts[0];
         count += 1;
     }
-    start_running(slot, requests[0..count], true);
+    start_running(slot, requests[0..count], !is_copy);
     slot.bundle = .{
         .kind = .statements,
         .is_in_transaction = true,
-        .is_bundle = true,
+        .is_bundle = !is_copy,
         .begin = if (transaction.is_begun) null else transaction.begin,
         .parts = slot.bundle_parts[0..count],
     };
@@ -152,6 +156,8 @@ fn on_event(state: *State, index: u8, event: *const connection_module.Event) voi
     switch (event.*) {
         .started => connect.on_started(state, index),
         .rows => |*rows| on_rows(state, index, rows),
+        .room => |room| stash_event(state, index, slot_of_copy(state, index), .{ .room = room }),
+        .data => |*data| on_data(state, index, data),
         .part_ended => |*ended| on_part_ended(state, index, ended),
         .ended => |*ended| on_ended(state, index, ended),
         .closed => |*closed| connect.on_closed(state, index, closed),
@@ -173,11 +179,38 @@ fn on_rows(state: *State, index: u8, rows: *const connection_module.Rows) void {
             .statement = switch (running.parts[part].statement) {
                 .declared => |statement| &state.memory.statements[statement],
                 .dynamic => null,
+                .copy => unreachable,
             },
             .rows = rows.*,
         },
     };
-    slot.stash = .{ .request = request, .is_final = false, .order = state.next_order(), .event = .{ .handle = @enumFromInt(running.id), .token = running.token, .kind = .{ .rows = &slot.rows } } };
+    stash_event(state, index, request, .{ .rows = &slot.rows });
+}
+
+/// Keeps an event of a request that goes on until the program takes it.
+fn stash_event(state: *State, index: u8, request: Index, kind: Event.Kind) void {
+    const slot = &state.memory.connections[index];
+    const running = &state.memory.requests[request];
+    assert(slot.stash == null and running.phase == .sent);
+    slot.stash = .{ .request = request, .is_final = false, .order = state.next_order(), .event = .{ .handle = @enumFromInt(running.id), .token = running.token, .kind = kind } };
+}
+
+/// The COPY that the connection runs. Nothing else runs there.
+fn slot_of_copy(state: *State, index: u8) Index {
+    const slot = &state.memory.connections[index];
+    assert(slot.running_count == 1 and slot.ended_count == 0);
+    return slot.running[0];
+}
+
+fn on_data(state: *State, index: u8, data: *const connection_module.Data) void {
+    const slot = &state.memory.connections[index];
+    const request = slot_of_copy(state, index);
+    if (state.memory.requests[request].stop != null) {
+        state.memory.requests[request].has_lost_rows = true;
+        return;
+    }
+    slot.data = data.*;
+    stash_event(state, index, request, .{ .data = &slot.data });
 }
 
 fn on_part_ended(state: *State, index: u8, ended: *const connection_module.PartEnded) void {
@@ -228,7 +261,8 @@ fn end_running(state: *State, index: u8, ended: *const connection_module.Ended) 
     slot.ended_count = 0;
     retire_standby(state, slot, ended);
     if (failed < running.len) give_end(state, index, running[failed], kind_of(&state.memory.requests[running[failed]], ended));
-    if (slot.is_bundle) if (ended.cause) |cause| end_bundle(state, slot, running, failed, cause, ended.outcome);
+    // A COPY of a transaction is no bundle, but the statements behind it end with it too.
+    if (slot.is_bundle or slot.transaction != null) if (ended.cause) |cause| end_bundle(state, slot, running, failed, cause, ended.outcome);
 }
 
 /// The other statements of a bundle end when one of them fails, or the connection.

@@ -112,12 +112,12 @@ pub const TlsServer = struct {
     /// Seals what the server behind this one has sent.
     pub fn flush(self: *TlsServer) void {
         if (self.phase != .open) return;
-        if (self.server.output_len > 0) {
+        if (self.server.flushed_len > 0) {
             const room = self.output[self.output_len..];
             const messages = self.server.take_output(room[tls.plaintext_offset..]);
             var key_update: [tls.key_update_record_len]u8 = undefined;
             const sealed = self.session.seal(room, messages.len, &key_update) catch unreachable;
-            assert(sealed.side.len == 0 and self.server.output_len == 0);
+            assert(sealed.side.len == 0 and self.server.flushed_len == 0);
             self.output_len += sealed.records.len;
         }
         if (self.server.phase != .ended) return;

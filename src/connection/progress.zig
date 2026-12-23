@@ -6,6 +6,7 @@ const assert = std.debug.assert;
 const core = @import("core");
 const wire = @import("wire");
 const limits = @import("limits.zig");
+const progress_copy = @import("progress_copy.zig");
 const Cause = core.Cause;
 const Kind = @import("request.zig").Kind;
 const Outcome = core.Outcome;
@@ -31,6 +32,8 @@ pub const Received = union(enum) {
     copy_in,
     copy_out,
     copy_data,
+    /// Data of a COPY that is longer than the connection keeps whole.
+    long_copy_data,
     copy_done,
     /// The server sent an ERROR, so the transaction ends without a commit.
     failure: enum { aborted_transaction, other },
@@ -50,8 +53,12 @@ pub const Step = union(enum) {
     prepared: u8,
     /// Each statement is prepared, so the request can run.
     run,
-    /// The server waits for the data of a COPY.
+    /// The server waits for the data of a COPY, and gets none.
     refuse_copy,
+    /// The server waits for the data of a COPY, and the program gives it.
+    take_data,
+    /// The data of a COPY is for the program.
+    data,
     /// A statement of a bundle ran, and its transaction goes on.
     part_ended: PartEnd,
     ended: End,
@@ -89,14 +96,18 @@ pub const Expects = enum {
     parse,
     parameters,
     columns,
+    copy_parse,
     bind,
     result,
+    /// The end of the data that the program gives.
+    client_data,
     /// The error that follows a refused COPY.
     copy_failure,
     ready,
 };
 
 pub const Error = error{Unexpected};
+pub const Copy = progress_copy.Copy;
 
 pub const Progress = struct {
     kind: Kind,
@@ -116,7 +127,13 @@ pub const Progress = struct {
     /// The parts whose SQL is known only at run time. They are described while they run.
     dynamic: Parts,
     are_parameters_right: bool = true,
+    copy: Copy = .none,
+    /// The server sends the data of a COPY.
     is_copying: bool = false,
+    /// The data of the request's own COPY has ended, or the server sends it.
+    has_copied: bool = false,
+    /// The program stopped its COPY before the server asked for the data.
+    is_data_unwanted: bool = false,
     /// The server has said what a command did.
     has_result: bool = false,
     has_error: bool = false,
@@ -133,12 +150,14 @@ pub const Progress = struct {
         part_count: u8 = 0,
         unprepared: Parts = .initEmpty(),
         dynamic: Parts = .initEmpty(),
+        copy: Copy = .none,
     };
 
     pub fn init(options: *const Options) Progress {
         assert(options.part_count <= limits.batch_statements_max);
         assert((options.kind == .statements) == (options.part_count > 0));
         assert(options.unprepared.intersectWith(options.dynamic).count() == 0);
+        assert(options.copy == .none or options.part_count == 1);
         var self: Progress = .{
             .kind = options.kind,
             .is_in_transaction = options.is_in_transaction,
@@ -150,6 +169,7 @@ pub const Progress = struct {
             .part_count = options.part_count,
             .unprepared = options.unprepared,
             .dynamic = options.dynamic,
+            .copy = options.copy,
         };
         self.expects = if (options.begins) .begin_parse else self.first();
         assert(self.is_valid());
@@ -162,6 +182,7 @@ pub const Progress = struct {
         if (self.part > self.part_count or self.part_count > limits.batch_statements_max) return false;
         if ((self.kind == .statements) != (self.part_count > 0) or !self.are_flags_valid()) return false;
         if (self.is_bundle and (self.kind != .statements or !self.is_in_transaction)) return false;
+        if (!progress_copy.is_valid(self)) return false;
         if (self.kind != .statements) return self.is_simple_valid();
         if (!self.are_parts_valid() or !self.is_begin_valid()) return false;
         return if (self.stage == .describing) self.is_describing_valid() else self.is_running_valid();
@@ -169,7 +190,7 @@ pub const Progress = struct {
 
     fn are_flags_valid(self: *const Progress) bool {
         if (self.has_error and (self.expects != .ready or self.cause == null)) return false;
-        if (self.is_copying and (self.expects != .result or self.cause == null)) return false;
+        if (self.is_copying and (self.expects != .result or (self.cause == null and self.copy == .none))) return false;
         if (self.has_result) return self.stage == .running;
         return !self.has_commit and !self.has_rollback;
     }
@@ -197,7 +218,7 @@ pub const Progress = struct {
         return switch (self.expects) {
             .begin_parse, .begin_bind, .begin_complete, .close, .parse, .parameters, .columns => is_left,
             .ready => self.has_error or self.unprepared.count() == 0,
-            .bind, .result, .copy_failure => false,
+            .copy_parse, .bind, .result, .client_data, .copy_failure => false,
         };
     }
 
@@ -206,7 +227,8 @@ pub const Progress = struct {
         const is_part = self.part < self.part_count;
         return switch (self.expects) {
             .begin_parse, .begin_bind, .begin_complete => self.part == 0,
-            .parse, .parameters, .columns => is_part and self.dynamic.isSet(self.part),
+            .parse, .parameters, .columns => is_part and (self.dynamic.isSet(self.part) or self.copy == .load),
+            .copy_parse, .client_data => is_part and self.copy != .none,
             .bind, .result, .copy_failure => is_part,
             .ready => self.has_error or !is_part,
             .close => false,
@@ -232,7 +254,11 @@ pub const Progress = struct {
         assert(self.is_valid());
         switch (message) {
             .close_complete => return self.follow(.close, .parse),
-            .parse_complete => return if (self.expects == .begin_parse) self.follow(.begin_parse, .begin_bind) else self.follow(.parse, .parameters),
+            .parse_complete => return switch (self.expects) {
+                .begin_parse => self.follow(.begin_parse, .begin_bind),
+                .copy_parse => self.follow(.copy_parse, .bind),
+                else => self.follow(.parse, .parameters),
+            },
             .bind_complete => return if (self.expects == .begin_bind) self.follow(.begin_bind, .begin_complete) else self.follow(.bind, .result),
             .parameters => |are_right| {
                 self.are_parameters_right = are_right;
@@ -243,7 +269,7 @@ pub const Progress = struct {
             .complete => |complete| return self.on_complete(complete.command, complete.rows),
             .empty_query => return self.on_complete(.other, 0),
             .copy_in, .copy_out => return self.on_copy(message == .copy_in),
-            .copy_data => return if (self.is_copying) .go_on else error.Unexpected,
+            .copy_data, .long_copy_data => return progress_copy.on_data(self, message == .copy_data),
             .copy_done => {
                 if (!self.is_copying) return error.Unexpected;
                 self.is_copying = false;
@@ -282,13 +308,15 @@ pub const Progress = struct {
 
     fn start_of_part(self: *const Progress, part: u8) Expects {
         if (part == self.part_count) return .ready;
-        return if (self.dynamic.isSet(part)) .parse else .bind;
+        if (self.copy == .stream) return .copy_parse;
+        return if (self.dynamic.isSet(part) or self.copy == .load) .parse else .bind;
     }
 
     fn on_columns(self: *Progress, are_right: bool) Error!Step {
         // A script describes the rows of each SELECT, and the program gets none of them.
         if (self.kind == .script and self.expects == .result and !self.is_copying) return .go_on;
         if (self.expects != .columns) return error.Unexpected;
+        if (self.copy == .load) return progress_copy.on_columns(self, are_right and self.are_parameters_right);
         if (self.stage == .running) return self.follow(.columns, .bind);
         const part = self.part;
         self.unprepared.unset(part);
@@ -301,7 +329,7 @@ pub const Progress = struct {
     }
 
     fn on_row(self: *Progress, is_kept: bool) Error!Step {
-        if (self.expects != .result or self.is_copying) return error.Unexpected;
+        if (self.expects != .result or self.is_copying or self.copy != .none) return error.Unexpected;
         switch (self.kind) {
             .script => return .go_on,
             .statements => {},
@@ -317,7 +345,7 @@ pub const Progress = struct {
             self.expects = self.first();
             return .go_on;
         }
-        if (self.expects != .result or self.is_copying) return error.Unexpected;
+        if (self.expects != .result or self.is_copying or progress_copy.lacks_data(self)) return error.Unexpected;
         self.has_result = true;
         self.has_commit = self.has_commit or command == .commit;
         self.has_rollback = self.has_rollback or command == .rollback;
@@ -354,6 +382,7 @@ pub const Progress = struct {
     fn on_copy(self: *Progress, is_from_client: bool) Error!Step {
         if (self.expects != .result or self.is_copying) return error.Unexpected;
         if (self.kind != .statements and self.kind != .script) return error.Unexpected;
+        if (self.copy != .none) return progress_copy.start(self, is_from_client);
         if (is_from_client) {
             self.expects = .copy_failure;
             return .refuse_copy;
@@ -365,8 +394,8 @@ pub const Progress = struct {
 
     /// After an error the server drops what is left of the request, and then it is ready.
     fn on_failure(self: *Progress, cause: Cause) Step {
-        // The first error is the one that ended the transaction.
-        if (!self.has_error) self.cause = cause;
+        // The first error is the one that ended the transaction. Wrong types can come before it, and they say more.
+        if (!self.has_error and self.cause != .type_mismatch) self.cause = cause;
         self.has_error = true;
         self.is_copying = false;
         self.expects = .ready;

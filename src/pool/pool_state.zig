@@ -226,6 +226,10 @@ pub const State = struct {
     fn has_stash(self: *State, index: u8) bool {
         if (!self.awake.isSet(index)) return false;
         const slot = &self.memory.connections[index];
+        // A connection that closes takes its room back.
+        if (slot.stash) |*stash| if (stash.event.kind == .room and !slot.connection.room.is_given()) {
+            slot.stash = null;
+        };
         if (slot.stash == null) work.advance(self, index);
         if (slot.stash == null) self.awake.unset(index);
         return slot.stash != null;
@@ -253,7 +257,12 @@ pub const State = struct {
                 slot.stash = null;
                 if (stash.is_final) return self.free_taken(stash.request);
                 const request = &self.memory.requests[stash.request];
-                if (request.flow == .manual and request.stop == null and !slot.wants_more and !self.is_closing) slot.paused_by = stash.request;
+                const waits = request.flow == .manual and !slot.wants_more;
+                if (stash.event.kind == .room) {
+                    slot.release_room(waits);
+                } else if (waits and request.stop == null and !self.is_closing) {
+                    slot.paused_by = stash.request;
+                }
                 slot.wants_more = false;
             },
         }

@@ -39,7 +39,10 @@ pub const Request = union(enum) {
     close_statement: []const u8,
     execute,
     sync,
+    flush,
     terminate,
+    copy_data: []const u8,
+    copy_done,
     copy_fail: []const u8,
 
     pub const Parse = struct { name: []const u8, sql: []const u8 };
@@ -99,7 +102,10 @@ pub fn parse_request(message: []const u8) Error!Request {
         'C' => .{ .close_statement = try parse_statement_name(&reader) },
         'E' => try parse_execute(&reader),
         'S' => .sync,
+        'H' => .flush,
         'X' => .terminate,
+        'd' => .{ .copy_data = try reader.take(reader.rest().len) },
+        'c' => .copy_done,
         'f' => .{ .copy_fail = try reader.string() },
         else => return error.Malformed,
     };
@@ -202,6 +208,9 @@ test "each request of wire reads as itself" {
     try testing.expectEqualStrings("s1", (try write_and_parse(&buffer, wire.client.describe_statement, .{"s1"})).describe_statement);
     try testing.expectEqualStrings("s1", (try write_and_parse(&buffer, wire.client.close_statement, .{"s1"})).close_statement);
     try testing.expectEqualStrings("SELECT 1", (try write_and_parse(&buffer, wire.client.query, .{"SELECT 1"})).query);
+    try testing.expectEqualStrings("\x00a", (try write_and_parse(&buffer, wire.client.copy_data, .{"\x00a"})).copy_data);
+    try testing.expectEqual(Request.copy_done, try write_and_parse(&buffer, wire.client.copy_done, .{}));
+    try testing.expectEqual(Request.flush, try write_and_parse(&buffer, wire.client.flush, .{}));
     try testing.expectEqualStrings("no", (try write_and_parse(&buffer, wire.client.copy_fail, .{"no"})).copy_fail);
     try testing.expectEqual(Request.execute, try write_and_parse(&buffer, wire.client.execute, .{}));
     try testing.expectEqual(Request.sync, try write_and_parse(&buffer, wire.client.sync, .{}));

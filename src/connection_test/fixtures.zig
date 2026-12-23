@@ -5,6 +5,7 @@ const connection = @import("connection");
 const core = @import("core");
 const sim = @import("sim");
 const value = @import("value");
+const copy_fixtures = @import("copy_fixtures.zig");
 const Answer = sim.Answer;
 const Part = connection.Part;
 const Request = connection.Request;
@@ -33,6 +34,16 @@ pub const Scenario = struct {
     /// Whether the test cancels each wait of the server, or lets the time pass.
     cancels: bool = false,
     is_session_lost: bool = false,
+    /// The data of each COPY from the client.
+    given: []const copy_fixtures.Given = &.{},
+
+    /// Whether the program asks for a COPY as one.
+    pub fn is_copy(self: *const Scenario) bool {
+        for (self.requests) |*request| {
+            if (request.copy() != null) return true;
+        }
+        return false;
+    }
 };
 
 const minute_ns: u64 = 60_000_000_000;
@@ -90,7 +101,9 @@ fn unique_violation(stage: sim.script.Stage) sim.script.Failure {
 
 const insert_long = "INSERT f INTO a_table_with_a_longer_name";
 
-pub const answers = [_]Answer{
+pub const answers = statement_answers ++ copy_fixtures.answers;
+
+const statement_answers = [_]Answer{
     .{ .sql = "INSERT a", .parameter_type_ids = &.{int8_id}, .parameters = parameter_one.bytes, .tag = "INSERT 0 1", .writes = true },
     .{ .sql = "INSERT b", .tag = "INSERT 0 1", .writes = true },
     .{ .sql = "INSERT c", .tag = "INSERT 0 1", .writes = true, .standby_ns = minute_ns },
@@ -132,9 +145,9 @@ pub const answers = [_]Answer{
 };
 
 /// A standby refuses it.
-const begin_serializable = "BEGIN ISOLATION LEVEL SERIALIZABLE";
+pub const begin_serializable = "BEGIN ISOLATION LEVEL SERIALIZABLE";
 
-fn declared(comptime statement: Declared) Part {
+pub fn declared(comptime statement: Declared) Part {
     const index = @intFromEnum(statement);
     const has_parameter = statements[index].parameters.len > 0;
     return .{ .statement = .{ .declared = index }, .parameters = if (has_parameter) parameter_one else .{} };
@@ -144,15 +157,15 @@ fn dynamic(comptime sql: []const u8) Part {
     return .{ .statement = .{ .dynamic = .{ .sql = sql, .type_ids = &.{} } } };
 }
 
-fn alone(comptime parts: []const Part) Request {
+pub fn alone(comptime parts: []const Part) Request {
     return .{ .kind = .statements, .parts = parts };
 }
 
-fn begins(comptime parts: []const Part) Request {
+pub fn begins(comptime parts: []const Part) Request {
     return .{ .kind = .statements, .is_in_transaction = true, .begin = "BEGIN", .parts = parts };
 }
 
-fn within(comptime parts: []const Part) Request {
+pub fn within(comptime parts: []const Part) Request {
     return .{ .kind = .statements, .is_in_transaction = true, .parts = parts };
 }
 
@@ -165,27 +178,29 @@ fn script(comptime sql: []const u8) Request {
     return .{ .kind = .script, .script = sql };
 }
 
-const commit: Request = .{ .kind = .commit, .is_in_transaction = true };
+pub const commit: Request = .{ .kind = .commit, .is_in_transaction = true };
 const rollback: Request = .{ .kind = .rollback, .is_in_transaction = true };
 const probe: Request = .{ .kind = .probe };
 
-const inserted: Expected = .{ .outcome = .committed, .rows = 1 };
+pub const inserted: Expected = .{ .outcome = .committed, .rows = 1 };
 const selected: Expected = .{ .outcome = .committed, .rows = 2, .rows_seen = 2 };
-const inserted_in_transaction: Expected = .{ .outcome = .in_transaction, .rows = 1 };
-const committed: Expected = .{ .outcome = .committed };
+pub const inserted_in_transaction: Expected = .{ .outcome = .in_transaction, .rows = 1 };
+pub const committed: Expected = .{ .outcome = .committed };
 const not_committed: Expected = .{ .outcome = .not_committed };
 const selected_in_transaction: Expected = .{ .outcome = .in_transaction, .rows = 2, .rows_seen = 2 };
 const mismatched: Expected = .{ .cause = .type_mismatch, .outcome = .not_committed };
 const violated: Expected = .{ .cause = .server, .outcome = .not_committed, .sqlstate = .unique_violation };
 const violated_later: Expected = .{ .cause = .server, .outcome = .not_committed, .rows = 1, .sqlstate = .unique_violation };
 /// The connection did not send it, or sent a rollback for it.
-const aborted_unsent: Expected = .{ .cause = .transaction_aborted, .outcome = .not_committed };
-const refused_begin: Expected = .{ .cause = .server, .outcome = .not_committed, .sqlstate = .feature_not_supported };
+pub const aborted_unsent: Expected = .{ .cause = .transaction_aborted, .outcome = .not_committed };
+pub const refused_begin: Expected = .{ .cause = .server, .outcome = .not_committed, .sqlstate = .feature_not_supported };
 /// The server warns when it has no transaction.
-const void_commit: Expected = .{ .cause = .transaction_aborted, .outcome = .not_committed, .warning = core.SqlState.from_text("25P01").? };
+pub const void_commit: Expected = .{ .cause = .transaction_aborted, .outcome = .not_committed, .warning = core.SqlState.from_text("25P01").? };
 const aborted: Expected = .{ .cause = .transaction_aborted, .outcome = .not_committed, .sqlstate = .in_failed_sql_transaction };
 
-pub const scenarios = [_]Scenario{
+pub const scenarios = statement_scenarios ++ copy_fixtures.scenarios;
+
+const statement_scenarios = [_]Scenario{
     .{
         .name = "a statement, at its first use and at its second",
         .requests = &.{ alone(&.{declared(.select_items)}), alone(&.{declared(.select_items)}), alone(&.{declared(.insert_a)}) },

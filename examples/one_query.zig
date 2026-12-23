@@ -39,6 +39,8 @@ pub fn main(init: std.process.Init) !void {
             // A request that found no connection says `deadline`. This says why there was none.
             if (client.status().last_failure) |connect| std.debug.print("no connection: {t}\n", .{connect.cause});
         },
+        // Only a COPY has these.
+        .room, .data => unreachable,
     };
     try client.finish();
 }

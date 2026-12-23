@@ -5,11 +5,13 @@ const value = @import("value");
 const wire = @import("wire");
 const progress_module = @import("progress.zig");
 const connection_module = @import("connection.zig");
+const connection_copy = @import("connection_copy.zig");
 const connection_tls = @import("connection_tls.zig");
 const send = @import("connection_send.zig");
 const Connection = connection_module.Connection;
 const Event = connection_module.Event;
 const Message = wire.Message;
+const Pending = connection_module.Pending;
 const Received = progress_module.Received;
 
 /// The next event of the messages that have arrived. Null says that the next message is not whole, or that
@@ -58,7 +60,7 @@ fn drop_long_row(self: *Connection) bool {
 fn start_long_row(self: *Connection, long: *const wire.frame.TooLong) void {
     const message: Received = switch (long.tag) {
         .data_row => .long_row,
-        .copy_data => .copy_data,
+        .copy_data => .long_copy_data,
         else => return self.close(.protocol),
     };
     if (self.phase != .ready or self.queue_count == 0) return self.close(.protocol);
@@ -121,6 +123,9 @@ fn on_error(self: *Connection, report: *const wire.report.Report) ?*const Event 
     forget_statements(self, report);
     const kind: @FieldType(Received, "failure") = if (report.state == .in_failed_sql_transaction) .aborted_transaction else .other;
     _ = progress.receive(.{ .failure = kind }) catch return violate(self);
+    // The server takes no more data, and it waits for the Sync of a COPY.
+    self.room.end();
+    if (progress.copy != .none) send.fill(self);
     return null;
 }
 
@@ -138,7 +143,7 @@ fn forget_statements(self: *Connection, report: *const wire.report.Report) void 
     if (report.state != .invalid_sql_statement_name and report.state != .feature_not_supported) return;
     for (self.queue[0].request.parts) |*part| switch (part.statement) {
         .declared => |statement| self.prepared.unset(statement),
-        .dynamic => {},
+        .dynamic, .copy => {},
     };
 }
 
@@ -147,36 +152,48 @@ fn on_request(self: *Connection, message: *const Message) ?*const Event {
     const received = received_of(self, message) orelse return violate(self);
     const pending = &self.queue[0];
     const step = pending.progress.receive(received) catch return violate(self);
+    // The Sync of a COPY goes out as soon as the server says that it takes no data.
+    if (pending.progress.copy != .none) send.fill(self);
     switch (step) {
         .go_on => return null,
         .row => return collect_rows(self),
+        .data => return collect_data(self),
+        .take_data => connection_copy.start(self, pending),
         .prepared => |part| self.prepared.set(pending.request.parts[part].statement.declared),
         .run => {
             pending.cursor.run();
             send.fill(self);
         },
-        .refuse_copy => {
-            const is_statement = pending.request.kind == .statements;
-            self.copy_refusal = if (is_statement and pending.cursor.is_whole()) .with_sync else .alone;
-            // What is left of the request goes out behind the refusal. The server drops it, up to its Sync.
-            send.fill(self);
-        },
+        .refuse_copy => refuse_copy(self, pending),
         .part_ended => |end| return self.give(.{ .part_ended = .{ .part = end.part, .cause = end.cause, .rows = end.rows, .warning = self.take_warning() } }),
-        .ended => |end| {
-            // The server has no error to say that the transaction must not commit.
-            if (end.cause == .type_mismatch) self.spoil();
-            if (pending.request.kind == .statements and !end.is_transaction_open) {
-                self.lacks_transaction = true;
-                self.spoil();
-            }
-            const event = self.give(.{ .ended = self.pop(&end) });
-            if (!end.is_session_usable) self.close(.unusable);
-            // The next request can wait for this one, whose statements could not be described.
-            send.fill(self);
-            return event;
-        },
+        .ended => |end| return end_request(self, &end),
     }
     return null;
+}
+
+fn refuse_copy(self: *Connection, pending: *Pending) void {
+    if (pending.request.copy() != null) {
+        pending.cursor.answer_copy(.copy_fail);
+    } else {
+        const is_statement = pending.request.kind == .statements;
+        self.copy_refusal = if (is_statement and pending.cursor.is_whole()) .with_sync else .alone;
+    }
+    // What is left of the request goes out behind the refusal. The server drops it, up to its Sync.
+    send.fill(self);
+}
+
+fn end_request(self: *Connection, end: *const progress_module.End) *const Event {
+    // The server has no error to say that the transaction must not commit.
+    if (end.cause == .type_mismatch) self.spoil();
+    if (self.queue[0].request.kind == .statements and !end.is_transaction_open) {
+        self.lacks_transaction = true;
+        self.spoil();
+    }
+    const event = self.give(.{ .ended = self.pop(end) });
+    if (!end.is_session_usable) self.close(.unusable);
+    // The next request can wait for this one, whose statements could not be described.
+    send.fill(self);
+    return event;
 }
 
 /// What a message means to the state of a request, or null when no request can get it.
@@ -192,7 +209,7 @@ fn received_of(self: *Connection, message: *const Message) ?Received {
         .data_row => |*row| if (row.column_count == columns_expected(self) or pending.request.kind == .script) .row else null,
         .command_complete => |*tag| .{ .complete = .{ .command = command_of(tag.text), .rows = tag.rows } },
         .empty_query_response => .empty_query,
-        .copy_in_response => .copy_in,
+        .copy_in_response => |*copy| if (is_copy_right(self, copy)) .copy_in else null,
         .copy_out_response => .copy_out,
         .copy_data => .copy_data,
         .copy_done => .copy_done,
@@ -216,6 +233,7 @@ fn description_of(self: *const Connection) ?*const value.Description {
     return switch (parts[pending.progress.part].statement) {
         .declared => |index| &self.statements[index],
         .dynamic => null,
+        .copy => |*copy| copy.check,
     };
 }
 
@@ -240,6 +258,13 @@ fn are_columns_right(self: *Connection, described: *const wire.description.RowDe
         if (!column.accepts(columns.take().type_id)) return false;
     }
     return true;
+}
+
+/// A load is in the binary format, with a field for each column that the program has.
+fn is_copy_right(self: *const Connection, copy: *const wire.copy.CopyStart) bool {
+    const own = self.queue[0].request.copy() orelse return true;
+    const check = own.check orelse return true;
+    return copy.format == .binary and copy.column_count == check.columns.len;
 }
 
 fn columns_expected(self: *const Connection) usize {
@@ -274,4 +299,34 @@ fn row_len(messages: []const u8, body_bytes_max: usize, columns: usize) ?usize {
     if (found != .frame or found.frame.tag != .data_row) return null;
     const row = wire.row.Row.parse(found.frame.body) catch return null;
     return if (row.column_count == columns) found.frame.bytes() else null;
+}
+
+/// The data of a COPY that has arrived whole, from the message at the start of the input on.
+fn collect_data(self: *Connection) *const Event {
+    const messages = self.input.messages();
+    var len: usize = 0;
+    // Each pass takes the header of a message at least.
+    for (0..messages.len / wire.constants.header_bytes + 1) |_| {
+        const found = wire.frame.next(messages[len..], self.input.body_bytes_max()) catch break;
+        if (found != .frame or found.frame.tag != .copy_data) break;
+        len += found.frame.bytes();
+    }
+    assert(len > 0 and len <= messages.len);
+    self.rows_bytes = len;
+    return self.give(.{ .data = .{ .internal = .{ .messages = messages[0..len] } } });
+}
+
+test "a load goes on only in the binary format, with each of its columns" {
+    const Load = value.Load("items", struct { id: i64, name: []const u8 });
+    const parts = [_]connection_module.Part{.{ .statement = .{ .copy = .{ .sql = Load.sql, .check = &Load.check } } }};
+    var connection: Connection = undefined;
+    connection.queue[0].request = &.{ .kind = .statements, .parts = &parts };
+    const starts = [_]struct { wire.copy.CopyStart, ?Received }{
+        .{ .{ .format = .binary, .column_count = 2 }, .copy_in },
+        .{ .{ .format = .text, .column_count = 2 }, null },
+        .{ .{ .format = .binary, .column_count = 1 }, null },
+    };
+    for (&starts) |*start| {
+        try std.testing.expectEqual(start[1], received_of(&connection, &.{ .copy_in_response = start[0] }));
+    }
 }

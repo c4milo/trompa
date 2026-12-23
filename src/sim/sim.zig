@@ -9,6 +9,7 @@ pub const random = @import("random.zig");
 pub const script = @import("script.zig");
 pub const server_message = @import("server_message.zig");
 pub const server = @import("server.zig");
+pub const server_copy = @import("server_copy.zig");
 pub const server_login = @import("server_login.zig");
 pub const session = @import("session.zig");
 pub const stream = @import("stream.zig");
@@ -29,6 +30,7 @@ test {
     _ = client_message;
     _ = server_message;
     _ = server;
+    _ = server_copy;
     _ = server_login;
     _ = stream;
     _ = @import("server_run.zig");

@@ -349,7 +349,7 @@ pub const Network = struct {
         const process_id = session.server.cancel_request.?;
         for (&self.sessions) |*target| {
             if (!target.is_used or target.process_id != process_id) continue;
-            if (target.server.work.wait == null) return;
+            if (target.server.work.wait == null and target.server.phase != .copying) return;
             self.cancels += 1;
             if (self.watcher) |*watcher| try watcher.on_cancel(watcher.context, &target.server, self.now_ns);
             return target.cancel(self.now_ns);

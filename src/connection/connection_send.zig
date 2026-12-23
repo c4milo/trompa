@@ -4,6 +4,7 @@ const core = @import("core");
 const wire = @import("wire");
 const connection_module = @import("connection.zig");
 const progress = @import("progress.zig");
+const progress_copy = @import("progress_copy.zig");
 const Connection = connection_module.Connection;
 const Pending = connection_module.Pending;
 const Request = @import("request.zig").Request;
@@ -27,7 +28,8 @@ fn write_all(self: *Connection, writer: *core.Writer) core.Writer.Error!void {
         if (is_unwanted(self, pending) or waits_for_begin(self, index)) return;
         if (!pending.has_started) pending.* = plan(self, pending.request);
         pending.has_started = true;
-        try pending.cursor.write(writer, pending.request, self.statements);
+        const is_sync_safe = pending.request.copy() != null and progress_copy.is_sync_safe(&pending.progress);
+        try pending.cursor.write(writer, pending.request, self.statements, is_sync_safe);
         if (!pending.cursor.is_whole()) return;
         pending.end_at = self.output.place(writer);
         self.written_count += 1;
@@ -59,6 +61,7 @@ pub fn plan(self: *const Connection, request: *const Request) Pending {
             if (!self.prepared.isSet(statement)) unprepared.set(index);
         },
         .dynamic => dynamic.set(index),
+        .copy => {},
     };
     return .{
         .request = request,
@@ -70,6 +73,7 @@ pub fn plan(self: *const Connection, request: *const Request) Pending {
             .part_count = @intCast(request.parts.len),
             .unprepared = unprepared,
             .dynamic = dynamic,
+            .copy = if (request.copy()) |copy| if (copy.check == null) .stream else .load else .none,
         }),
         .cursor = .init(request, unprepared, self.is_spoiled and request.kind == .commit),
     };

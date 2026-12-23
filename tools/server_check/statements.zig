@@ -2,7 +2,7 @@
 const trompa = @import("trompa");
 const type_checks = @import("type_checks.zig");
 
-pub const all = type_checks.statements ++ [_]type{ InsertItem, InsertLater, Sleep, Numbers, LongRow, Backend, Session, HasItem, Copy, SleepAtCommit, IsWaiting, Sessions };
+pub const all = type_checks.statements ++ [_]type{ InsertItem, InsertLater, Sleep, Numbers, LongRow, Backend, Session, HasItem, Copy, SleepAtCommit, IsWaiting, Sessions, CountLoaded, SumLoaded, IsEachType };
 
 /// `item` has a primary key that is checked at once.
 pub const InsertItem = trompa.Statement("INSERT INTO item (id) VALUES ($1)", struct { id: i64 }, struct {});
@@ -23,6 +23,10 @@ pub const HasItem = trompa.Statement("SELECT EXISTS (SELECT FROM item WHERE id =
 /// Whether another session waits for what `event` names.
 pub const IsWaiting = trompa.Statement("SELECT EXISTS (SELECT FROM pg_stat_activity WHERE wait_event = $1 AND pid <> pg_backend_pid()) AS value", struct { event: []const u8 }, struct { value: bool });
 pub const Copy = trompa.Statement("COPY item TO STDOUT", struct {}, struct {});
+pub const CountLoaded = trompa.Statement("SELECT count(*) AS value FROM loaded", struct {}, struct { value: i64 });
+pub const SumLoaded = trompa.Statement("SELECT coalesce(sum(id), 0)::int8 AS value FROM loaded", struct {}, struct { value: i64 });
+/// Whether the server has this text for the columns of a row that are not null.
+pub const IsEachType = trompa.Statement("SELECT concat_ws('|', id, \"a bool\", n4, o, f4, f8, n, t, b, u, d, c, ts, tz, i, a, j, jb, m, ns, ts2) = $2 AS value FROM each_type WHERE id = $1", struct { id: i16, text: []const u8 }, struct { value: bool });
 
 /// What a new database gets first.
 pub const tables =
@@ -31,4 +35,11 @@ pub const tables =
     \\CREATE TABLE slow (id int8);
     \\CREATE FUNCTION sleep_at_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(60); RETURN NULL; END $$;
     \\CREATE CONSTRAINT TRIGGER slow_commit AFTER INSERT ON slow DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION sleep_at_commit();
+    \\CREATE TABLE loaded (id int8 PRIMARY KEY, name text, at timestamptz);
+    \\CREATE TYPE feeling AS ENUM ('sad', 'ok');
+    \\CREATE TABLE each_type (id int2, "a bool" bool, n4 int4, o oid, f4 float4, f8 float8, n numeric, t text, b bytea, u uuid, d date, c time,
+    \\  ts timestamp, tz timestamptz, i interval, a inet, j json, jb jsonb, m feeling, ns int8[], ts2 text[]);
+    \\CREATE TABLE refusing (id int8);
+    \\CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no rows today'; END $$;
+    \\CREATE TRIGGER refusing_rows BEFORE INSERT ON refusing FOR EACH STATEMENT EXECUTE FUNCTION refuse();
 ;

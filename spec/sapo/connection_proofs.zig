@@ -5,7 +5,9 @@ const std = @import("std");
 const sapo = @import("sapo");
 const core = @import("core");
 const wire = @import("wire");
-const progress_module = @import("connection").progress;
+const connection = @import("connection");
+const progress_copy = connection.progress_copy;
+const progress_module = connection.progress;
 const Progress = progress_module.Progress;
 const Received = progress_module.Received;
 const Sent = progress_module.Sent;
@@ -43,6 +45,8 @@ pub fn proof_a_new_request_is_valid() void {
     sapo.assume(!options.begins or (options.kind == .statements and options.is_in_transaction));
     sapo.assume(!options.is_bundle or (options.kind == .statements and options.is_in_transaction));
     sapo.assume(options.kind == .statements or options.is_in_transaction == (options.kind == .commit or options.kind == .rollback));
+    const is_alone = options.part_count == 1 and !options.is_bundle and both.count() == 0;
+    sapo.assume(options.copy == .none or (options.kind == .statements and is_alone));
     const progress: Progress = .init(&options);
     sapo.assert(progress.is_valid(), "a new request is valid");
 }
@@ -105,4 +109,35 @@ pub fn proof_nothing_but_the_end_follows_an_error() void {
     const step = progress.receive(message) catch return;
     sapo.assert(message == .ready or message == .failure, "no other message is taken");
     sapo.assert(step == .ended or message == .failure, "the request ends");
+}
+
+/// The program gives data only to a COPY that it asked for, whose types are right, and that it did not stop. It does so
+/// once.
+pub fn proof_data_goes_only_to_a_copy_of_the_program() void {
+    var progress = any_valid();
+    const has_copied = progress.has_copied;
+    const message = sapo.any(Received);
+    const step = progress.receive(message) catch return;
+    if (step != .take_data) return;
+    sapo.assert(message == .copy_in and progress.copy != .none, "the server asked for the data of a COPY");
+    sapo.assert(progress.cause == null and !progress.has_error, "nothing is wrong before the first row");
+    sapo.assert(!progress.is_data_unwanted and !has_copied, "the program still has its data to give");
+    sapo.assert(!progress_copy.is_sync_safe(&progress), "a Sync here could be lost");
+}
+
+pub fn proof_the_program_keeps_a_copy_valid() void {
+    var progress = any_valid();
+    if (progress.expects == .client_data and sapo.any(bool)) progress_copy.finish(&progress) else _ = progress_copy.refuse(&progress);
+    sapo.assert(progress.is_valid(), "the end of the data and a stop keep the request valid");
+}
+
+/// A COPY that the program stopped before the end of its data takes none of it, whatever the server says next.
+pub fn proof_a_stopped_copy_takes_no_data() void {
+    var progress = any_valid();
+    sapo.assume(progress.copy != .none and !progress.has_copied);
+    const is_refusal_due = progress_copy.refuse(&progress);
+    sapo.assert(is_refusal_due or progress.is_data_unwanted, "the refusal goes out now, or once the server asks");
+    const step = progress.receive(sapo.any(Received)) catch return;
+    sapo.assert(step != .take_data, "no data goes out");
+    sapo.assert(!progress.has_copied or progress.is_copying, "the server has no end of the data");
 }

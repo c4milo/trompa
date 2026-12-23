@@ -365,7 +365,7 @@ test "an error of the server says more than a cancel that came with it" {
     const server = &bench.network.session_of(1).server;
     bench.network.is_quiet = false;
     for (0..limits.rounds_max) |_| {
-        if (server.output_len > 0) break;
+        if (server.flushed_len > 0) break;
         _ = try bench.network.step(bench.network.now_ns + second_ns);
     }
     try testing.expect(bench.pool.cancel(handle, bench.network.now_ns));

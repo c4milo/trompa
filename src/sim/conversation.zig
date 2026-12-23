@@ -1,5 +1,5 @@
 //! A recorded conversation of a client and PostgreSQL. `tools/record_conversations.py` writes
-//! `recorded_requests.zig` and `recorded_waits.zig`, which hold a list of these.
+//! `recorded_requests.zig`, `recorded_copies.zig` and `recorded_waits.zig`, which hold a list of these.
 
 pub const Conversation = struct {
     name: []const u8,
@@ -12,5 +12,12 @@ pub const Conversation = struct {
     /// Whether the table holds the row of `INSERT INTO item VALUES (3, 'three')` at the end.
     has_row: bool,
 
-    pub const Wait = enum { none, timeout, canceled, standby_canceled };
+    pub const Wait = enum {
+        none,
+        timeout,
+        canceled,
+        standby_canceled,
+        /// A cancel comes behind the first part, while a COPY waits for data.
+        copy_canceled,
+    };
 };

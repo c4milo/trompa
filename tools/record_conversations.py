@@ -3,7 +3,7 @@
 
     python3 tools/record_conversations.py <directory of initdb and pg_ctl> <directory to write in>
 
-It writes recorded_requests.zig and recorded_waits.zig, whose place is src/sim/.
+It writes recorded_requests.zig, recorded_copies.zig and recorded_waits.zig, whose place is src/sim/.
 
 Each conversation holds the messages of a client as trompa sends them, and the answers of the server. A
 test gives the client's half to the simulated server and compares the answers. recording_server.py says
@@ -18,11 +18,14 @@ import time
 from recording_server import Connection, first, message, ready, server, server_version, string, zig_string
 
 TABLES = """
-DROP TABLE IF EXISTS item, later;
+DROP TABLE IF EXISTS item, later, refusing;
 CREATE TABLE item (id int8 PRIMARY KEY, name text);
 INSERT INTO item VALUES (1, 'one'), (2, NULL);
 CREATE TABLE later (id int8 CONSTRAINT later_once UNIQUE DEFERRABLE INITIALLY DEFERRED);
 INSERT INTO later VALUES (1);
+CREATE TABLE refusing (id int8);
+CREATE OR REPLACE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+CREATE TRIGGER refuses BEFORE INSERT ON refusing EXECUTE FUNCTION refuse();
 """
 
 
@@ -46,10 +49,16 @@ def bind(name="", *values):
 
 EXECUTE = message("E", string("") + struct.pack(">i", 0))
 SYNC = message("S", b"")
+FLUSH = message("H", b"")
+DONE = message("c", b"")
 
 
 def query(sql):
     return message("Q", string(sql))
+
+
+def copy_data(data):
+    return message("d", data)
 
 
 def copy_fail(reason):
@@ -107,6 +116,40 @@ CONVERSATIONS = {
     "a COPY to the client": [once("COPY item TO STDOUT") + SYNC, query("COPY item TO STDOUT;" + INSERT)],
     "the server ends the session": [once("SELECT pg_terminate_backend(pg_backend_pid())") + SYNC],
 }
+# Each part has the tag of the last message that it brings, because a Flush brings no ReadyForQuery.
+COPY = "COPY item FROM STDIN"
+LOAD = 'COPY item ("id", "name") FROM STDIN (FORMAT binary)'
+HEADER_OF_BINARY = b"PGCOPY\n\xff\r\n\0" + bytes(8)
+ROW_OF_BINARY = struct.pack(">hiqi", 2, 8, 3, 5) + b"three"
+COPIES = {
+    "a COPY takes the data of the client": [
+        (once(COPY) + FLUSH, "G"), (copy_data(b"3\tth"), ""), (copy_data(b"ree\n4\tfour\n") + DONE + SYNC, "Z"), (once(INSERT_LATER) + SYNC, "Z")],
+    "a COPY takes no data": [(once(COPY) + FLUSH, "G"), (DONE + SYNC, "Z")],
+    "a COPY in the binary format, after a check of its types": [
+        (parse('SELECT "id", "name" FROM item') + describe() + once(LOAD) + FLUSH, "G"),
+        (copy_data(HEADER_OF_BINARY) + copy_data(ROW_OF_BINARY), ""), (copy_data(b"\xff\xff") + DONE + SYNC, "Z")],
+    "a COPY in a transaction": [
+        (once("BEGIN") + once(COPY) + FLUSH, "G"), (copy_data(b"3\tthree\n") + DONE + SYNC, "Z"), (query("COMMIT"), "Z")],
+    "a COPY whose client refuses to send the data": [(once(COPY) + FLUSH, "G"), (copy_fail("no") + SYNC, "Z"), (once(INSERT) + SYNC, "Z")],
+    "a COPY whose client gives up in the middle": [
+        (once(COPY) + FLUSH, "G"), (copy_data(b"3\tthree\n"), ""), (copy_fail("no") + SYNC, "Z")],
+    "a COPY that fails before it takes data": [(once("COPY nothing FROM STDIN") + FLUSH, "E"), (SYNC, "Z"), (once(INSERT) + SYNC, "Z")],
+    "a COPY that fails at its first row": [
+        (once(COPY) + FLUSH, "G"), (copy_data(b"one\tagain\n"), "E"), (copy_data(b"3\tthree\n") + SYNC, "Z"), (once(INSERT) + SYNC, "Z")],
+    "a COPY that fails at the end of its data": [
+        (once(COPY) + FLUSH, "G"), (copy_data(b"1\tagain\n") + DONE + SYNC, "Z"), (once(INSERT) + SYNC, "Z")],
+    "a COPY whose trigger fails before the server reads the data": [
+        (once("COPY refusing FROM STDIN") + FLUSH, "E"), (copy_data(b"3\n"), ""), (SYNC, "Z"), (once(INSERT) + SYNC, "Z")],
+    "a COPY whose trigger fails, and a Sync that came too early": [
+        (once("COPY refusing FROM STDIN") + SYNC, "Z"), (copy_data(b"3\n") + DONE + SYNC, "Z"), (once(INSERT) + SYNC, "Z")],
+    "a COPY to the client, and a Sync behind it": [(once("COPY item TO STDOUT") + FLUSH, "C"), (SYNC, "Z")],
+}
+# The cancel comes behind the first part. The server acts on it at the next data.
+CANCELED_COPIES = {
+    "a COPY that is canceled while it waits for data": [(once(COPY) + FLUSH, "G"), (copy_data(b"3\tthree\n"), "E"), (SYNC, "Z")],
+    "a COPY that is canceled behind its last row": [(once(COPY) + FLUSH + copy_data(b"3\tthree\n"), "G"), (DONE + SYNC, "Z")],
+    "a COPY that is canceled, and has no row": [(once(COPY) + FLUSH, "G"), (DONE + SYNC, "Z")],
+}
 TIMEOUTS = {"a statement takes longer than its timeout": [once(SLEEP) + SYNC, once(INSERT) + SYNC]}
 CANCELS = {
     "a statement is canceled": [once(SLEEP) + SYNC],
@@ -129,6 +172,17 @@ def answers(connection, count, stops_at_copy):
             break
         received += found
         count = 0 if stops_at_copy and found[:1] == b"G" else count - (found[:1] == b"Z")
+    return received
+
+
+def answers_until(connection, tag):
+    """The server's messages up to one with this tag. The empty tag is for a part that has no answer."""
+    received = b""
+    is_over = tag == ""
+    while not is_over:
+        found = connection.receive()
+        received += found
+        is_over = found[:1] == tag.encode()
     return received
 
 
@@ -166,7 +220,29 @@ def converse(port, parts, is_canceled=False, **settings):
     # The server ends the session before the count, so that the count sees a rollback.
     connection.socket.close()
     wait_for_end(setup, key)
-    return received, first(setup.query("SELECT count(*) FROM item WHERE id = 3"), "D").endswith(b"1")
+    return received, has_row(setup)
+
+
+def has_row(setup):
+    return first(setup.query("SELECT count(*) FROM item WHERE id = 3"), "D").endswith(b"1")
+
+
+def converse_copy(port, parts, is_canceled):
+    setup = ready(port)
+    setup.query(TABLES)
+    connection = Connection(port)
+    connection.start(196608, user="postgres", database="postgres")
+    key = next(m for m in connection.until("Z") if m[:1] == b"K")[5:]
+    received = b""
+    for index, (part, tag) in enumerate(parts):
+        connection.socket.sendall(part)
+        received += answers_until(connection, tag)
+        if is_canceled and index == 0:
+            cancel(port, connection, key)
+            time.sleep(0.3)
+    connection.socket.close()
+    wait_for_end(setup, key)
+    return received, has_row(setup)
 
 
 def wait_for_end(setup, key):
@@ -212,7 +288,11 @@ def main():
             is_canceled = wait.endswith("canceled")
             return [zig_conversation(name, wait, parts, *converse(port, parts, is_canceled, **settings)) for name, parts in conversations.items()]
 
+        def record_copies(conversations, wait):
+            return [zig_conversation(name, wait, [part for part, _ in parts], *converse_copy(port, parts, wait != "none")) for name, parts in conversations.items()]
+
         requests = record(CONVERSATIONS, "none")
+        copies = record_copies(COPIES, "none") + record_copies(CANCELED_COPIES, "copy_canceled")
         waits = record(TIMEOUTS, "timeout", statement_timeout="100") + record(CANCELS, "canceled")
         # No standby has this name, so each commit waits until a cancel.
         setup.query("ALTER SYSTEM SET synchronous_standby_names = 'none'")
@@ -220,6 +300,7 @@ def main():
         time.sleep(0.3)
         waits += record(STANDBY_CANCELS, "standby_canceled")
         write(os.path.join(directory, "recorded_requests.zig"), server_version(setup), requests)
+        write(os.path.join(directory, "recorded_copies.zig"), server_version(setup), copies)
         write(os.path.join(directory, "recorded_waits.zig"), server_version(setup), waits)
 
 

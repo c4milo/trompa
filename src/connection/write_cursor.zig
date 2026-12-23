@@ -16,7 +16,25 @@ pub const Error = Writer.Error;
 
 pub const WriteCursor = struct {
     /// The next thing to write.
-    next: enum { begin, describe, sync_describe, wait, run, sync, query, end },
+    next: enum {
+        begin,
+        describe,
+        sync_describe,
+        /// Nothing, until the server has described each statement.
+        wait,
+        run,
+        /// Asks for the columns of a load.
+        check,
+        copy,
+        /// Nothing, until the server says what it does with a COPY.
+        wait_copy,
+        /// Nothing, because the program writes the data (`room.zig`).
+        copying,
+        copy_fail,
+        sync,
+        query,
+        end,
+    },
     part: u8 = 0,
     unprepared: Parts,
     /// Whether a commit must roll back, because a statement of its transaction did not run.
@@ -30,7 +48,7 @@ pub const WriteCursor = struct {
 
     fn first_after_begin(request: *const Request, unprepared: Parts) @FieldType(WriteCursor, "next") {
         return switch (request.kind) {
-            .statements => if (unprepared.count() > 0) .describe else .run,
+            .statements => if (request.copy() != null) .check else if (unprepared.count() > 0) .describe else .run,
             .script, .commit, .rollback => .query,
             .probe => .sync,
         };
@@ -38,7 +56,8 @@ pub const WriteCursor = struct {
 
     /// Writes until the request is whole, or until it waits for the server to describe its statements. When
     /// it fails, the output has no room for the next message, and a later call goes on from there.
-    pub fn write(self: *WriteCursor, writer: *Writer, request: *const Request, statements: []const value.Description) Error!void {
+    /// `is_sync_safe` says that the server drops no Sync of a COPY any more.
+    pub fn write(self: *WriteCursor, writer: *Writer, request: *const Request, statements: []const value.Description, is_sync_safe: bool) Error!void {
         // Each pass writes a statement at least, or BEGIN, or a Sync, or it is the last.
         for (0..limits.write_steps_max) |_| {
             switch (self.next) {
@@ -56,6 +75,18 @@ pub const WriteCursor = struct {
                     self.part += 1;
                     if (self.part == request.parts.len) self.next = .sync;
                 },
+                .check => {
+                    if (request.copy().?.check) |check| try write_check(writer, check.sql);
+                    self.next = .copy;
+                },
+                .copy => {
+                    try write_copy(writer, request.copy().?.sql);
+                    self.next = .wait_copy;
+                },
+                .copy_fail => {
+                    try write_copy_failure(writer);
+                    self.next = .end;
+                },
                 .sync => {
                     try wire.client.sync(writer);
                     self.next = .end;
@@ -63,6 +94,10 @@ pub const WriteCursor = struct {
                 .query => {
                     try write_query(writer, request, self.rolls_back);
                     self.next = .end;
+                },
+                .wait_copy, .copying => {
+                    if (!is_sync_safe) return;
+                    self.next = .sync;
                 },
                 .wait, .end => return,
             }
@@ -74,6 +109,18 @@ pub const WriteCursor = struct {
     pub fn run(self: *WriteCursor) void {
         assert(self.next == .wait and self.part == 0);
         self.next = .run;
+    }
+
+    /// The server waits for the data of the COPY.
+    pub fn answer_copy(self: *WriteCursor, answer: enum { copying, copy_fail }) void {
+        assert(self.next == .wait_copy or (self.next == .copying and answer == .copy_fail));
+        self.next = if (answer == .copying) .copying else .copy_fail;
+    }
+
+    /// The program ended its data, and the end and the Sync are in the output.
+    pub fn finish_copy(self: *WriteCursor) void {
+        assert(self.next == .copying);
+        self.next = .end;
     }
 
     pub fn is_whole(self: *const WriteCursor) bool {
@@ -122,6 +169,7 @@ fn write_part(writer: *Writer, part: *const request_module.Part) Error!void {
             try no_zero(wire.client.describe_statement(writer, ""));
             try write_bind(writer, "", &part.parameters);
         },
+        .copy => unreachable,
     }
     try wire.client.execute(writer);
 }
@@ -134,6 +182,30 @@ fn write_begin(writer: *Writer, sql: []const u8) Error!void {
     try no_zero(wire.client.parse(writer, "", sql, &.{}));
     try write_bind(writer, "", &.{});
     try wire.client.execute(writer);
+}
+
+fn write_check(writer: *Writer, sql: []const u8) Error!void {
+    const start = writer.index;
+    errdefer writer.index = start;
+    try no_zero(wire.client.parse(writer, "", sql, &.{}));
+    try no_zero(wire.client.describe_statement(writer, ""));
+}
+
+/// The Flush brings the server's answer. A Sync here could be dropped, or not (docs/design.md §6, rule 15).
+fn write_copy(writer: *Writer, sql: []const u8) Error!void {
+    const start = writer.index;
+    errdefer writer.index = start;
+    try no_zero(wire.client.parse(writer, "", sql, &.{}));
+    try write_bind(writer, "", &.{});
+    try wire.client.execute(writer);
+    try wire.client.flush(writer);
+}
+
+fn write_copy_failure(writer: *Writer) Error!void {
+    const start = writer.index;
+    errdefer writer.index = start;
+    try no_zero(wire.client.copy_fail(writer, "trompa stopped the COPY"));
+    try wire.client.sync(writer);
 }
 
 fn write_bind(writer: *Writer, statement: []const u8, parameters: *const request_module.Parameters) Error!void {
@@ -192,7 +264,7 @@ fn write_in_pieces(whole: []u8, room: usize) ![]const u8 {
     var written: usize = 0;
     for (0..limits.write_steps_max) |_| {
         var writer = Writer.init(whole[written..][0..room]);
-        cursor.write(&writer, &tested, &tested_statements) catch try testing.expect(writer.index > 0);
+        cursor.write(&writer, &tested, &tested_statements, false) catch try testing.expect(writer.index > 0);
         written += writer.index;
         if (cursor.is_whole()) return whole[0..written];
         if (cursor.next == .wait) cursor.run();

@@ -107,12 +107,12 @@ pub fn command_complete(writer: *Writer, tag: []const u8) Error!void {
     end(writer, message);
 }
 
-/// The start of a COPY, whose data is text of one column.
-pub fn copy_response(writer: *Writer, tag: u8) Error!void {
+/// The start of a COPY, whose format is that of each column too.
+pub fn copy_response(writer: *Writer, tag: u8, columns: usize, is_binary: bool) Error!void {
     const message = try begin(writer, tag);
-    try writer.int(u8, 0);
-    try writer.int(u16, 1);
-    try writer.int(u16, 0);
+    try writer.int(u8, @intFromBool(is_binary));
+    try writer.int(u16, @intCast(columns));
+    for (0..columns) |_| try writer.int(u16, @intFromBool(is_binary));
     end(writer, message);
 }
 
@@ -185,6 +185,8 @@ test "wire reads each message of a statement" {
     try testing.expectEqualStrings("ab", values.take().?);
     try testing.expectEqual(@as(?[]const u8, null), values.take());
     try testing.expectEqual(@as(u64, 2), (try write_and_read(&buffer, command_complete, .{"INSERT 0 2"})).command_complete.rows);
+    const copy = (try write_and_read(&buffer, copy_response, .{ 'G', 2, true })).copy_in_response;
+    try testing.expect(copy.column_count == 2 and copy.format == .binary);
     const failure: script.Report = .{ .code = "23505", .message = "again", .detail = "a", .constraint = "item_pkey" };
     const read = (try write_and_read(&buffer, report, .{&failure})).error_response;
     try testing.expectEqual(core.SqlState.unique_violation, read.state);

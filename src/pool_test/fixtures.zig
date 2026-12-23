@@ -3,6 +3,7 @@ const std = @import("std");
 const pool = @import("pool");
 const sim = @import("sim");
 const value = @import("value");
+const copy_fixtures = @import("copy_fixtures.zig");
 const Answer = sim.Answer;
 const Statement = value.Statement;
 
@@ -16,6 +17,8 @@ pub const slow_ns: u64 = 60 * second_ns;
 
 /// The statements that write. A test runs each of them once, so the database says whether it committed.
 pub const writes_count: usize = 32;
+/// The same with each COPY from the client, whose places are behind those of the statements.
+pub const changes_count: usize = writes_count + copy_fixtures.copies_count;
 
 /// What the server makes of a write.
 pub const Write = enum {
@@ -86,7 +89,7 @@ const rows = [_][]const ?[]const u8{
 };
 pub const rows_count: usize = rows.len;
 
-const violation: sim.script.Report = .{ .code = "23505", .message = "duplicate key", .constraint = "items_pkey" };
+pub const violation: sim.script.Report = .{ .code = "23505", .message = "duplicate key", .constraint = "items_pkey" };
 
 fn write_answer(comptime index: usize) Answer {
     var answer: Answer = .{ .sql = write_sql(index), .parameter_type_ids = &.{int8_id}, .tag = "INSERT 0 1", .writes = true };
@@ -101,11 +104,11 @@ fn write_answer(comptime index: usize) Answer {
     return answer;
 }
 
-/// The answer to each write has the place of the write.
+/// The answer to each write has the place of the write, and so has that to each COPY.
 pub const answers: []const Answer = list: {
     var found: [writes_count]Answer = undefined;
     for (&found, 0..) |*answer, index| answer.* = write_answer(index);
-    const list = found ++ [_]Answer{
+    const list = found ++ copy_fixtures.answers ++ copy_fixtures.other_answers ++ [_]Answer{
         .{ .sql = "SELECT items", .columns = id_columns, .rows = &rows, .tag = "SELECT 3" },
         .{ .sql = "SELECT slow", .columns = id_columns, .rows = &rows, .tag = "SELECT 3", .delay_ns = slow_ns },
         .{ .sql = "BEGIN ISOLATION LEVEL SERIALIZABLE", .failure = .{ .stage = .execute, .report = .{ .code = "0A000", .message = "cannot use serializable mode in a hot standby" } } },

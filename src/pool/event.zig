@@ -26,6 +26,20 @@ pub const RequestOptions = struct {
     flow: Flow = .automatic,
 };
 
+pub const CopyOptions = struct {
+    token: u64 = 0,
+    /// On the clock of `Now.monotonic_ns`. It also covers the time in which the program makes its data.
+    deadline_ns: u64,
+    /// With `manual`, the next room or the next data comes after the program calls `more`.
+    flow: Flow = .automatic,
+    /// The transaction that the COPY belongs to. With `none`, it is a transaction of its own.
+    transaction: Transaction = .none,
+
+    pub fn request(self: *const CopyOptions) RequestOptions {
+        return .{ .token = self.token, .deadline_ns = self.deadline_ns, .flow = self.flow };
+    }
+};
+
 pub const BeginOptions = struct {
     /// When it passes, the pool rolls the transaction back.
     deadline_ns: u64,
@@ -57,7 +71,15 @@ pub const Event = struct {
     token: u64,
     kind: Kind,
 
-    pub const Kind = union(enum) { rows: *Rows, done: Done, failed: Failure };
+    pub const Kind = union(enum) {
+        rows: *Rows,
+        /// A COPY has room for data of the program.
+        room: *connection.Room,
+        /// A COPY gives data of the server.
+        data: *connection.Data,
+        done: Done,
+        failed: Failure,
+    };
 };
 
 pub const Done = struct {
@@ -91,6 +113,8 @@ pub const SubmitError = error{
     /// The SQL starts or ends a transaction. The pool has calls for that.
     TransactionControl,
     TooManyParameters,
+    /// The SQL of a COPY does not start with that word.
+    NotCopy,
     /// The program has ended the transaction before.
     TransactionEnded,
     /// The pool is closed.

@@ -24,16 +24,33 @@ pub const Record = struct {
     /// When the last request ended.
     ended_at_ns: u64 = 0,
     rows_count: usize = 0,
+    /// What the last request says that it did.
+    rows_affected: u64 = 0,
     constraint: [limits.name_bytes_max]u8 = undefined,
     constraint_len: usize = 0,
     warnings: usize = 0,
+    /// The rooms that a COPY gave, and what the program puts there.
+    rooms: usize = 0,
+    give: ?*const fn (*Record, *pool_module.Room) anyerror!void = null,
 
     fn keep(self: *Record, event: *const Event, now_ns: u64) !void {
         const final = &self.finals[self.finals_count];
         switch (event.kind) {
             .rows => |rows| return self.count_rows(rows),
+            .data => |data| {
+                for (0..limits.event_rows_max) |_| {
+                    _ = data.next() orelse return;
+                    self.rows_count += 1;
+                }
+                return error.TooManyRows;
+            },
+            .room => |room| {
+                self.rooms += 1;
+                return if (self.give) |give| give(self, room);
+            },
             .done => |*done| {
                 final.* = .{ .handle = event.handle, .outcome = done.outcome };
+                self.rows_affected = done.rows_affected;
                 self.warnings += @intFromBool(done.warning != null);
             },
             .failed => |*failed| {

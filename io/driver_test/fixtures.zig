@@ -11,6 +11,8 @@ pub const second_ns: u64 = 1_000_000_000;
 pub const Select = trompa.Statement("SELECT items", struct {}, struct { id: i64 });
 pub const SelectSlow = trompa.Statement("SELECT slow", struct {}, struct { id: i64 });
 pub const Insert = trompa.Statement("INSERT item", struct { text: []const u8 }, struct {});
+pub const LoadItems = trompa.Load("items", struct { id: i64 });
+pub const copy_items = "COPY items TO STDOUT";
 pub const InsertStandby = trompa.Statement("INSERT standby", struct {}, struct {});
 
 const id_columns: []const sim.script.Column = &.{.{ .name = "id", .type_id = int8_id }};
@@ -22,11 +24,15 @@ const rows: []const []const ?[]const u8 = &.{
 /// The place of each answer that writes.
 pub const insert_place: usize = 2;
 pub const standby_place: usize = 3;
+pub const load_place: usize = 4;
 pub const script: []const sim.Answer = &.{
     .{ .sql = "SELECT items", .columns = id_columns, .rows = rows, .tag = "SELECT 2" },
     .{ .sql = "SELECT slow", .columns = id_columns, .rows = rows, .tag = "SELECT 2", .delay_ns = 60 * second_ns },
     .{ .sql = "INSERT item", .parameter_type_ids = &.{text_id}, .tag = "INSERT 0 1", .writes = true },
     .{ .sql = "INSERT standby", .tag = "INSERT 0 1", .writes = true, .standby_ns = 60 * second_ns },
+    .{ .sql = LoadItems.sql, .copy = .from_client, .columns = id_columns, .writes = true },
+    .{ .sql = LoadItems.check.sql, .columns = id_columns },
+    .{ .sql = copy_items, .copy = .to_client, .columns = id_columns, .rows = &.{ &.{"1\n"}, &.{"2\n"} }, .tag = "COPY 2" },
 };
 
 pub const Pool = trompa.Pool(.{

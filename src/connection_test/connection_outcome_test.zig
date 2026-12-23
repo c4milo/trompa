@@ -4,6 +4,8 @@ const testing = std.testing;
 const connection = @import("connection");
 const core = @import("core");
 const link_module = @import("connection_link.zig");
+const copy_fixtures = @import("copy_fixtures.zig");
+const limits = @import("limits.zig");
 const fixtures = @import("fixtures.zig");
 const sim = @import("sim");
 const wire = @import("wire");
@@ -12,6 +14,8 @@ const Scenario = fixtures.Scenario;
 
 /// The startup message is the longest that a scenario sends.
 const output_bytes_least: usize = 100;
+/// The same for a COPY. A room there holds a few rows.
+const copy_output_bytes_least: usize = 118;
 
 fn expect_scenario(scenario: *const Scenario, options: *const link_module.Options) !void {
     errdefer std.debug.print("the scenario is: {s}\n", .{scenario.name});
@@ -41,8 +45,17 @@ test "each scenario comes to what it expects" {
 
 test "an output that holds one statement at a time changes nothing" {
     for (&fixtures.scenarios) |*scenario| {
+        const output_bytes = if (scenario.is_copy()) copy_output_bytes_least else output_bytes_least;
         for (0..4) |bits| {
-            try expect_scenario(scenario, &.{ .is_pipelined = bits & 1 != 0, .is_sent_late = bits & 2 != 0, .output_bytes = output_bytes_least });
+            try expect_scenario(scenario, &.{ .is_pipelined = bits & 1 != 0, .is_sent_late = bits & 2 != 0, .output_bytes = output_bytes });
+        }
+    }
+}
+
+test "a program that has its data late changes nothing" {
+    for (&copy_fixtures.scenarios) |*scenario| {
+        for ([_]usize{ limits.output_bytes_max, copy_output_bytes_least }) |output_bytes| {
+            try expect_scenario(scenario, &.{ .is_data_late = true, .output_bytes = output_bytes });
         }
     }
 }

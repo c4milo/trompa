@@ -12,6 +12,7 @@ test {
     _ = random;
     _ = @import("pool_rules_test.zig");
     _ = @import("pool_connect_test.zig");
+    _ = @import("pool_copy_test.zig");
     _ = @import("pool_stop_test.zig");
     _ = @import("pool_close_test.zig");
 }

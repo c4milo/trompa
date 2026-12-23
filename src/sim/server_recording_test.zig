@@ -8,6 +8,7 @@ const wire = @import("wire");
 const constants = @import("constants.zig");
 const Conversation = @import("conversation.zig").Conversation;
 const limits = @import("limits.zig");
+const recorded_copies = @import("recorded_copies.zig");
 const recorded_requests = @import("recorded_requests.zig");
 const recorded_waits = @import("recorded_waits.zig");
 const script_module = @import("script.zig");
@@ -15,7 +16,7 @@ const Server = @import("server.zig").Server;
 const Stream = @import("stream.zig").Stream;
 const Answer = script_module.Answer;
 
-const conversations = recorded_requests.conversations ++ recorded_waits.conversations;
+const conversations = recorded_requests.conversations ++ recorded_copies.conversations ++ recorded_waits.conversations;
 const minute_ns: u64 = 60_000_000_000;
 const int4_id: u32 = 23;
 const int8_id: u32 = 20;
@@ -30,6 +31,8 @@ fn unique_violation(stage: script_module.Stage, constraint: []const u8) script_m
     return .{ .stage = stage, .report = .{ .code = "23505", .message = "duplicate key", .constraint = constraint } };
 }
 
+const item_columns = [_]script_module.Column{ .{ .name = "id", .type_id = int8_id }, .{ .name = "name", .type_id = text_id } };
+
 /// What the tables of `record_conversations.py` make the server answer.
 const answers = [_]Answer{
     .{ .sql = insert, .tag = "INSERT 0 1", .writes = true },
@@ -41,7 +44,7 @@ const answers = [_]Answer{
         .sql = "SELECT id, name FROM item WHERE id >= $1 ORDER BY id",
         .parameter_type_ids = &.{int8_id},
         .parameters = "\x00\x00\x00\x08" ++ first_id,
-        .columns = &.{ .{ .name = "id", .type_id = int8_id }, .{ .name = "name", .type_id = text_id } },
+        .columns = &item_columns,
         .rows = &.{ &.{ first_id, "one" }, &.{ second_id, null } },
         .tag = "SELECT 2",
     },
@@ -58,8 +61,26 @@ const answers = [_]Answer{
         .tag = "DO",
     },
     .{ .sql = "SELECT 1::int8 AS one", .columns = &.{.{ .name = "one", .type_id = int8_id }}, .rows = &.{&.{"1"}}, .tag = "SELECT 1" },
-    .{ .sql = "COPY item FROM STDIN", .copy = .from_client },
-    .{ .sql = "COPY item TO STDOUT", .copy = .to_client, .rows = &.{ &.{"1\tone\n"}, &.{"2\t\\N\n"} }, .tag = "COPY 2" },
+    .{
+        .sql = "COPY item FROM STDIN",
+        .columns = &item_columns,
+        .copy = .from_client,
+        .data_failures = &.{
+            .{ .text = "one\t", .is_at_once = true, .report = .{ .code = "22P02", .message = "invalid input syntax" } },
+            .{ .text = "1\tagain\n", .is_at_once = false, .report = .{ .code = "23505", .message = "duplicate key", .constraint = "item_pkey" } },
+        },
+        .writes = true,
+    },
+    .{ .sql = "SELECT \"id\", \"name\" FROM item", .columns = &item_columns },
+    .{ .sql = "COPY item (\"id\", \"name\") FROM STDIN (FORMAT binary)", .columns = &item_columns, .copy = .from_client, .writes = true },
+    .{ .sql = "COPY nothing FROM STDIN", .failure = .{ .stage = .execute, .report = .{ .code = "42P01", .message = "no such table" } } },
+    .{
+        .sql = "COPY refusing FROM STDIN",
+        .columns = item_columns[0..1],
+        .copy = .from_client,
+        .failure = .{ .stage = .before_data, .report = .{ .code = "P0001", .message = "refused" } },
+    },
+    .{ .sql = "COPY item TO STDOUT", .columns = &item_columns, .copy = .to_client, .rows = &.{ &.{"1\tone\n"}, &.{"2\t\\N\n"} }, .tag = "COPY 2" },
     .{
         .sql = "SELECT pg_terminate_backend(pg_backend_pid())",
         .columns = &.{.{ .name = "pg_terminate_backend", .type_id = bool_id }},
@@ -117,8 +138,8 @@ const Replay = struct {
         }
     }
 
-    fn give_all(self: *Replay, conversation: *const Conversation, pieces: Pieces) void {
-        for (conversation.client) |part| switch (pieces) {
+    fn give_part(self: *Replay, part: []const u8, pieces: Pieces) void {
+        switch (pieces) {
             .as_recorded => self.give(part),
             .one_byte => for (part) |*byte| self.give(byte[0..1]),
             .all_at_once => self.server.receive(part, self.now_ns),
@@ -126,7 +147,22 @@ const Replay = struct {
                 var stream: Stream = .{ .seed = seed };
                 while (stream.delivered < part.len) self.give(stream.next(part[stream.delivered..]));
             },
-        };
+        }
+    }
+
+    /// Whether a statement or a COPY put the row of `insert` into the table. No other row of a COPY commits alone.
+    fn has_row(self: *const Replay) bool {
+        for (&answers, 0..) |*answer, index| {
+            if (answer.writes and self.database.committed[index] > 0) return true;
+        }
+        return false;
+    }
+
+    fn give_all(self: *Replay, conversation: *const Conversation, pieces: Pieces) void {
+        for (conversation.client, 0..) |part, index| {
+            self.give_part(part, pieces);
+            if (index == 0 and self.wait == .copy_canceled) self.server.cancel(self.now_ns);
+        }
         self.give("");
         if (self.server.deadline() != null) self.server.cancel(self.now_ns);
     }
@@ -139,8 +175,6 @@ fn expect_same_message(expected: *const wire.Frame, actual: *const wire.Frame) !
         .error_response => |report| try expect_same_report(&report, &(try wire.Message.parse(actual)).error_response),
         .notice_response => |report| try expect_same_report(&report, &(try wire.Message.parse(actual)).notice_response),
         .row_description => |description| try expect_same_columns(&description, &(try wire.Message.parse(actual)).row_description),
-        // The count of the columns is in it, and a COPY of the simulated server always has one.
-        .copy_in_response, .copy_out_response => {},
         else => try testing.expectEqualSlices(u8, expected.body, actual.body),
     }
 }
@@ -187,7 +221,9 @@ fn expect_same_conversation(conversation: *const Conversation) !void {
     try testing.expectEqual(null, replay.server.violation);
     const output = replay.server.output[0..replay.server.output_len];
     try expect_same_messages(conversation.server, output);
-    try testing.expectEqual(@intFromBool(conversation.has_row), replay.database.committed[0]);
+    try testing.expectEqual(conversation.has_row, replay.has_row());
+    // What the client can get is all that the server wrote, unless a message is missing that makes it send.
+    try testing.expectEqual(replay.server.output_len, replay.server.flushed_len);
 }
 
 test "the simulated server answers as PostgreSQL does" {
