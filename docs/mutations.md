@@ -976,6 +976,8 @@ With the change, the comparison of `bench/competitors/` failed on such a machine
 | D106 | `send_now.zig` | a send to a stream that broke raises the signal that ends the program | "a stream that breaks fails the receive and the send" |
 | D107 | `build/modules.zig` | the client has no modules until rotor and cocuyo are there | the first build of examples/consumer with an empty cache, CI's job `install` |
 | D108 | `build/modules.zig` | `use_rotor` takes it that the resolver is there | the same, with `-Down-rotor=true` |
+| D109 | `client.zig` | the client reads the date in each round | "a client reads the date once a second, and not in each round" |
+| D110 | `client.zig` | the client reads the date once and never again | "a client reads the date once a second, and not in each round" |
 
 ## Real servers
 

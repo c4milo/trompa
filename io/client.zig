@@ -307,6 +307,8 @@ fn Internal(comptime Pool: type, comptime Resolver: type, comptime PoolDriver: t
         /// The time that the client read last, and the loop's own time then. The loop reads its clock in each tick.
         now: trompa.Now,
         seen_loop_ns: u64,
+        /// When the client reads the date again.
+        date_end_ns: u64,
     };
 }
 
@@ -316,6 +318,7 @@ fn start(self: anytype, options: *const InitOptions) InitError!void {
     self.loop = options.loop;
     self.resolver_phase = .none;
     self.now = .{ .monotonic_ns = 0, .unix_seconds = 0 };
+    self.date_end_ns = 0;
     // One draw from the system starts the generator, so no later one can fail.
     var seed: [Random.secret_seed_length]u8 = undefined;
     defer std.crypto.secureZero(u8, &seed);
@@ -384,8 +387,10 @@ fn read_clock(self: anytype) u64 {
     return self.now.monotonic_ns;
 }
 
-/// Reads the date, for the certificates of the servers. Between two calls of `drive` it stays as it is.
+/// Reads the date once a second. It is for the certificates of the servers alone, and those hold for days.
 fn read_date(self: anytype) void {
+    if (self.now.monotonic_ns < self.date_end_ns) return;
+    self.date_end_ns = self.now.monotonic_ns +| std.time.ns_per_s;
     // A clock before 1970 is wrong. Each certificate then says that it is not valid yet.
     self.now.unix_seconds = @intCast(@max(0, std.Io.Clock.real.now(self.io).toSeconds()));
 }
