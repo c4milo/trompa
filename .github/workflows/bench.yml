@@ -47,6 +47,12 @@ jobs:
           END
           zig build competitors -Drelease --prefix out/quiet
           cp kept.zon build.zig.zon
+          cp -r io kept_io
+          python3 bench/lab/direct.py
+          zig build competitors -Drelease --prefix out/direct
+          rm -rf io; cp -r bench/lab/before/io io
+          zig build competitors -Drelease --prefix out/before
+          rm -rf io; mv kept_io io
           cc -O2 -o out/raw bench/lab/raw.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
           cc -O2 -o out/libpq_client bench/competitors/libpq/client.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
       - name: Measure clients
@@ -59,10 +65,5 @@ jobs:
             names+=("$name=$directory/bin/trompa_client")
           done
           export RAW_SQL='SELECT id, email, name, is_active, created_at FROM bench_users WHERE id = $1'
-          for raw in u uw; do
-            printf '#!/bin/sh\nRAW=%s exec "%s" "$@"\n' "$raw" "$PWD/out/raw" > "out/raw-$raw"
-            chmod +x "out/raw-$raw"
-            epoll+=("raw-$raw=out/raw-$raw")
-          done
           # shellcheck disable=SC2086 # Each word is a work.
           python3 bench/receive_cost/clients.py /usr/lib/postgresql/18/bin 13 1 $WORKS -- "${names[@]}" "${epoll[@]}" libpq=out/libpq_client
