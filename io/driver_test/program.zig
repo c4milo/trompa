@@ -163,6 +163,15 @@ pub const Program = struct {
         return error.Stuck;
     }
 
+    /// Runs until the server has taken this many connections, those that ended included.
+    pub fn wait_for_accepted(self: *Program, count: u32) !void {
+        for (0..limits.ticks_max) |_| {
+            if (self.server.connections == count) return;
+            try self.tick();
+        }
+        return error.Stuck;
+    }
+
     /// Runs until a connection could not start.
     pub fn wait_for_failure(self: *Program) !trompa.ConnectFailure {
         for (0..limits.ticks_max) |_| {

@@ -45,8 +45,12 @@ test "a commit is unknown when its server is gone, and the pool connects again" 
     const event = try program.next();
     try testing.expectEqual(trompa.Cause.connection, event.kind.failed.cause);
     try testing.expectEqual(trompa.Outcome.unknown, event.kind.failed.outcome);
-    try program.expect_items(try program.submit(fixtures.Select, .{}));
+    // The loop can bring the end of each connection on a tick of its own. A request on a connection whose end has
+    // not come yet fails too, so the test waits for three new ones. The pool lets go of the event first.
+    try testing.expectEqual(null, program.pool.take());
+    try program.wait_for_accepted(6);
     try program.wait_for_connections(3);
+    try program.expect_items(try program.submit(fixtures.Select, .{}));
     try program.deinit();
 }
 
