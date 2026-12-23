@@ -27,7 +27,9 @@ pub const Options = struct {
     names: loopback.name_server.Options = .{ .name = sim.certificates.host, .ipv4 = loopback.constants.loopback_ipv4 },
     /// Whether the server is on IPv6.
     is_ipv6: bool = false,
-    /// Whether the connections have TLS and a login.
+    /// Where the server has its Unix socket, in place of an address.
+    socket_directory: ?[]const u8 = null,
+    /// Whether the connections have TLS and a login. A Unix socket has the login alone.
     is_secure: bool = false,
 };
 
@@ -71,7 +73,12 @@ pub const Program = struct {
         if (options.is_secure) {
             try self.identity.load(self.crypto, .good);
             server_options.session.login = .{ .password = password };
-            server_options.tls = .{ .crypto = self.crypto, .options = .{ .identity = &self.identity } };
+            if (options.socket_directory == null) server_options.tls = .{ .crypto = self.crypto, .options = .{ .identity = &self.identity } };
+        }
+        var path: [trompa.UnixSocket.path_bytes_max]u8 = undefined;
+        if (options.socket_directory) |directory| {
+            const socket: trompa.UnixSocket = .{ .directory = directory, .port = constants.unix_port };
+            server_options.unix_path = try socket.write_path(&path);
         }
         try self.server.init(&self.loop, server_options);
         try self.name_server.init(&self.loop, options.names);
@@ -86,6 +93,7 @@ pub const Program = struct {
     fn init_pool(self: *Program, options: *const Options) !void {
         self.endpoints = .{.{ .host = .{ .name = options.name }, .port = self.server.port, .server_name = sim.certificates.host }};
         if (!options.has_name) self.endpoints[0].host = .{ .address = if (options.is_ipv6) constants.loopback_ipv6 else constants.loopback_ipv4 };
+        if (options.socket_directory) |directory| self.endpoints = .{.{ .host = .{ .socket_directory = directory }, .port = constants.unix_port }};
         self.config = .{ .endpoints = &self.endpoints, .user = "app", .auth = .trust, .tls = .cleartext };
         if (options.is_secure) {
             _ = try trompa.tls.read_anchors(sim.certificates.root, .web, &self.anchor_memory, &self.anchors);

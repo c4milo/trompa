@@ -19,6 +19,9 @@ pub const addresses_max: usize = 16;
 /// The longest DNS name in text (RFC 1035 §2.3.4, less the length and the root).
 pub const host_bytes_max: usize = 253;
 
+/// The longest path of a Unix socket. macOS takes 104 bytes with the zero byte at the end, and Linux takes 108.
+pub const socket_path_bytes_max: usize = 103;
+
 /// The longest BEGIN with each of its options.
 pub const begin_bytes_max: usize = 80;
 

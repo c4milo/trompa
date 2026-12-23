@@ -2,7 +2,7 @@
 const trompa = @import("trompa");
 const type_checks = @import("type_checks.zig");
 
-pub const all = type_checks.statements ++ [_]type{ InsertItem, InsertLater, Sleep, Numbers, LongRow, Backend, Session, HasItem, Copy, SleepAtCommit, IsWaiting, Sessions, CountLoaded, SumLoaded, IsEachType, EndListener, trompa.Notify };
+pub const all = type_checks.statements ++ [_]type{ InsertItem, InsertLater, Sleep, Numbers, LongRow, Backend, IsOverSocket, Session, HasItem, Copy, SleepAtCommit, IsWaiting, Sessions, CountLoaded, SumLoaded, IsEachType, EndListener, trompa.Notify };
 
 /// `item` has a primary key that is checked at once.
 pub const InsertItem = trompa.Statement("INSERT INTO item (id) VALUES ($1)", struct { id: i64 }, struct {});
@@ -14,6 +14,8 @@ pub const Sleep = trompa.Statement("SELECT count(*) AS value FROM pg_sleep($1)",
 pub const Numbers = trompa.Statement("SELECT value::int8 AS value FROM generate_series(1, $1::int8) value", struct { count: i64 }, struct { value: i64 });
 pub const LongRow = trompa.Statement("SELECT repeat('x', $1) AS value", struct { bytes: i32 }, struct { value: []const u8 });
 pub const Backend = trompa.Statement("SELECT pg_backend_pid() AS value", struct {}, struct { value: i32 });
+/// Whether the session has no address. One over TCP always has one.
+pub const IsOverSocket = trompa.Statement("SELECT inet_server_addr() IS NULL AS value", struct {}, struct { value: bool });
 /// A number that changes when a session of the server is another one.
 pub const Sessions = trompa.Statement("SELECT sum(pid)::int8 AS value FROM pg_stat_activity WHERE backend_type = 'client backend'", struct {}, struct { value: i64 });
 /// A number of a session: the port of its server, and whether it is a standby.

@@ -27,6 +27,7 @@ pub const Auth = config_module.Auth;
 pub const Config = config_module.Config;
 pub const ConnectionUrl = @import("connection_url.zig").ConnectionUrl;
 pub const Endpoint = config_module.Endpoint;
+pub const UnixSocket = config_module.UnixSocket;
 pub const InitError = config_module.InitError;
 pub const Tls = config_module.Tls;
 pub const PasswordError = credential_module.PasswordError;

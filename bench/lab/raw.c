@@ -25,19 +25,31 @@ static void build(int describe) {
     if (describe) put("D\0\0\0\6P\0", 7);
     put("E\0\0\0\11\0\0\0\0\0", 10); put("S\0\0\0\4", 5);
 }
-/* What a library adds: RAW_CODE lines of code run once a statement, and RAW_DATA lines of data, of which half are written. */
-#define SLED 1024
+/* What a library adds: RAW_CODE lines of code run once a statement, each RAW_CODE_STRIDE bytes after the other, and RAW_DATA
+   lines of data of a connection, each RAW_DATA_STRIDE bytes after the other. Half of them are written. */
+static int code_lines, data_lines, code_stride = 64, data_stride = 64; static unsigned turn; static volatile char seen;
+static char *sled, *touched;
+static int number(const char *name, int other) { return getenv(name) ? atoi(getenv(name)) : other; }
+static void make_library(void) {
+    code_lines = number("RAW_CODE", 0); data_lines = number("RAW_DATA", 0); code_stride = number("RAW_CODE_STRIDE", 64); data_stride = number("RAW_DATA_STRIDE", 64);
+    size_t bytes = (size_t)(code_lines + 1) * code_stride + 64;
+    sled = mmap(0, bytes, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    touched = mmap(0, (size_t)N * (data_lines + 1) * data_stride, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (sled == MAP_FAILED || touched == MAP_FAILED) { perror("mmap"); exit(1); }
+    for (int i = 0; i <= code_lines; i++) {
+        char *at = sled + (size_t)i * code_stride;
 #if defined(__aarch64__)
-__asm__(".text\n.balign 4096\nsled:\n.rept 1024\n b 1f\n .balign 64\n1:\n.endr\n ret\n");
+        uint32_t word = i < code_lines ? 0x14000000u | (uint32_t)(code_stride / 4) : 0xd65f03c0u; memcpy(at, &word, 4);
 #else
-__asm__(".text\n.balign 4096\nsled:\n.rept 1024\n jmp 1f\n .balign 64, 0x90\n1:\n.endr\n ret\n");
+        int32_t far = code_stride - 5; if (i < code_lines) { at[0] = (char)0xe9; memcpy(at + 1, &far, 4); } else at[0] = (char)0xc3;
 #endif
-extern const char sled[];
-static char touched[N][16384] __attribute__((aligned(4096))); static int code_lines, data_lines; static unsigned turn; static volatile char seen;
+    }
+    __builtin___clear_cache(sled, sled + bytes);
+}
 static void act_as_library(void) {
-    if (code_lines) ((void (*)(void))(sled + (SLED - code_lines) * 64))();
-    char *own = touched[turn++ % N];
-    for (int i = 0; i < data_lines; i++) { if (i & 1) own[i * 64] = (char)i; else seen = own[i * 64]; }
+    if (code_lines) ((void (*)(void))sled)();
+    char *own = touched + (size_t)(turn++ % N) * data_lines * data_stride;
+    for (int i = 0; i < data_lines; i++) { char *at = own + (size_t)i * data_stride; if (i & 1) *at = (char)i; else seen = *at; }
 }
 static void give(int fd) {
     act_as_library();
@@ -72,10 +84,12 @@ static void ring_start(void) {
 }
 static void ring_give(int fd, int index, int direct) {
     if (direct) { give(fd); return; }
+    act_as_library();
     key = (key * 1103515245 + 12345) & 0x7fffffff; int k = key % 10000 + 1; char *m = messages[index]; memcpy(m, message, length);
     for (int i = 0; i < 4; i++) m[21 + i] = (char)(k >> (24 - 8 * i));
     struct io_uring_sqe *s = entry(); s->opcode = IORING_OP_SEND; s->fd = fd; s->addr = (unsigned long)m; s->len = length; s->msg_flags = MSG_NOSIGNAL; s->user_data = 1000;
 }
+static long long enters;
 static void ring_run(int *fds, double seconds, const char *raw) {
     int whole = !!strchr(raw, 'w'), direct = !!strchr(raw, 'm'); ring_start(); tail_local = *sq_tail;
     for (int i = 0; i < N; i++) { struct io_uring_sqe *s = entry(); s->opcode = IORING_OP_RECV; s->fd = fds[i]; s->flags = IOSQE_BUFFER_SELECT; s->ioprio = IORING_RECV_MULTISHOT; s->user_data = i; }
@@ -86,6 +100,7 @@ static void ring_run(int *fds, double seconds, const char *raw) {
         int wait = 1 + (whole && !first ? pending : 0); first = 0;
         long done = syscall(SYS_io_uring_enter, ring, pending, wait, IORING_ENTER_GETEVENTS, 0, 0);
         if (done < 0) { perror("enter"); exit(1); }
+        enters++;
         pending -= done;
         unsigned head = *cq_head, tail = __atomic_load_n(cq_tail, __ATOMIC_ACQUIRE);
         for (; head != tail; head++) {
@@ -97,8 +112,9 @@ static void ring_run(int *fds, double seconds, const char *raw) {
         }
         __atomic_store_n(cq_head, head, __ATOMIC_RELEASE);
         now = wall();
-        if (!begin && now - start > 2e8) { begin = now; begin_cpu = cpu(); count = 0; }
+        if (!begin && now - start > 2e8) { begin = now; begin_cpu = cpu(); count = 0; enters = 0; }
     }
+    fprintf(stderr, "enters a statement: %.3f\n", (double)enters / count);
     printf("{\"statements\": %lld, \"wall_ns\": %lld, \"cpu_us\": %lld}\n", count, now - begin, cpu() - begin_cpu);
 }
 int main(int argc, char **argv) {
@@ -107,7 +123,7 @@ int main(int argc, char **argv) {
     double seconds = argc > 4 ? atof(argv[4]) : 1;
     int e = epoll_create1(0), fds[N];
     build(!!strchr(raw, 'd'));
-    code_lines = getenv("RAW_CODE") ? atoi(getenv("RAW_CODE")) : 0; data_lines = getenv("RAW_DATA") ? atoi(getenv("RAW_DATA")) : 0;
+    make_library();
     for (int i = 0; i < N; i++) {
         PGconn *c = PQconnectdb("");
         if (PQstatus(c) != CONNECTION_OK) { fprintf(stderr, "%s", PQerrorMessage(c)); return 1; }

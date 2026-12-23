@@ -36,23 +36,6 @@ jobs:
           lscpu | grep "Model name\|L1\|L2"; uname -r
           mkdir -p out
           zig build competitors -Drelease --prefix out/0-base
-          cp -r zig-pkg/rotor-0.11.0-* ../rotor-quiet
-          python3 bench/lab/quiet.py ../rotor-quiet
-          cp build.zig.zon kept.zon
-          python3 - <<'END'
-          import re
-          text = open("build.zig.zon").read()
-          text = re.sub(r'\.url = "git\+https://github\.com/c4milo/rotor#[^"]*",\s*\.hash = "[^"]*",', '.path = "../rotor-quiet",', text)
-          open("build.zig.zon", "w").write(text)
-          END
-          zig build competitors -Drelease --prefix out/quiet
-          cp kept.zon build.zig.zon
-          cp -r io kept_io
-          python3 bench/lab/direct.py
-          zig build competitors -Drelease --prefix out/direct
-          rm -rf io; cp -r bench/lab/before/io io
-          zig build competitors -Drelease --prefix out/before
-          rm -rf io; mv kept_io io
           cc -O2 -o out/raw bench/lab/raw.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
           cc -O2 -o out/libpq_client bench/competitors/libpq/client.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
       - name: Measure clients
@@ -65,12 +48,12 @@ jobs:
             names+=("$name=$directory/bin/trompa_client")
           done
           export RAW_SQL='SELECT id, email, name, is_active, created_at FROM bench_users WHERE id = $1'
-          for cost in "0 0" "300 0" "600 0" "0 40" "600 40"; do
-            read -r code data <<< "$cost"
-            file="out/raw-c$code-d$data"
-            printf '#!/bin/sh\nRAW=x RAW_CODE=%s RAW_DATA=%s exec "%s" "$@"\n' "$code" "$data" "$PWD/out/raw" > "$file"
-            chmod +x "$file"
-            epoll+=("raw-c$code-d$data=$file")
+          for cost in "0 64 0 64" "600 64 0 64" "600 320 0 64" "0 64 60 64" "0 64 60 576" "600 320 60 576"; do
+            read -r code code_stride data data_stride <<< "$cost"
+            name="raw-c$code-$code_stride-d$data-$data_stride"
+            printf '#!/bin/sh\nRAW=um RAW_CODE=%s RAW_CODE_STRIDE=%s RAW_DATA=%s RAW_DATA_STRIDE=%s exec "%s" "$@" 2>/dev/null\n' "$code" "$code_stride" "$data" "$data_stride" "$PWD/out/raw" > "out/$name"
+            chmod +x "out/$name"
+            epoll+=("$name=out/$name")
           done
           # shellcheck disable=SC2086 # Each word is a work.
           python3 bench/receive_cost/clients.py /usr/lib/postgresql/18/bin 13 1 $WORKS -- "${names[@]}" "${epoll[@]}" libpq=out/libpq_client

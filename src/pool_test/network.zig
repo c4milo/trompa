@@ -52,7 +52,7 @@ const Socket = struct {
     is_silent: bool = false,
     /// The socket takes no more bytes, so a send does not end.
     is_full: bool = false,
-    opening: ?struct { is_resolve: bool, at_ns: u64, host: ?usize } = null,
+    opening: ?struct { is_resolve: bool, is_unix: bool = false, at_ns: u64, host: ?usize } = null,
     receive: ?struct { buffer: []u8, at_ns: u64 = never } = null,
     send: ?struct { bytes: []const u8, arrives_at_ns: u64, at_ns: u64, has_arrived: bool = false } = null,
     close_at_ns: u64 = never,
@@ -195,6 +195,10 @@ pub const Network = struct {
                 try testing.expect(socket.opening == null and socket.session == null and socket.close_at_ns == never);
                 socket.opening = .{ .is_resolve = false, .at_ns = at_ns, .host = to.address.bytes[0] };
             },
+            .connect_unix => |*to| {
+                try testing.expect(socket.opening == null and socket.session == null and socket.close_at_ns == never);
+                socket.opening = .{ .is_resolve = false, .is_unix = true, .at_ns = at_ns, .host = host_of_name(to.directory) };
+            },
             .receive => |buffer| {
                 try testing.expect(socket.receive == null and socket.session != null and buffer.len > 0 and socket.close_at_ns == never);
                 @memset(buffer[0..@min(buffer.len, constants.watched_bytes)], constants.watched_byte);
@@ -294,7 +298,8 @@ pub const Network = struct {
         }
         socket.opening = null;
         if (self.hosts[host].kind == .down or is_faulty) return self.complete(index, .connect, .failed);
-        try self.open_session(index, host);
+        // PostgreSQL has no TLS on a Unix socket.
+        try self.open_session(index, host, if (opening.is_unix) null else if (self.tls) |*tls| tls else null);
         self.complete(index, .connect, .connected);
     }
 
@@ -305,7 +310,7 @@ pub const Network = struct {
         self.complete(index, .resolve, .{ .resolved = found[0..@max(1, self.addresses.len)] });
     }
 
-    fn open_session(self: *Network, index: usize, host: usize) !void {
+    fn open_session(self: *Network, index: usize, host: usize, tls: ?*const sim.session.Tls) !void {
         const place = for (&self.sessions, 0..) |*session, place| {
             if (!session.is_used) break place;
         } else return error.TooManySessions;
@@ -315,7 +320,7 @@ pub const Network = struct {
         options.process_id = self.last_process_id;
         options.applied = &self.hosts[host].applied;
         self.session_hosts[place] = host;
-        try session.init(self.script, &self.database, options, if (self.tls) |*tls| tls else null);
+        try session.init(self.script, &self.database, options, tls);
         self.hosts[host].connections += 1;
         self.sockets[index].session = place;
         self.sockets[index].is_silent = self.hosts[host].kind == .mute;

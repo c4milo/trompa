@@ -189,6 +189,12 @@ pub fn set_standby(client: *Client, name: []const u8) !void {
     try client.wait(start_ns);
 }
 
+/// A session over a Unix socket, and a cancel that finds it.
+pub fn over_socket(client: *Client) !void {
+    try testing.expect(try client.read(statements.IsOverSocket, .{}));
+    try deadline(client);
+}
+
 fn standby_cancel(client: *Client) !void {
     try set_standby(client, "nobody");
     const handle = try insert(client, 40);

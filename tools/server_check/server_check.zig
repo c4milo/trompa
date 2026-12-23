@@ -9,6 +9,7 @@
 //!     server_check channels
 //!     server_check logs
 //!     server_check login <asked_password|clear_text|bearer>
+//!     server_check socket <user, for a name in the output>
 //!     server_check idle
 //!     server_check losses
 //!     server_check failover <port of the standby>
@@ -32,7 +33,7 @@ const type_checks = @import("type_checks.zig");
 const client_module = @import("client.zig");
 const Client = client_module.Client;
 
-const Part = enum { start, tables, types, requests, copies, channels, logs, login, idle, losses, failover, replicas };
+const Part = enum { start, tables, types, requests, copies, channels, logs, login, socket, idle, losses, failover, replicas };
 const TlsMode = enum { request, direct, cleartext };
 
 /// Shorter than the default, so that a pool finds a server that starts again.
@@ -49,7 +50,8 @@ pub fn main(init: std.process.Init) !void {
     try settings.read(init);
     const config = &settings.config;
     const io = init.io;
-    config.auth.scram.is_binding_required = true;
+    // Without TLS there is no certificate that a password can be bound to.
+    if (config.tls != .cleartext) config.auth.scram.is_binding_required = true;
     config.backoff_ns_max = backoff_ns_max;
     config.statement_timeout_ms = 0;
 
@@ -77,6 +79,11 @@ pub fn main(init: std.process.Init) !void {
             credential_checks.configure(config, kind);
             try client.open(io, &loop, config);
             try credential_checks.run(&client, kind);
+            try client.close();
+        },
+        .socket => {
+            try client.open(io, &loop, config);
+            try request_checks.over_socket(&client);
             try client.close();
         },
         .idle => {

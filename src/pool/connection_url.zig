@@ -45,7 +45,7 @@ pub const ConnectionUrl = struct {
     };
 
     /// The settings after the question mark. libpq has more.
-    pub const Setting = enum { application_name, channel_binding, connect_timeout, min_protocol_version, sslmode, sslnegotiation, sslrootcert, target_session_attrs };
+    pub const Setting = enum { application_name, channel_binding, connect_timeout, host, min_protocol_version, port, sslmode, sslnegotiation, sslrootcert, target_session_attrs };
 
     /// Reads the URL. The texts go to `buffer`, which stays where it is until the pool has closed.
     pub fn parse(text: []const u8, buffer: []u8) Error!ConnectionUrl {
@@ -65,8 +65,16 @@ pub const ConnectionUrl = struct {
         return url;
     }
 
+    /// Whether `config` needs anchors. A URL with `sslmode=disable` has no TLS, and neither has a Unix socket.
+    pub fn needs_anchors(self: *const ConnectionUrl) bool {
+        for (self.endpoints[0..self.endpoints_count]) |*endpoint| {
+            if (endpoint.host != .socket_directory) return !self.is_cleartext;
+        }
+        return false;
+    }
+
     /// The configuration of a pool. It points into this value, which stays where it is until the pool has closed.
-    /// `anchors` are the authorities that the program trusts, and `sslmode=disable` needs none.
+    /// `anchors` are the authorities that the program trusts, when `needs_anchors` is true.
     pub fn config(self: *const ConnectionUrl, anchors: []const tls.Anchor) Config {
         return .{
             .endpoints = self.endpoints[0..self.endpoints_count],
@@ -105,10 +113,19 @@ pub const ConnectionUrl = struct {
         }
     }
 
+    /// The endpoint that a setting changes. libpq also takes a list here, and trompa takes one before the path alone.
+    fn only_endpoint(self: *ConnectionUrl, value: []const u8) error{InvalidSetting}!*Endpoint {
+        if (self.endpoints_count != 1 or value.len == 0 or std.mem.indexOfScalar(u8, value, ',') != null) return error.InvalidSetting;
+        return &self.endpoints[0];
+    }
+
     fn set(self: *ConnectionUrl, setting: Setting, value: []const u8) Error!void {
         switch (setting) {
             .application_name => self.application_name = value,
             .sslrootcert => self.root_certificates = value,
+            // These two stand for what comes before the question mark, as in `postgres:///shop?host=/var/run/postgresql`.
+            .host => (try self.only_endpoint(value)).host = host_of(value),
+            .port => (try self.only_endpoint(value)).port = read_number(u16, value) orelse return error.InvalidSetting,
             .connect_timeout => {
                 const seconds: u64 = read_number(u32, value) orelse return error.InvalidSetting;
                 self.connect_ns = seconds * constants.nanoseconds_per_second;
@@ -124,6 +141,11 @@ pub const ConnectionUrl = struct {
     }
 };
 
+/// A text that starts with a slash is the directory of a Unix socket (libpq's documentation, the parameter `host`).
+fn host_of(text: []const u8) @FieldType(Endpoint, "host") {
+    return if (std.mem.startsWith(u8, text, "/")) .{ .socket_directory = text } else .{ .name = text };
+}
+
 fn after_scheme(text: []const u8) ?[]const u8 {
     for ([_][]const u8{ "postgres://", "postgresql://" }) |scheme| {
         if (std.mem.startsWith(u8, text, scheme)) return text[scheme.len..];
@@ -137,7 +159,8 @@ fn cut(text: []const u8, at: ?usize) struct { []const u8, []const u8 } {
     return .{ text[0..end], text[end..] };
 }
 
-/// A name or an address, then the port. Brackets keep the colons of an IPv6 address apart from that of the port.
+/// A name, an address or the directory of a Unix socket, then the port. Each slash of a directory is `%2F`. Brackets keep
+/// the colons of an IPv6 address apart from that of the port.
 fn read_endpoint(texts: *Texts, text: []const u8) ConnectionUrl.Error!Endpoint {
     const is_bracketed = text.len > 0 and text[0] == '[';
     const host_end = std.mem.indexOfScalar(u8, text, if (is_bracketed) ']' else ':');
@@ -145,7 +168,7 @@ fn read_endpoint(texts: *Texts, text: []const u8) ConnectionUrl.Error!Endpoint {
     const host, const rest = cut(text, host_end);
     const port = rest[@intFromBool(is_bracketed)..];
     if (port.len > 0 and port[0] != ':') return error.InvalidUrl;
-    var endpoint: Endpoint = .{ .host = .{ .name = try texts.decode(host[@intFromBool(is_bracketed)..]) } };
+    var endpoint: Endpoint = .{ .host = host_of(try texts.decode(host[@intFromBool(is_bracketed)..])) };
     if (port.len > 1) endpoint.port = read_number(u16, port[1..]) orelse return error.InvalidUrl;
     return endpoint;
 }
@@ -247,6 +270,35 @@ test "a URL can have several hosts, and an address of IPv6 is in brackets" {
     const most = "postgres://" ++ "a," ** (limits.endpoints_max - 1) ++ "a";
     try testing.expectEqual(limits.endpoints_max, (try ConnectionUrl.parse(most, &buffer)).endpoints_count);
     try expect_error(error.TooManyHosts, most ++ ",a");
+}
+
+test "a URL can name the directory of a Unix socket" {
+    var buffer: [longest_bytes]u8 = undefined;
+    const forms = [_]struct { []const u8, []const u8, u16 }{
+        .{ "postgres://app@%2Frun%2fpg/shop", "/run/pg", 5432 },
+        .{ "postgres://app@%2Frun%2Fpg:6432/shop", "/run/pg", 6432 },
+        .{ "postgres://app@/shop?host=/run/pg&port=6432", "/run/pg", 6432 },
+        .{ "postgres://app@db.test:6432/shop?host=%2Frun/pg", "/run/pg", 6432 },
+    };
+    for (forms) |form| {
+        const url = try ConnectionUrl.parse(form[0], &buffer);
+        const config = url.config(&.{});
+        try config.check();
+        try testing.expectEqualStrings(form[1], config.endpoints[0].host.socket_directory);
+        try testing.expectEqual(form[2], config.endpoints[0].port);
+        try testing.expectEqualStrings("shop", config.database.?);
+        try testing.expect(!url.needs_anchors());
+    }
+    const named = try ConnectionUrl.parse("postgres://app@?port=1&host=db.test", &buffer);
+    try testing.expectEqualStrings("db.test", named.endpoints[0].host.name);
+    try testing.expectEqual(1, named.endpoints[0].port);
+    try testing.expect(named.needs_anchors());
+    try testing.expect((try ConnectionUrl.parse("postgres://app@%2Frun,db.test", &buffer)).needs_anchors());
+    try testing.expect(!(try ConnectionUrl.parse("postgres://app@%2Frun,db.test?sslmode=disable", &buffer)).needs_anchors());
+    for ([_][]const u8{ "a@b,c?host=/run", "a@b,c?port=1", "a@b?host=/run,/tmp", "a@b?host=", "a@b?port=", "a@b?port=1,2", "a@b?port=65536" }) |fault| {
+        var text: [longest_bytes]u8 = undefined;
+        try expect_error(error.InvalidSetting, try std.fmt.bufPrint(&text, "postgres://{s}", .{fault}));
+    }
 }
 
 test "only the word disable gives cleartext" {
