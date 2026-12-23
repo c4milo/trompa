@@ -62,6 +62,7 @@ pub fn add(b: *std.Build, options: Options) void {
     add_imports(check_module, &.{ .{ .name = "loopback", .module = loopback }, .{ .name = "rotor", .module = rotor }, .{ .name = "sim", .module = options.graph.sim }, .{ .name = "stdx", .module = stdx } });
     const check = b.addExecutable(.{ .name = "check_examples", .root_module = check_module });
     const programs = add_examples(b, options, imports);
+    add_server_check(b, options, imports);
     for (backends) |backend| {
         const run = b.addRunArtifact(check);
         run.addArg(backend);
@@ -83,6 +84,20 @@ fn add_examples(b: *std.Build, options: Options, imports: []const Import) [examp
         install.dependOn(&b.addInstallArtifact(program.*, .{}).step);
     }
     return programs;
+}
+
+/// The program that tools/check_servers.py runs against real servers. It has the loop and the configuration of the
+/// examples.
+fn add_server_check(b: *std.Build, options: Options, imports: []const Import) void {
+    const common = modules.create_module(b, options.target, options.optimize, "examples/common.zig");
+    add_imports(common, imports);
+    const module = modules.create_module(b, options.target, options.optimize, "tools/server_check/server_check.zig");
+    add_imports(module, imports);
+    module.addImport("common", common);
+    const program = b.addExecutable(.{ .name = "server_check", .root_module = module });
+    // A change that the checks do not compile with is found without a server.
+    options.test_step.dependOn(&program.step);
+    b.step("server-check", "Build the program that tools/check_servers.py runs, into zig-out/bin").dependOn(&b.addInstallArtifact(program, .{}).step);
 }
 
 fn add_imports(module: *std.Build.Module, imports: []const Import) void {

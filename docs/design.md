@@ -294,6 +294,8 @@ The pool asks for I/O with values, so another loop, or a test, can run it:
 pub fn turn(pool, now: Now, operations: []Operation) usize; // what the pool needs done now
 pub fn complete(pool, id: OperationId, result: *const Result, now: Now) void;
 pub fn deadline(pool) ?u64;                                 // when `take` or `turn` has something next
+pub fn has_names(pool) bool;                                // whether an endpoint is a name to resolve
+pub const operations_max, sockets_max, addresses_max: usize; // what one `turn` asks for, and one name gives
 
 pub const Operation = struct { id: OperationId, kind: union(enum) {
     resolve: []const u8,
@@ -613,8 +615,9 @@ trust, and libpq takes it. Such a server needs a new certificate.
 - By default the pool sends `SSLRequest`, and reads exactly one byte. What follows that byte is read as TLS,
   and bytes that someone added fail there (CVE-2021-23222). An error message at that point is not shown to
   the program as the server's, because nothing has proved who sent it (CVE-2024-10977).
-- `tls_start = .direct` saves a round trip on PostgreSQL 17 and later. Each session offers the ALPN
-  name `postgresql`, and direct TLS requires the server to select it.
+- `tls_start = .direct` saves a round trip on PostgreSQL 17 and later. An older server ends the
+  connection. Each session offers the ALPN name `postgresql`, and direct TLS requires the server to select
+  it.
 - Sessions ask for no tickets. A resumed session carries no certificate, so it has nothing to bind.
 - The startup message goes out with the client's last message of the handshake.
 - A server that asks for records under 512 bytes is refused (RFC 8449). Each record adds 22 bytes, so
@@ -627,7 +630,7 @@ trust, and libpq takes it. Such a server needs a new certificate.
 - When the server offers SCRAM-SHA-256-PLUS over TLS, the client selects it and binds
   `tls-server-end-point`. When it offers SCRAM-SHA-256 alone, the client says that it could bind. A
   server that did offer PLUS then sees that someone removed it, and refuses.
-- `channel_binding = .required` refuses a server that does not offer PLUS.
+- `is_binding_required = true` refuses a server that does not offer PLUS.
 - `AuthenticationOk` before the server's signature is checked closes the connection. So a false server
   cannot skip the password. `auth = .trust` is the only way to accept no authentication.
 - MD5 and cleartext requests close the connection, and nothing is sent.
@@ -757,9 +760,11 @@ of the message before it. That is one copy for each byte, and rows are read in p
   halt, and nothing may read past its input. A seed corpus holds one of each message.
 - **Mutations.** Each check has a mutation that breaks it and a test that fails, in
   `docs/mutations.md`.
-- **Real servers.** A script starts PostgreSQL 15, 16, 17, 18 and 19, each with TLS and a private CA. It
-  checks protocol 3.0 and 3.2, both SCRAM forms and a cancel. It compares each type, both ways, with
-  the server's text. It kills a server during a commit, and it fails over to a standby.
+- **Real servers.** `tools/check_servers.py` starts PostgreSQL 15, 16, 17, 18 and 19, each with TLS and a
+  private CA. It checks protocol 3.0 and 3.2, direct TLS, both SCRAM forms, and each end of a request in §7
+  that a server can cause. It compares each type, both ways, with the server's text. It kills a server in
+  three places: when a commit is done but not answered, in the middle of a commit, and before one. After the
+  restart, it compares the outcome with what the database holds. Then it fails over to a standby.
 - **PostgreSQL's own recordings.** The research for this design found no official conformance suite
   for clients. PostgreSQL's source holds recorded conversations of libpq, in
   `src/test/modules/libpq_pipeline/traces/`. trompa does not use them. They hold the fields of each
@@ -836,7 +841,8 @@ Each step ends when its gate passes. `zig build test` runs the lint first in eve
    scripts from 10,000 seeds keep the rules of §4 and §7. Done on 2026-12-23.
 9. **`trompa_rotor`.** The driver, with cocuyo for names. Gate: the three examples run against a
    simulated server on the loopback, with io_uring, epoll and kqueue. Done on 2026-12-23.
-10. **PostgreSQL 15 to 19.** Gate: the real servers' checks of §13, over TLS, on each version.
+10. **PostgreSQL 15 to 19.** Gate: the real servers' checks of §13, over TLS, on each version. Done on
+    2026-12-23, on 15.20, 16.16, 17.12, 18.7 and 19.0.
 11. **The model.** A TLA+ model of a commit, a cancel and a lost connection. Gate: TLC finds no
     `not_committed` for a transaction that committed, and no cancel that hits another request.
 12. **Cost.** Benchmarks, an instruction count for each decode, and a first release.

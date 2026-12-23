@@ -469,6 +469,18 @@ several tests fail, the table names the first.
 | D32 | `names.zig` | one family gives all its addresses first | "a name gives its addresses of both families in turn, and IPv6 comes first" |
 | D33 | `trompa_rotor.zig` | an IPv6 address is taken for an IPv4 one in a connect | "an address keeps its family, its bytes and its port" |
 
+## Real servers
+
+Run on 2026-12-23 against PostgreSQL 18.7, with `tools/check_servers.py`. Each one was caught.
+
+| Id | File | Change | The part that fails |
+| --- | --- | --- | --- |
+| S1 | `connection/progress.zig` | a statement whose connection was lost says `not_committed` | `requests` and `losses` |
+| S2 | `connection/progress.zig` | a statement of a transaction says `unknown` when no COMMIT went out | `losses` |
+| S3 | `connection/session_start.zig` | a standby counts as a primary | `failover` |
+| S4 | `value/constants.zig` | the first day of PostgreSQL's time is one day later | `types` |
+| S5 | `wire/client.zig` | a cancel carries the first 4 bytes of its key alone | `requests` |
+
 ## The proofs
 
 Run on 2026-12-22, with `zig build verify -- <proof>`. Each one was caught.

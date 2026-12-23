@@ -5,6 +5,7 @@
 //! - `zig build test-<module>` runs the tests of one module alone. A mutation is measured against it.
 //! - `zig build test-io` runs the driver on real sockets, and the example programs against a simulated server.
 //! - `zig build examples` builds the example programs into zig-out/bin.
+//! - `zig build server-check` builds what tools/check_servers.py runs against real servers.
 //! - `zig build lint` scores each function's cognitive complexity and runs the rules of tools/lint.
 //! - `zig build fuzz` gives the decoder broken messages.
 //! - `zig build fuzz-connection` and `zig build fuzz-pool` run random sessions and random programs.

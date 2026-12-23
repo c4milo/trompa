@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Checks trompa against real PostgreSQL servers, over TLS.
+
+    zig build server-check
+    python3 tools/check_servers.py <directory of initdb and pg_ctl>...
+
+It takes one directory for each version. For each one, it starts a server with a certificate of
+src/sim/certificates, and a role that logs in with SCRAM. zig-out/bin/server_check then does the checks, and
+this script kills and starts servers when it asks for that. Run it as a user that is not root, because
+PostgreSQL refuses root.
+"""
+
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PROGRAM = os.path.join(ROOT, "zig-out", "bin", "server_check")
+CERTIFICATES = os.path.join(ROOT, "src", "sim", "certificates")
+HOST_NAME = "db.test"
+PASSWORD = "pencil"
+# The first versions with protocol 3.2 and with TLS from the first byte.
+PROTOCOL_3_2_VERSION = 18
+DIRECT_TLS_VERSION = 17
+PART_SECONDS_MAX = 180
+# How much of the log of a server that does not start is shown.
+LOG_LINES = 10
+
+RULES = """
+local all all trust
+hostssl all all 127.0.0.1/32 scram-sha-256
+hostssl replication all 127.0.0.1/32 scram-sha-256
+hostnossl app app 127.0.0.1/32 scram-sha-256
+"""
+
+
+class Server:
+    """One server in a directory of its own."""
+
+    def __init__(self, programs, directory, name, port=None):
+        self.programs = programs
+        self.data = os.path.join(directory, name)
+        self.log = os.path.join(directory, name + ".log")
+        self.sockets = directory
+        self.port = port or free_port()
+
+    def run(self, program, *arguments):
+        command = [os.path.join(self.programs, program), *arguments]
+        done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=environment(PGPASSWORD=PASSWORD))
+        if done.returncode != 0:
+            raise SystemExit(f"{' '.join(command)}\n{done.stdout}")
+        return done.stdout
+
+    def create(self):
+        """The superuser is `app`, so that the checks can end sessions and change the configuration."""
+        password = self.data + ".password"
+        with open(password, "w") as file:
+            file.write(PASSWORD)
+        self.run("initdb", "-D", self.data, "-U", "app", "--pwfile", password, "-A", "scram-sha-256", "--locale=C", "-E", "UTF8", "--no-sync")
+        with open(os.path.join(self.data, "pg_hba.conf"), "w") as file:
+            file.write(RULES)
+        self.set_certificate()
+        self.start()
+        self.run("psql", "-h", self.sockets, "-p", str(self.port), "-U", "app", "-d", "postgres", "-c", "CREATE DATABASE app")
+
+    def copy_from(self, primary):
+        address = f"host=127.0.0.1 port={primary.port} user=app password={PASSWORD} sslmode=require"
+        self.run("pg_basebackup", "-D", self.data, "-R", "-c", "fast", "-d", address)
+        self.start()
+
+    def set_certificate(self):
+        for source, target, mode in (("good.pem", "server.crt", 0o644), ("good.key.pem", "server.key", 0o600)):
+            path = os.path.join(self.data, target)
+            shutil.copyfile(os.path.join(CERTIFICATES, source), path)
+            os.chmod(path, mode)
+
+    def start(self):
+        options = f"-p {self.port} -k {self.sockets} -c listen_addresses=127.0.0.1 -c ssl=on -c timezone=UTC -c fsync=off"
+        try:
+            self.run("pg_ctl", "-D", self.data, "-w", "-l", self.log, "-o", options, "start")
+        except SystemExit as failure:
+            with open(self.log) as log:
+                raise SystemExit(f"{failure}\n{''.join(log.readlines()[-LOG_LINES:])}") from None
+
+    def kill(self):
+        """Ends each process of the server with no warning, as a machine that loses its power does."""
+        with open(os.path.join(self.data, "postmaster.pid")) as file:
+            postmaster = int(file.readline())
+        processes = [postmaster, *children(postmaster)]
+        for process in processes:
+            os.kill(process, signal.SIGKILL)
+        while any(is_running(process) for process in processes):
+            time.sleep(0.01)
+        # A process that nobody collected keeps its number, and the next start would take it for a server.
+        for lock in (os.path.join(self.data, "postmaster.pid"), os.path.join(self.sockets, f".s.PGSQL.{self.port}.lock")):
+            os.remove(lock)
+
+    def restart_after_kill(self):
+        self.kill()
+        # The checks made commits wait for a standby that is not there.
+        with open(os.path.join(self.data, "postgresql.auto.conf"), "w"):
+            pass
+        self.start()
+
+    def stop(self):
+        """Ends the server when it runs. A failure of a check comes first, so this one says nothing."""
+        subprocess.run([os.path.join(self.programs, "pg_ctl"), "-D", self.data, "-w", "-m", "immediate", "stop"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def children(parent):
+    listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], stdout=subprocess.PIPE, text=True, check=True).stdout
+    pairs = (line.split() for line in listed.splitlines())
+    return [int(process) for process, of in pairs if int(of) == parent]
+
+
+def is_running(process):
+    """A process that ended but was not collected runs no more."""
+    listed = subprocess.run(["ps", "-o", "stat=", "-p", str(process)], stdout=subprocess.PIPE, text=True).stdout.strip()
+    return bool(listed) and not listed.startswith("Z")
+
+
+def environment(**more):
+    kept = {name: value for name, value in os.environ.items() if not name.startswith("PG")}
+    return kept | more
+
+
+def check(server, *arguments, orders=None):
+    """Runs one part of the checks. Each line of its output is an order, whose name `orders` holds."""
+    variables = environment(
+        PGHOST=HOST_NAME, PGHOSTADDR="127.0.0.1", PGPORT=str(server.port), PGUSER="app", PGDATABASE="app", PGPASSWORD=PASSWORD,
+        PGSSLROOTCERT=os.path.join(CERTIFICATES, "root.pem"))
+    begin = time.monotonic()
+    with subprocess.Popen([PROGRAM, *arguments], stdout=subprocess.PIPE, text=True, env=variables) as program:
+        for line in program.stdout:
+            orders[line.strip()]()
+        status = program.wait(PART_SECONDS_MAX)
+    print(f"  {'ok    ' if status == 0 else 'FAILED'} {' '.join(arguments)}  ({time.monotonic() - begin:.1f} s)", flush=True)
+    return status == 0
+
+
+def check_starts(server, version):
+    """The ways to start a session. A version that lacks one must say so, and not break."""
+    has_direct = version >= DIRECT_TLS_VERSION
+    has_3_2 = version >= PROTOCOL_3_2_VERSION
+    return [
+        check(server, "start", "request", "3.0", "ready"),
+        check(server, "start", "cleartext", "3.0", "ready"),
+        check(server, "start", "direct", "3.0", "ready" if has_direct else "ended"),
+        check(server, "start", "request", "3.2", "ready" if has_3_2 else "version"),
+    ]
+
+
+def check_version(programs):
+    text = subprocess.run([os.path.join(programs, "postgres"), "--version"], stdout=subprocess.PIPE, text=True, check=True).stdout
+    print(text.strip(), flush=True)
+    version = int(re.search(r"\) (\d+)", text)[1])
+    with tempfile.TemporaryDirectory() as directory:
+        primary = Server(programs, directory, "primary")
+        standby = Server(programs, directory, "standby")
+        try:
+            primary.create()
+            results = check_starts(primary, version)
+            results += [check(primary, part) for part in ("types", "requests", "idle")]
+            results.append(check(primary, "losses", orders={"restart": primary.restart_after_kill}))
+            standby.copy_from(primary)
+
+            def promote():
+                primary.kill()
+                standby.run("pg_ctl", "-D", standby.data, "-w", "promote")
+
+            results.append(check(primary, "failover", str(standby.port), orders={"promote": promote}))
+        finally:
+            for server in (primary, standby):
+                server.stop()
+    return all(results)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        raise SystemExit(__doc__)
+    # Each version runs, also after one failed.
+    sys.exit(0 if all([check_version(programs) for programs in sys.argv[1:]]) else 1)

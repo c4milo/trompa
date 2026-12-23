@@ -1,0 +1,127 @@
+//! Checks trompa against a real server, over TLS and with SCRAM. tools/check_servers.py starts the servers and runs
+//! this program, once for each part:
+//!
+//!     server_check start <request|direct|cleartext> <3.0|3.2> <ready, or the cause of the failure>
+//!     server_check types
+//!     server_check requests
+//!     server_check idle
+//!     server_check losses
+//!     server_check failover <port of the standby>
+//!
+//! The variables that the examples read say where the server is. `losses` and `failover` write orders to the output
+//! when a server must die.
+const std = @import("std");
+const common = @import("common");
+const trompa = @import("trompa");
+const loss_checks = @import("loss_checks.zig");
+const request_checks = @import("request_checks.zig");
+const statements = @import("statements.zig");
+const type_checks = @import("type_checks.zig");
+const Client = @import("client.zig").Client;
+
+const Part = enum { start, types, requests, idle, losses, failover };
+const TlsMode = enum { request, direct, cleartext };
+
+/// Shorter than the default, so that a pool finds a server that starts again.
+const backoff_ns_max: u64 = 500 * std.time.ns_per_ms;
+
+var host: common.Host = undefined;
+var settings: common.Settings = undefined;
+var client: Client = undefined;
+var endpoints: [2]trompa.Endpoint = undefined;
+
+pub fn main(init: std.process.Init) !void {
+    try host.init(init);
+    try settings.read(init);
+    const config = &settings.config;
+    config.auth.scram.is_binding_required = true;
+    config.backoff_ns_max = backoff_ns_max;
+    config.statement_timeout_ms = 0;
+
+    var arguments = init.minimal.args.iterate();
+    _ = arguments.next();
+    switch (try next_of(Part, &arguments)) {
+        .start => try check_start(config, &arguments),
+        .types => {
+            try client.open(&host, config);
+            try type_checks.run(&client);
+            try client.close();
+        },
+        .requests => try check_requests(config),
+        .idle => {
+            config.idle_probe_ns = request_checks.idle_probe_ns;
+            config.probe_wait_ns = request_checks.probe_wait_ns;
+            try client.open(&host, config);
+            try request_checks.idle(&client);
+            try client.close();
+        },
+        .losses => {
+            try client.open(&host, config);
+            try loss_checks.lose_server(&client);
+            try client.close();
+        },
+        .failover => try check_failover(config, try std.fmt.parseInt(u16, arguments.next() orelse return error.NoPort, 10)),
+    }
+}
+
+fn next_of(comptime Enum: type, arguments: *std.process.Args.Iterator) !Enum {
+    return std.meta.stringToEnum(Enum, arguments.next() orelse return error.MissingArgument) orelse error.UnknownArgument;
+}
+
+/// Opens one session, and looks whether it is ready or why it is not.
+fn check_start(config: *trompa.Config, arguments: *std.process.Args.Iterator) !void {
+    switch (try next_of(TlsMode, arguments)) {
+        .request => {},
+        .direct => config.tls_start = .direct,
+        .cleartext => {
+            config.tls = .cleartext;
+            config.auth.scram.is_binding_required = false;
+        },
+    }
+    const version = arguments.next() orelse return error.MissingArgument;
+    config.protocol_min = if (std.mem.eql(u8, version, "3.2")) .v3_2 else .v3_0;
+    const expected = arguments.next() orelse return error.MissingArgument;
+    try client.open(&host, config);
+    if (std.mem.eql(u8, expected, "ready")) {
+        try client.execute("SELECT 1");
+    } else {
+        const failure = try client.connect_failure();
+        if (!std.mem.eql(u8, expected, @tagName(failure.cause))) {
+            std.debug.print("expected {s}, found {t}\n", .{ expected, failure.cause });
+            return error.UnexpectedCause;
+        }
+    }
+    try client.close();
+}
+
+fn check_requests(config: *trompa.Config) !void {
+    config.statement_timeout_ms = request_checks.statement_timeout_ms;
+    try client.open(&host, config);
+    const script = try client.pool.submit_script(statements.tables, &client.options(), client.now_ns());
+    _ = try client.expect_done(script, .committed);
+    for (request_checks.checks) |check| {
+        check.run(&client) catch |err| {
+            std.debug.print("{s}: {t}\n", .{ check.name, err });
+            return err;
+        };
+    }
+    try client.close();
+}
+
+/// The standby comes first, so the pool must pass over it.
+fn check_failover(config: *trompa.Config, standby_port: u16) !void {
+    const primary_port = config.endpoints[0].port;
+    endpoints = .{ config.endpoints[0], config.endpoints[0] };
+    endpoints[0].port = standby_port;
+    config.endpoints = endpoints[0..1];
+    config.require = .any;
+    try client.open(&host, config);
+    try loss_checks.read_standby(&client, standby_port);
+    try client.close();
+
+    config.endpoints = &endpoints;
+    config.require = .primary;
+    try client.open(&host, config);
+    try loss_checks.change_server(&client, primary_port, standby_port);
+    try client.close();
+}

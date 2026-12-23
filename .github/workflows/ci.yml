@@ -2,6 +2,7 @@
 # the command that a developer runs by hand.
 #
 #   - `test`: `zig build test`, on macOS arm64, Linux x86-64 and Linux arm64, in Debug and ReleaseSafe.
+#   - `servers`: `tools/check_servers.py`, against PostgreSQL 15 to 19 from the PostgreSQL project's packages.
 #   - `verify`: `zig build verify`, the sapo proofs. sapo's build fetches the model checker CBMC.
 #   - `commits`: the commit linter over the commits of the push or of the pull request.
 #
@@ -36,6 +37,22 @@ jobs:
         run: zig build test
       - name: ReleaseSafe
         run: zig build test -Drelease
+
+  servers:
+    name: PostgreSQL 15 to 19
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/zig
+      - name: Install the servers
+        run: |
+          sudo apt-get install -y postgresql-common
+          echo 'create_main_cluster = false' | sudo tee /etc/postgresql-common/createcluster.conf
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-15 postgresql-16 postgresql-17 postgresql-18 postgresql-19
+      - run: zig build server-check
+      - run: python3 tools/check_servers.py /usr/lib/postgresql/{15,16,17,18,19}/bin
 
   verify:
     name: zig build verify

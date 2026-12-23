@@ -4,8 +4,8 @@ trompa is a PostgreSQL client library for Zig 0.16. It is for a program that run
 query never blocks the loop, and its result arrives as an event.
 
 **Status: under construction.** The client runs: a program can connect over TLS, log in, and run queries and
-transactions. The checks against real servers of each version come next. There is no release, and the API can
-change.
+transactions. It passes its checks against real servers of PostgreSQL 15 to 19. There is no release, and the
+API can change.
 
 What the design holds:
 
@@ -55,6 +55,8 @@ trompa needs Zig 0.16.0.
 
 - `zig build test` runs the lint, each test, the examples and the format check.
 - `zig build examples` builds the example programs into `zig-out/bin`.
+- `zig build server-check`, then `python3 tools/check_servers.py <directory of initdb>...`, checks trompa
+  against real servers.
 - `zig build verify` proves properties of the code for every input, up to a bound, with
   [sapo](https://github.com/c4milo/sapo).
 

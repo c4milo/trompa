@@ -87,8 +87,8 @@ consumer alone.
 - `io/trompa_rotor.zig` is the driver. `io/loopback/` is the simulated server on real sockets, and
   `io/driver_test/` is the driver's tests. Only the tests import those two.
 - `examples/` holds whole programs. Each one uses the library as any program does.
-- `tools/` holds the linters, the recorders and the check of the examples, which the library never links. `spec/`
-  holds the proofs.
+- `tools/` holds the linters, the recorders, and the checks of the examples and of real servers. The library
+  never links them. `spec/` holds the proofs.
 - Each module has its own `limits.zig` and `constants.zig` when it has limits or constants.
 
 ## Ask before
@@ -109,6 +109,9 @@ consumer alone.
   against a simulated server. A test skips when the machine cannot run its backend or has no IPv6.
 - `zig build examples`: the example programs, into `zig-out/bin`. They read `PGHOST` and the other variables of
   PostgreSQL's own programs, so they also run against a real server.
+- `zig build server-check`, then `python3 tools/check_servers.py <PostgreSQL's bin directory>...`: the checks
+  against real servers, one directory for each version. Run it as a user that is not root, after a change to
+  `connection`, `pool`, `tls` or `value`. CI runs it with PostgreSQL 15 to 19.
 - `zig build verify`: sapo's proofs. Run it after a change to a module that `spec/sapo/` covers.
   `zig build verify -- <text>` proves the proofs whose names hold the text.
 - `zig build fuzz -- [<count> [<first seed>]]`: gives the decoder of `wire` broken messages. Run it for
