@@ -133,6 +133,7 @@ fn stop_connection(state: *State, index: u8) void {
 /// The program gets no more rows of a request that it stopped.
 fn drop_rows(state: *State, index: u8) void {
     const slot = &state.memory.connections[index];
+    state.awake.set(index);
     if (slot.paused_by) |request| if (state.memory.requests[request].stop != null) {
         slot.paused_by = null;
     };

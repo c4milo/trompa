@@ -3,7 +3,8 @@
 //! what happened.
 //!
 //! - `connection.zig` holds the queue of requests. `input.zig` and `output.zig` hold the buffers.
-//! - `connection_receive.zig` takes the server's messages, and `connection_tls.zig` starts and ends TLS.
+//! - `connection_send.zig` writes the requests, `connection_receive.zig` takes the server's messages, and
+//!   `connection_tls.zig` starts and ends TLS.
 //! - `progress.zig` holds the rules of one request, and `write_cursor.zig` writes its messages.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -14,6 +15,7 @@ const wire = @import("wire");
 const connection_tls = @import("connection_tls.zig");
 const receive = @import("connection_receive.zig");
 const request_module = @import("request.zig");
+const send = @import("connection_send.zig");
 const server_error = @import("server_error.zig");
 const session_start = @import("session_start.zig");
 const write_cursor = @import("write_cursor.zig");
@@ -174,6 +176,8 @@ pub const Connection = struct {
     lacks_transaction: bool = false,
     /// Whether the first message can have reached the server.
     has_asked: bool = false,
+    /// The last event that `next` gave.
+    event: Event = .started,
 
     pub fn init(options: *const Options) Connection {
         assert(options.statements.len <= limits.statements_max);
@@ -223,9 +227,9 @@ pub const Connection = struct {
             self.is_spoiled = false;
             self.lacks_transaction = false;
         }
-        self.queue[self.queue_count] = self.plan(request);
+        self.queue[self.queue_count] = send.plan(self, request);
         self.queue_count += 1;
-        self.fill();
+        send.fill(self);
     }
 
     /// Whether the request belongs to the transaction that the last one leaves open.
@@ -250,7 +254,7 @@ pub const Connection = struct {
     pub fn derive(self: *Connection) void {
         assert(self.is_deriving());
         self.start.derive();
-        self.fill();
+        send.fill(self);
     }
 
     /// Whether the session has ended all its requests and can take one.
@@ -280,7 +284,7 @@ pub const Connection = struct {
             return;
         }
         self.output.sent(count);
-        if (self.output.is_empty()) self.fill();
+        if (self.output.is_empty()) send.fill(self);
     }
 
     /// The room for the next bytes of the socket. It is empty while the last event holds rows, because the
@@ -314,10 +318,11 @@ pub const Connection = struct {
         self.farewell = connection_tls.end(self, says_terminate);
     }
 
-    /// The next event, or null when the connection waits for the socket or for a request.
-    pub fn next(self: *Connection) ?Event {
-        // A pool asks each of its connections on each turn, and most of them have nothing.
-        if (self.is_idle() and self.input.is_quiet()) return null;
+    /// The next event, or null when the connection waits for the socket or for a request. The event is valid until
+    /// the next call.
+    pub fn next(self: *Connection) ?*const Event {
+        // A pool asks each of its connections on each turn, and most of them wait for the server or for a request.
+        if (self.phase == .ready and self.input.is_quiet() and !self.has_unwanted()) return null;
         self.input.drop_messages(self.rows_bytes);
         self.rows_bytes = 0;
         if (self.phase == .tls_requested) connection_tls.take_answer(self);
@@ -365,23 +370,29 @@ pub const Connection = struct {
         return self.queue[0].progress.has_error or (self.is_error_of_close and !is_told);
     }
 
+    /// Keeps the event until the next call of `next`.
+    pub fn give(self: *Connection, event: Event) *const Event {
+        self.event = event;
+        return &self.event;
+    }
+
     /// The end of the oldest request, or of the connection once no request is left.
-    fn next_end(self: *Connection) Event {
+    fn next_end(self: *Connection) *const Event {
         if (self.queue_count == 0) {
             self.phase = .closed;
-            return .{ .closed = .{
+            return self.give(.{ .closed = .{
                 .cause = self.close_cause,
                 .server = if (self.is_error_of_close) self.server_error.view() else null,
                 .tls = self.tls_failure,
-            } };
+            } });
         }
         const end = self.queue[0].progress.end_at_loss(self.close_cause.of_request(!self.has_ended_by_close), .{
             .is_whole = self.is_given(&self.queue[0]),
             .is_commit_whole = self.is_commit_given(),
         });
-        const ended = self.pop(&end);
+        const event = self.give(.{ .ended = self.pop(&end) });
         self.has_ended_by_close = true;
-        return .{ .ended = ended };
+        return event;
     }
 
     fn is_given(self: *const Connection, pending: *const Pending) bool {
@@ -395,90 +406,18 @@ pub const Connection = struct {
         return last.request.kind == .commit and self.is_given(last) and !self.is_void(last);
     }
 
-    /// What the server must do for a request. A request that waits behind another one is planned again
-    /// before it is written, because the other can prepare its statements.
-    fn plan(self: *const Connection, request: *const Request) Pending {
-        var unprepared: progress.Parts = .initEmpty();
-        var dynamic: progress.Parts = .initEmpty();
-        for (request.parts, 0..) |*part, index| switch (part.statement) {
-            .declared => |statement| {
-                assert(statement < self.statements.len);
-                if (!self.prepared.isSet(statement)) unprepared.set(index);
-            },
-            .dynamic => dynamic.set(index),
-        };
-        return .{
-            .request = request,
-            .progress = .init(&.{
-                .kind = request.kind,
-                .is_in_transaction = request.is_in_transaction,
-                .begins = request.begin != null,
-                .is_bundle = request.is_bundle,
-                .part_count = @intCast(request.parts.len),
-                .unprepared = unprepared,
-                .dynamic = dynamic,
-            }),
-            .cursor = .init(request, unprepared, self.is_spoiled and request.kind == .commit),
-        };
-    }
-
-    /// Whether the request is a statement that must not run, because one before it did not.
-    fn is_unwanted(self: *const Connection, pending: *const Pending) bool {
-        return self.is_spoiled and !pending.has_started and pending.request.kind == .statements;
-    }
-
-    /// A statement behind a BEGIN that fails would run, and commit by itself.
-    fn waits_for_begin(self: *const Connection, index: usize) bool {
-        return index > 0 and self.queue[index].request.kind == .statements and self.queue[index - 1].request.begin != null;
+    /// Whether the oldest request must not run. It then ends without a word of the server.
+    fn has_unwanted(self: *const Connection) bool {
+        return self.queue_count > 0 and send.is_unwanted(self, &self.queue[0]);
     }
 
     /// The end of the oldest request when it must not run, or null.
-    fn next_unwanted(self: *Connection) ?Event {
-        if (self.queue_count == 0 or !self.is_unwanted(&self.queue[0])) return null;
+    fn next_unwanted(self: *Connection) ?*const Event {
+        if (!self.has_unwanted()) return null;
         assert(self.written_count == 0);
-        const ended = self.pop(&.{ .cause = .transaction_aborted, .outcome = .not_committed, .rows = 0, .is_session_usable = true });
-        self.fill();
-        return .{ .ended = ended };
-    }
-
-    /// Writes what the output has room for. A request waits here while the one before it is described.
-    pub fn fill(self: *Connection) void {
-        var writer = self.output.writer() orelse return;
-        // What has no room waits for `sent`. An empty output has room for each statement and for a login.
-        switch (self.phase) {
-            .starting => self.start.write_due(&writer) catch assert(!self.output.is_empty()),
-            .ready => self.write_all(&writer) catch assert(!self.output.is_empty() or self.output.place(&writer) > self.output.written),
-            .tls_requested, .tls_handshake, .closing, .closed => return,
-        }
-        self.output.keep(&writer);
-    }
-
-    fn write_all(self: *Connection, writer: *core.Writer) core.Writer.Error!void {
-        try self.write_copy_refusal(writer);
-        for (self.written_count..self.queue_count) |index| {
-            const pending = &self.queue[index];
-            if (self.is_unwanted(pending) or self.waits_for_begin(index)) return;
-            if (!pending.has_started) pending.* = self.plan(pending.request);
-            pending.has_started = true;
-            try pending.cursor.write(writer, pending.request, self.statements);
-            if (!pending.cursor.is_whole()) return;
-            pending.end_at = self.output.place(writer);
-            self.written_count += 1;
-        }
-    }
-
-    /// The server drops a Sync that arrives while it waits for the data of a COPY. So a statement whose Sync
-    /// is out needs another one.
-    fn write_copy_refusal(self: *Connection, writer: *core.Writer) core.Writer.Error!void {
-        if (self.copy_refusal == .none) return;
-        const start = writer.index;
-        errdefer writer.index = start;
-        wire.client.copy_fail(writer, "trompa does not run COPY") catch |err| switch (err) {
-            error.NoSpaceLeft => return error.NoSpaceLeft,
-            error.ZeroByteInText => unreachable,
-        };
-        if (self.copy_refusal == .with_sync) try wire.client.sync(writer);
-        self.copy_refusal = .none;
+        const event = self.give(.{ .ended = self.pop(&.{ .cause = .transaction_aborted, .outcome = .not_committed, .rows = 0, .is_session_usable = true }) });
+        send.fill(self);
+        return event;
     }
 };
 
@@ -489,6 +428,7 @@ comptime {
 
 test {
     _ = @import("connection_receive.zig");
+    _ = @import("connection_send.zig");
     _ = @import("connection_tls.zig");
     _ = @import("input.zig");
     _ = @import("output.zig");

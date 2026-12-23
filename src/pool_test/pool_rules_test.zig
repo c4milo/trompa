@@ -5,6 +5,7 @@ const testing = std.testing;
 const fixtures = @import("fixtures.zig");
 const pool_bench = @import("pool_bench.zig");
 const Bench = pool_bench.Bench(fixtures.small);
+const Handle = @import("pool").Handle;
 const Select = fixtures.Select;
 const Value = @import("value").Value;
 const parameters_max = @import("value").limits.parameters_max;
@@ -255,6 +256,40 @@ test "a program can ask for the next rows before it lets go of the last ones" {
     try testing.expect(bench.pool.more(handle));
     try bench.run_for(0);
     try bench.expect_finals(&.{.{ .handle = handle, .outcome = .committed }});
+    try bench.finish(0);
+}
+
+/// The rows of a manual flow, right after the receive that brought them. The pool then waits for the program.
+fn take_rows(bench: *Bench) !Handle {
+    var options = bench.within(second_ns);
+    options.flow = .manual;
+    const handle = try bench.pool.submit(Select, .{}, &options, bench.network.now_ns);
+    bench.network.is_quiet = false;
+    // The request goes out in this step, and the answer comes after it.
+    _ = try bench.network.step(bench.network.now_ns);
+    try testing.expectEqual(null, bench.pool.take());
+    try bench.network.run_due();
+    try testing.expect(bench.pool.take().?.kind == .rows);
+    try testing.expectEqual(null, bench.pool.take());
+    return handle;
+}
+
+test "an event comes with the call that made it, and waits for no turn" {
+    var bench: Bench = undefined;
+    try bench.start(&fixtures.config);
+    _ = try bench.submit(Select, .{}, second_ns);
+    try bench.run_for(0);
+    const first = try take_rows(&bench);
+    try testing.expect(bench.pool.more(first));
+    try testing.expect(bench.pool.take().?.kind == .done);
+    const second = try take_rows(&bench);
+    try testing.expect(bench.pool.cancel(second, bench.network.now_ns));
+    // The program has each row, and the server ended the request before the cancel.
+    try testing.expect(bench.pool.take().?.kind == .done);
+    try bench.run_for(0);
+    _ = try take_rows(&bench);
+    bench.pool.close(bench.network.now_ns);
+    try testing.expect(bench.pool.take().?.kind == .failed);
     try bench.finish(0);
 }
 

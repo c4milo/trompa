@@ -260,7 +260,7 @@ caught. Where several tests fail, the table names the first.
 | N13 | `output.zig` | the place in the stream does not count the bytes that went out before | "a stream from the server is cut and ended at each byte" |
 | N14 | `connection.zig` | a request whose last byte is the last one that went out counts as cut | "each scenario comes to what it expects" |
 | N15 | `connection.zig` | a statement does not know that its COMMIT went out behind it | "a stream from the server is cut and ended at each byte" |
-| N16 | `connection.zig` | a request that waited is not planned again | "a request that waits for the statements of another does not prepare them again" |
+| N16 | `connection_send.zig` | a request that waited is not planned again | "a request that waits for the statements of another does not prepare them again" |
 | N17 | `connection.zig` | the input moves while the program reads its rows | "each scenario comes to what it expects" |
 | N18 | `connection_receive.zig` | a request stays open when its connection ends | "a stream from the server is cut and ended at each byte" |
 | N19 | `connection_receive.zig` | a request that waits for one that failed is never written | "each scenario comes to what it expects" |
@@ -314,9 +314,11 @@ caught. Where several tests fail, the table names the first.
 | N67 | `input.zig` | a connection that runs nothing does not hear a record | "test.the server's last record ends the session while the stream is open" |
 | N68 | `input.zig` | a connection that runs nothing does not hear a message | "test.a connection that runs nothing hears the server while the stream is open" |
 | N69 | `connection.zig` | a connection with no bytes says nothing of its requests | "test.each scenario comes to what it expects" |
+| N70 | `connection.zig` | a busy connection with no bytes does not end a statement that must not run | "test.each scenario comes to what it expects" |
+| N71 | `connection.zig` | a connection that closed with no bytes gives no end | "test.no program hears something false, and each request ends" |
 
 Rows N34 and later were run on 2026-12-23, for what the pool needs of a connection. N1 to N33 were run again
-that day. N45 and N66 need `zig build test-pool_test`, because only a pool makes such a request.
+that day. N45, N66 and N71 need `zig build test-pool_test`, because only a pool makes such a request.
 
 ## pool
 
@@ -432,6 +434,12 @@ several tests fail, the table names the first.
 | Q105 | `pool_connect.zig` | a connection of a closing pool tries its next address | "test.a pool that closes tries no other address" |
 | Q106 | `connection_slot.zig` | a cancel whose stream failed counts as one that is over | "test.a connection whose cancel can still act runs nothing more" |
 | Q107 | `rows.zig` | the address of an empty list of columns says whose the rows are | "the rows of a statement with no column read as its type" |
+| Q108 | `pool_state.zig` | `take` does not read a connection whose operation ended | "test.an event comes with the call that made it, and waits for no turn" |
+| Q109 | `pool_state.zig` | `take` does not read what a turn started | "test.no program hears something false, and each request ends" |
+| Q110 | `pool_state.zig` | `take` does not read the connections of a pool that closed | "test.an event comes with the call that made it, and waits for no turn" |
+| Q111 | `pool_stop.zig` | `take` does not read a connection whose request was stopped | "test.an event comes with the call that made it, and waits for no turn" |
+| Q112 | `pool_submit.zig` | `take` does not read a connection after `more` | "test.an event comes with the call that made it, and waits for no turn" |
+| Q113 | `pool_state.zig` | `take` forgets a connection that has more events | "test.no program hears something false, and each request ends" |
 
 ## io
 

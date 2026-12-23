@@ -15,6 +15,7 @@ const config_module = @import("config.zig");
 const connect = @import("pool_connect.zig");
 const connection_slot = @import("connection_slot.zig");
 const event_module = @import("event.zig");
+const limits = @import("limits.zig");
 const request_slot = @import("request_slot.zig");
 const stop = @import("pool_stop.zig");
 const work = @import("pool_work.zig");
@@ -79,6 +80,8 @@ pub const State = struct {
     ended: List = .{},
     /// No deadline of a request comes before this time.
     deadline_ns: u64 = never,
+    /// The connections that `take` reads. Another one has nothing for the program until its socket or a call adds it.
+    awake: std.StaticBitSet(limits.connections_max + limits.cancels_max) = .initFull(),
     /// What the last event holds until the next `take`.
     taken: union(enum) { nothing, connection: u8, request: Index } = .nothing,
     /// How many events the pool has made. The program gets them in that order.
@@ -137,13 +140,14 @@ pub const State = struct {
         connect.run_cancels(self);
         work.dispatch(self);
         connect.start_connections(self);
+        self.awake = .initFull();
         return self.write_operations(operations);
     }
 
     fn write_operations(self: *State, operations: []Operation) usize {
         var count: usize = 0;
         for (self.memory.connections, 0..) |*slot, index| {
-            for (0..connection_limit) |_| {
+            for (0..limits.operations_per_connection_max) |_| {
                 if (count == operations.len) return count;
                 const endpoint = &self.config.endpoints[slot.endpoint];
                 operations[count] = slot.next_operation(@intCast(index), endpoint, self.now.monotonic_ns, self.config.connect_ns) orelse break;
@@ -152,8 +156,6 @@ pub const State = struct {
         }
         return count;
     }
-
-    const connection_limit = @import("limits.zig").operations_per_connection_max;
 
     /// Runs one step of one login's keys, so that a login does not hold up the loop.
     fn derive(self: *State) void {
@@ -167,6 +169,7 @@ pub const State = struct {
     /// Notes how an operation ended. `turn` then has work.
     pub fn complete(self: *State, id: connection_slot.OperationId, result: *const connection_slot.Result, now_ns: u64) void {
         self.see(now_ns);
+        self.awake.set(id.connection);
         const slot = &self.memory.connections[id.connection];
         switch (id.kind) {
             .resolve, .connect => connect.complete_opening(self, id.connection, result),
@@ -210,14 +213,22 @@ pub const State = struct {
         self.release_taken();
         var first: ?u8 = null;
         for (self.memory.connections, 0..) |*slot, index| {
-            work.advance(self, @intCast(index));
-            const stash = if (slot.stash) |*stash| stash else continue;
-            if (first == null or stash.order < self.memory.connections[first.?].stash.?.order) first = @intCast(index);
+            if (!self.has_stash(@intCast(index))) continue;
+            if (first == null or slot.stash.?.order < self.memory.connections[first.?].stash.?.order) first = @intCast(index);
         }
         const stash = if (first) |index| &self.memory.connections[index].stash.? else return self.take_ended();
         if (self.ended.first) |index| if (self.memory.requests[index].end.order < stash.order) return self.take_ended();
         self.taken = .{ .connection = first.? };
         return stash.event;
+    }
+
+    /// Reads the connection when it can have an event and holds none.
+    fn has_stash(self: *State, index: u8) bool {
+        if (!self.awake.isSet(index)) return false;
+        const slot = &self.memory.connections[index];
+        if (slot.stash == null) work.advance(self, index);
+        if (slot.stash == null) self.awake.unset(index);
+        return slot.stash != null;
     }
 
     fn take_ended(self: *State) ?Event {
@@ -292,6 +303,7 @@ pub const State = struct {
         self.see(now_ns);
         if (self.is_closing) return;
         self.is_closing = true;
+        self.awake = .initFull();
         stop.end_all(self);
         connect.close_all(self);
         self.deadline_ns = never;

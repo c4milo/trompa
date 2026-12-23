@@ -213,7 +213,7 @@ pub const Link = struct {
             const event = self.connection.next() orelse break;
             has_event = true;
             try testing.expectEqual(null, self.closed);
-            switch (event) {
+            switch (event.*) {
                 .started => self.has_started = true,
                 .rows => |rows| try self.take_rows(rows),
                 .part_ended => |ended| try self.take_part_end(&ended),

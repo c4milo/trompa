@@ -6,14 +6,15 @@ const wire = @import("wire");
 const progress_module = @import("progress.zig");
 const connection_module = @import("connection.zig");
 const connection_tls = @import("connection_tls.zig");
+const send = @import("connection_send.zig");
 const Connection = connection_module.Connection;
 const Event = connection_module.Event;
 const Message = wire.Message;
 const Received = progress_module.Received;
 
 /// The next event of the messages that have arrived. Null says that the next message is not whole, or that
-/// the connection closed.
-pub fn next(self: *Connection) ?Event {
+/// the connection closed. An event is large, so each function here gives its address and not a copy.
+pub fn next(self: *Connection) ?*const Event {
     // Each pass takes a message or a record, so the bytes that wait bound the loop.
     for (0..self.input.buffer.len + 1) |_| {
         switch (find(self) catch return violate(self)) {
@@ -35,12 +36,12 @@ fn find(self: *Connection) wire.frame.Error!wire.frame.Next {
 }
 
 /// The input ends before a message does. That is the end when nothing more can arrive.
-fn wait(self: *Connection) ?Event {
+fn wait(self: *Connection) ?*const Event {
     if (self.input.is_ended) self.close(.ended);
     return null;
 }
 
-fn violate(self: *Connection) ?Event {
+fn violate(self: *Connection) ?*const Event {
     self.close(.protocol);
     return null;
 }
@@ -66,7 +67,7 @@ fn start_long_row(self: *Connection, long: *const wire.frame.TooLong) void {
 }
 
 /// Takes one whole message out of the input.
-fn take(self: *Connection, frame: *const wire.Frame) ?Event {
+fn take(self: *Connection, frame: *const wire.Frame) ?*const Event {
     const message = Message.parse(frame) catch return violate(self);
     const event = switch (message) {
         .notice_response => |*report| keep_warning(self, report),
@@ -81,7 +82,7 @@ fn take(self: *Connection, frame: *const wire.Frame) ?Event {
 }
 
 /// The last warning of a request goes out with its end. It can say that a commit is not on a standby.
-fn keep_warning(self: *Connection, report: *const wire.report.Report) ?Event {
+fn keep_warning(self: *Connection, report: *const wire.report.Report) ?*const Event {
     if (report.severity == .warning and self.queue_count > 0) {
         self.warning.store(report);
         self.has_warning = true;
@@ -89,14 +90,14 @@ fn keep_warning(self: *Connection, report: *const wire.report.Report) ?Event {
     return null;
 }
 
-fn change_setting(self: *Connection, setting: *const wire.session.Setting) ?Event {
+fn change_setting(self: *Connection, setting: *const wire.session.Setting) ?*const Event {
     if (self.start.stage == .authenticating) return violate(self);
     self.settings.set(setting);
     if (!self.settings.is_utf8) self.close(.encoding);
     return null;
 }
 
-fn on_start(self: *Connection, message: *const Message) ?Event {
+fn on_start(self: *Connection, message: *const Message) ?*const Event {
     const has_started = self.start.receive(message, &self.key) catch {
         self.close(switch (self.start.refusal) {
             .protocol => .protocol,
@@ -105,13 +106,13 @@ fn on_start(self: *Connection, message: *const Message) ?Event {
         });
         return null;
     };
-    self.fill();
+    send.fill(self);
     if (!has_started) return null;
     self.phase = .ready;
-    return .started;
+    return self.give(.started);
 }
 
-fn on_error(self: *Connection, report: *const wire.report.Report) ?Event {
+fn on_error(self: *Connection, report: *const wire.report.Report) ?*const Event {
     // A word that is not known counts as FATAL, because the server may have ended the session.
     if (report.severity != .failure) return on_fatal(self, report);
     if (self.phase == .starting or self.queue_count == 0) return on_fatal(self, report);
@@ -123,7 +124,7 @@ fn on_error(self: *Connection, report: *const wire.report.Report) ?Event {
     return null;
 }
 
-fn on_fatal(self: *Connection, report: *const wire.report.Report) ?Event {
+fn on_fatal(self: *Connection, report: *const wire.report.Report) ?*const Event {
     // An ERROR of the same request says more about it than the end of the session does.
     const has_error = self.queue_count > 0 and self.queue[0].progress.has_error;
     if (!has_error) self.server_error.store(report);
@@ -141,7 +142,7 @@ fn forget_statements(self: *Connection, report: *const wire.report.Report) void 
     };
 }
 
-fn on_request(self: *Connection, message: *const Message) ?Event {
+fn on_request(self: *Connection, message: *const Message) ?*const Event {
     if (self.queue_count == 0) return violate(self);
     const received = received_of(self, message) orelse return violate(self);
     const pending = &self.queue[0];
@@ -152,15 +153,15 @@ fn on_request(self: *Connection, message: *const Message) ?Event {
         .prepared => |part| self.prepared.set(pending.request.parts[part].statement.declared),
         .run => {
             pending.cursor.run();
-            self.fill();
+            send.fill(self);
         },
         .refuse_copy => {
             const is_statement = pending.request.kind == .statements;
             self.copy_refusal = if (is_statement and pending.cursor.is_whole()) .with_sync else .alone;
             // What is left of the request goes out behind the refusal. The server drops it, up to its Sync.
-            self.fill();
+            send.fill(self);
         },
-        .part_ended => |end| return .{ .part_ended = .{ .part = end.part, .cause = end.cause, .rows = end.rows, .warning = self.take_warning() } },
+        .part_ended => |end| return self.give(.{ .part_ended = .{ .part = end.part, .cause = end.cause, .rows = end.rows, .warning = self.take_warning() } }),
         .ended => |end| {
             // The server has no error to say that the transaction must not commit.
             if (end.cause == .type_mismatch) self.spoil();
@@ -168,10 +169,10 @@ fn on_request(self: *Connection, message: *const Message) ?Event {
                 self.lacks_transaction = true;
                 self.spoil();
             }
-            const event: Event = .{ .ended = self.pop(&end) };
+            const event = self.give(.{ .ended = self.pop(&end) });
             if (!end.is_session_usable) self.close(.unusable);
             // The next request can wait for this one, whose statements could not be described.
-            self.fill();
+            send.fill(self);
             return event;
         },
     }
@@ -248,7 +249,7 @@ fn columns_expected(self: *const Connection) usize {
 
 /// The rows that have arrived whole, from the one at the start of the input on. A message that is no row, or
 /// that is not right, waits for the next call.
-fn collect_rows(self: *Connection) Event {
+fn collect_rows(self: *Connection) *const Event {
     const messages = self.input.messages();
     const columns = columns_expected(self);
     var len: usize = 0;
@@ -260,11 +261,11 @@ fn collect_rows(self: *Connection) Event {
     self.rows_bytes = len;
     const part = self.queue[0].progress.part;
     const is_dynamic = self.queue[0].request.parts[part].statement == .dynamic;
-    return .{ .rows = .{
+    return self.give(.{ .rows = .{
         .part = part,
         .column_type_ids = if (is_dynamic) self.column_type_ids[0..@min(self.column_count, self.column_type_ids.len)] else &.{},
         .messages = messages[0..len],
-    } };
+    } });
 }
 
 /// The length of the row at the start of `messages`, or null when there is none that is whole and right.

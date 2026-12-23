@@ -142,7 +142,7 @@ fn read_events(state: *State, index: u8) void {
     // Each event takes a message at least, or it ends a request, a part of one or the connection.
     for (0..slot.input.len + limits.connection_requests_max + 1) |_| {
         const event = slot.connection.next() orelse return;
-        on_event(state, index, &event);
+        on_event(state, index, event);
         if (slot.stash != null or !slot.has_session) return;
     }
     unreachable;

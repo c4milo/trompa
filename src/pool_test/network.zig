@@ -154,6 +154,12 @@ pub const Network = struct {
         return true;
     }
 
+    /// Runs what is due, with no turn of the pool before it.
+    pub fn run_due(self: *Network) !void {
+        self.arm_receives();
+        try self.run();
+    }
+
     /// Gives a time to each receive that can end.
     fn arm_receives(self: *Network) void {
         for (&self.sockets) |*socket| {

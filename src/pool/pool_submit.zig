@@ -179,6 +179,7 @@ pub fn more(state: *State, handle: Handle) bool {
     if (slot.phase != .sent) return slot.phase == .queued;
     const index = RequestSlot.index_of(slot.id);
     const connection = &state.memory.connections[slot.connection.?];
+    state.awake.set(slot.connection.?);
     if (connection.paused_by == index) connection.paused_by = null;
     const stash = connection.stash orelse return true;
     if (stash.request == index) connection.wants_more = true;

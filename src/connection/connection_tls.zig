@@ -3,6 +3,7 @@ const assert = @import("std").debug.assert;
 const tls = @import("tls");
 const wire = @import("wire");
 const connection_module = @import("connection.zig");
+const send = @import("connection_send.zig");
 const Connection = connection_module.Connection;
 
 /// Asks for TLS, or starts it at once. The startup message, which has `startup_bytes`, waits for the end of
@@ -59,7 +60,7 @@ fn start_session(self: *Connection, session: *tls.Session) void {
         .trust => {},
         .scram => |exchange| exchange.bind(session.binding()),
     }
-    self.fill();
+    send.fill(self);
 }
 
 /// Opens the next record. False says that it is not whole, or that there is no TLS.

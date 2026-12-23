@@ -745,21 +745,21 @@ connections open, in cleartext. A row has four columns.
 | Read a row with no column | 153 | 12 ns |
 | Each scalar of §11 in a row, beside that | 53 to 103 | 2 to 5 ns |
 | An array of 8 `int8`, beside that | 709 | 32 ns |
-| A statement with no row | 16,931 | 0.88 µs |
-| A statement with one row | 19,640 | 1.1 µs |
-| A statement with 100 rows | 81,337 | 5.1 µs |
-| SQL that is known only at run time, with one row | 24,329 | 1.2 µs |
-| A batch of three statements | 29,024 | 1.5 µs |
-| A transaction of two statements, in three round trips | 55,413 | 3.0 µs |
-| A new pool of one connection, in cleartext | 55,971 | 34 µs |
-| The same with TLS and SCRAM, at 4,096 iterations | 56,198,336 | 4.0 ms |
+| A statement with no row | 15,069 | 0.80 µs |
+| A statement with one row | 16,740 | 0.90 µs |
+| A statement with 100 rows | 78,734 | 4.8 µs |
+| SQL that is known only at run time, with one row | 19,665 | 1.1 µs |
+| A batch of three statements | 22,730 | 1.3 µs |
+| A transaction of two statements, in three round trips | 48,349 | 2.6 µs |
+| A new pool of one connection, in cleartext | 52,746 | 34 µs |
+| The same with TLS and SCRAM, at 4,096 iterations | 56,183,018 | 4.0 ms |
 
 The times are the fastest of three runs, because other work on that machine slowed the medians by up to half.
 The counts are for the oldest x86-64 processor, and the times are for that machine's own.
 
 The first count of a statement was 45,857. A pool asks each connection for its next event on each turn, and
-the answer "nothing" filled 344 bytes with zeros. A connection that runs nothing and has no bytes now says so
-first. The key of the password is almost all of a login's time. The pool keeps the key, so a reconnect does not
+the answer "nothing" filled 344 bytes with zeros. A connection that has no bytes to read now says so first, and
+an event stays in its connection. `take` reads only the connections that something happened to. The key of the password is almost all of a login's time. The pool keeps the key, so a reconnect does not
 pay for it again (§10).
 
 ## 13. Tests and proofs

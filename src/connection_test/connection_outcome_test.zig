@@ -171,7 +171,7 @@ test "a connection that runs nothing hears the server while the stream is open" 
         @memcpy(client.receive_buffer()[0..message.bytes.len], message.bytes);
         client.received(message.bytes.len);
         const event = client.next();
-        try testing.expectEqual(message.cause, if (event) |*closed| closed.closed.cause else null);
+        try testing.expectEqual(message.cause, if (event) |closed| closed.closed.cause else null);
     }
 }
 
