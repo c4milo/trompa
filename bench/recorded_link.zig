@@ -104,7 +104,7 @@ fn start(link: anytype, operation: *const pool_module.Operation) void {
             link.pool.complete(operation.id, &.{ .sent = bytes.len }, now);
         },
         // The endpoints are addresses, and no connection ends.
-        .resolve, .close => unreachable,
+        .resolve, .connect_unix, .close => unreachable,
     }
 }
 
@@ -117,7 +117,7 @@ fn take_events(link: anytype, handlers: *const Handlers) usize {
             .rows => |rows| link.rows += handlers.read(rows),
             .copy_writable => |writer| link.rows += handlers.give(writer, link.rows),
             .done => ended += 1,
-            .failed, .copy_data, .listening, .notification, .credential_wanted => unreachable,
+            .failed, .copy_data, .listening, .notification, .credential_wanted, .replicating, .change => unreachable,
         }
     }
     unreachable;

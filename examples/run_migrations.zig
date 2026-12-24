@@ -23,6 +23,11 @@ var client: Client = undefined;
 pub fn main(init: std.process.Init) !void {
     try common.start_loop(&loop, init);
     try settings.read(init);
+    settings.config.settings = &.{
+        .{ .name = "search_path", .value = "shop, public" },
+        // A migration that waits for a table holds up each query that comes after it.
+        .{ .name = "lock_timeout", .value = "2s" },
+    };
     try client.init(.{ .io = init.io, .loop = &loop, .config = settings.config });
     try migrate();
     try client.finish();

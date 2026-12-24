@@ -10,6 +10,7 @@ const Client = client_module.Client;
 const testing = std.testing;
 
 const rounds: usize = 20;
+const connections: usize = 2;
 /// Long enough for a statement to start at the server.
 const start_ns: u64 = 200 * std.time.ns_per_ms;
 /// A stop that takes longer than this did not stop the statement.
@@ -29,7 +30,7 @@ pub fn run(client: *Client) !void {
 const checks = [_]request_checks.Check{
     .{ .name = "a prepared statement runs on each session of the server", .run = move },
     .{ .name = "a deadline stops a statement", .run = deadline },
-    .{ .name = "a cancel stops a statement", .run = cancel },
+    .{ .name = "a cancel stops a statement, and not the next one", .run = cancel },
     .{ .name = "nobody knows whether a commit happened when the server dies in it", .run = lose_commit },
 };
 
@@ -60,12 +61,16 @@ fn deadline(client: *Client) !void {
 }
 
 fn cancel(client: *Client) !void {
-    const begin_ns = client.now_ns();
-    const handle = try client.submit(statements.Sleep, .{ .seconds = sleep_seconds });
-    try client.wait(start_ns);
-    try testing.expect(client.inner.cancel(handle));
-    _ = try client.expect_failure(handle, .canceled, .not_committed);
-    try testing.expect(client.now_ns() - begin_ns < stop_ns_max);
+    for (0..rounds) |_| {
+        const begin_ns = client.now_ns();
+        const handle = try client.submit(statements.Sleep, .{ .seconds = sleep_seconds });
+        try client.wait(start_ns / rounds);
+        try testing.expect(client.inner.cancel(handle));
+        _ = try client.expect_failure(handle, .canceled, .not_committed);
+        try testing.expect(client.now_ns() - begin_ns < stop_ns_max);
+        // Nothing that comes later can end with the same cancel.
+        for (0..connections) |_| _ = try client.read(statements.Backend, .{});
+    }
 }
 
 /// The commit runs a trigger that sleeps. The error of the pooler says nothing of the commit.

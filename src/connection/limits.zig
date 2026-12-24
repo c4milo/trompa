@@ -34,9 +34,9 @@ pub const continuation_bytes_max: usize = 3;
 /// The most settings that a program gives to its sessions.
 pub const session_settings_max: usize = 16;
 
-/// The most settings of a startup message: those of the program, and the user, the database, the options, the encoding, the
-/// name of the application, the timeout and the kind of a replication.
-pub const settings_max: usize = session_settings_max + 7;
+/// The most settings that a startup message has beside those of the program: the user, the database, the options, the
+/// encoding, the name of the application, the timeout and the kind of a replication.
+pub const settings_max: usize = 7;
 
 /// The digits of a timeout in milliseconds, which is a `u32`.
 pub const timeout_digits_max: usize = 10;

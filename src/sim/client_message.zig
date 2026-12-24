@@ -192,7 +192,7 @@ test "each opening of wire reads as itself" {
     try testing.expectEqualStrings("secret", cancel.secret);
 
     writer = core.Writer.init(&buffer);
-    try wire.client.startup(&writer, wire.constants.protocol_3_2, &.{ .{ .name = "user", .value = "ada" }, .{ .name = "empty", .value = "" } });
+    try wire.client.startup(&writer, wire.constants.protocol_3_2, &.{&.{ .{ .name = "user", .value = "ada" }, .{ .name = "empty", .value = "" } }});
     try testing.expectEqual(writer.written().len, (try whole_len(writer.written(), 0)).?);
     const startup = (try parse_opening(writer.written())).startup;
     try testing.expectEqualStrings("ada", startup.setting("user").?);

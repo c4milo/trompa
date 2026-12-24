@@ -53,11 +53,13 @@ pub const Rows = struct {
     /// `Statement` read with `next`.
     pub fn get(self: *const Rows, comptime T: type, column: usize) Error!T {
         const type_ids = comptime value.column_type_ids(T) orelse @compileError("trompa: no column reads as " ++ @typeName(T));
+        // The id of a type with a name is another one in each database, and nothing has asked for it here.
+        if (type_ids.len == 0) @compileError("trompa: only a `Statement` reads " ++ @typeName(T) ++ "; cast the column to a type that is built in");
         if (self.internal.statement != null) return error.WrongStatement;
         const row = &(self.internal.row orelse return error.NoColumn);
         if (column >= @min(row.column_count, self.internal.rows.column_type_ids.len)) return error.NoColumn;
         const field: value.Field = .{ .name = "", .type_ids = type_ids };
-        if (!field.accepts(self.internal.rows.column_type_ids[column])) return error.WrongType;
+        if (!field.accepts(self.internal.rows.column_type_ids[column], &.{})) return error.WrongType;
         var columns = row.columns();
         for (0..column) |_| _ = columns.take();
         return value.read_column(T, columns.take());

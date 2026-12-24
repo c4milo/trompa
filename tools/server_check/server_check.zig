@@ -4,6 +4,8 @@
 //!     server_check start <request|direct|cleartext> <3.0|3.2> <ready, or the cause of the failure>
 //!     server_check tables
 //!     server_check types
+//!     server_check named_types
+//!     server_check extensions <hstore|vector>
 //!     server_check requests
 //!     server_check copies
 //!     server_check channels
@@ -32,6 +34,7 @@ const credential_checks = @import("credential_checks.zig");
 const listen_checks = @import("listen_checks.zig");
 const log_checks = @import("log_checks.zig");
 const loss_checks = @import("loss_checks.zig");
+const named_type_checks = @import("named_type_checks.zig");
 const polled_checks = @import("polled_checks.zig");
 const pooler_checks = @import("pooler_checks.zig");
 const replica_checks = @import("replica_checks.zig");
@@ -44,7 +47,7 @@ const type_checks = @import("type_checks.zig");
 const client_module = @import("client.zig");
 const Client = client_module.Client;
 
-const Part = enum { start, tables, types, requests, copies, channels, logs, schema, polled, login, socket, idle, settings, refused_settings, pooler, losses, replication, failover, replicas };
+const Part = enum { start, tables, types, named_types, extensions, requests, copies, channels, logs, schema, polled, login, socket, idle, settings, refused_settings, pooler, losses, replication, failover, replicas };
 const TlsMode = enum { request, direct, cleartext };
 
 /// Shorter than the default, so that a pool finds a server that starts again.
@@ -81,6 +84,13 @@ pub fn main(init: std.process.Init) !void {
         .types => {
             try client.open(io, &loop, config);
             try type_checks.run(&client);
+            try client.close();
+        },
+        .named_types => try check_requests(io, config, &named_type_checks.checks),
+        .extensions => {
+            const extension = try next_of(named_type_checks.Extension, &arguments);
+            try client.open(io, &loop, config);
+            try named_type_checks.check_extension(&client, extension);
             try client.close();
         },
         .requests => try check_requests(io, config, &request_checks.checks),

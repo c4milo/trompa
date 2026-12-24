@@ -4,24 +4,20 @@
 const std = @import("std");
 const trompa = @import("trompa");
 const Client = @import("client.zig").Client;
+const range_checks = @import("range_checks.zig");
 
 /// The longest text of a sample.
 const format_bytes_max: usize = 64;
 
 /// A value of trompa, and the server's text for it.
-fn Sample(comptime Type: type) type {
+pub fn Sample(comptime Type: type) type {
     return struct { Type, []const u8 };
 }
 
 /// The two statements of one type. `Received` is what a column has, which differs for an array.
-fn Pair(comptime sql_type: []const u8, comptime Type: type, comptime Received: type) type {
-    return CastPair(sql_type, sql_type, Type, Received);
-}
-
-/// `parameter` is the parameter and its casts, when the type of the parameter is another one.
-fn CastPair(comptime parameter: []const u8, comptime sql_type: []const u8, comptime Type: type, comptime Received: type) type {
+pub fn Pair(comptime sql_type: []const u8, comptime Type: type, comptime Received: type) type {
     return struct {
-        const Sent = trompa.Statement("SELECT ($1::" ++ parameter ++ ")::text AS value", struct { sent: ?Type }, struct { value: ?[]const u8 });
+        const Sent = trompa.Statement("SELECT ($1::" ++ sql_type ++ ")::text AS value", struct { sent: ?Type }, struct { value: ?[]const u8 });
         const Read = trompa.Statement("SELECT ($1::text)::" ++ sql_type ++ " AS value", struct { text: ?[]const u8 }, struct { value: ?Received });
     };
 }
@@ -47,13 +43,13 @@ const Cidr = Pair("cidr", trompa.Inet, trompa.Inet);
 const Json = Pair("json", trompa.Json, trompa.Json);
 const Jsonb = Pair("jsonb", trompa.Jsonb, trompa.Jsonb);
 
-/// An enum of the database, and the SQL that makes it. An array of it goes as a `text[]`.
+/// An enum of the database, and the SQL that makes it.
 const Mood = enum { sad, ok, @"very happy" };
 const mood_sql = "CREATE TYPE mood AS ENUM ('sad', 'ok', 'very happy')";
 const Label = Pair("mood", Mood, Mood);
-const LabelArray = CastPair("text[]::mood[]", "mood[]", []const ?Mood, trompa.Array(?Mood));
+const LabelArray = ArrayPair("mood", Mood);
 
-fn ArrayPair(comptime sql_type: []const u8, comptime Element: type) type {
+pub fn ArrayPair(comptime sql_type: []const u8, comptime Element: type) type {
     return Pair(sql_type ++ "[]", []const ?Element, trompa.Array(?Element));
 }
 
@@ -66,6 +62,8 @@ const Float4Array = ArrayPair("float4", f32);
 const Float8Array = ArrayPair("float8", f64);
 const NumericArray = ArrayPair("numeric", trompa.Numeric);
 const TextArray = ArrayPair("text", []const u8);
+const VarcharArray = ArrayPair("varchar", []const u8);
+const CidrArray = ArrayPair("cidr", trompa.Inet);
 const ByteaArray = ArrayPair("bytea", trompa.Bytes);
 const UuidArray = ArrayPair("uuid", trompa.Uuid);
 const DateArray = ArrayPair("date", trompa.Date);
@@ -78,18 +76,20 @@ const JsonArray = ArrayPair("json", trompa.Json);
 const JsonbArray = ArrayPair("jsonb", trompa.Jsonb);
 
 const scalars = .{ Bool, Int2, Int4, Int8, Oid, Float4, Float8, Numeric, Text, Label, Bytea, Uuid, Date, Time, Timestamp, Timestamptz, Interval, Inet, Cidr, Json, Jsonb };
-const arrays = .{ BoolArray, Int2Array, Int4Array, Int8Array, OidArray, Float4Array, Float8Array, NumericArray, TextArray, ByteaArray, UuidArray, DateArray, TimeArray, TimestampArray, TimestamptzArray, IntervalArray, InetArray, JsonArray, JsonbArray, LabelArray };
-const pairs = scalars ++ arrays;
+const arrays = .{ BoolArray, Int2Array, Int4Array, Int8Array, OidArray, Float4Array, Float8Array, NumericArray, TextArray, ByteaArray, UuidArray, DateArray, TimeArray, TimestampArray, TimestamptzArray, IntervalArray, InetArray, JsonArray, JsonbArray, LabelArray, VarcharArray, CidrArray };
+const pairs = scalars ++ arrays ++ range_checks.pairs;
 
-/// The statements for the list of the pool.
-pub const statements: [2 * pairs.len]type = blk: {
-    var found: [2 * pairs.len]type = undefined;
-    for (pairs, 0..) |pair, place| {
+pub const statements = statements_of(pairs);
+
+/// The statements of the pairs, for the list of the pool.
+pub fn statements_of(comptime tested: anytype) [2 * tested.len]type {
+    var found: [2 * tested.len]type = undefined;
+    for (tested, 0..) |pair, place| {
         found[2 * place] = pair.Sent;
         found[2 * place + 1] = pair.Read;
     }
-    break :blk found;
-};
+    return found;
+}
 
 const uuid_text = "01234567-89ab-cdef-fedc-ba9876543210";
 const uuid: trompa.Uuid = .{ .bytes = .{ 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10 } };
@@ -111,6 +111,7 @@ pub fn run(client: *Client) !void {
     try run_texts(client);
     try run_arrays(client);
     try run_more_arrays(client);
+    try range_checks.run(client);
 }
 
 fn run_numbers(client: *Client) !void {
@@ -179,6 +180,8 @@ fn run_more_arrays(client: *Client) !void {
     try check(client, IntervalArray, []const ?trompa.Interval, &.{.{ &.{ .{ .days = 2 }, null }, "{\"2 days\",NULL}" }});
     try check(client, InetArray, []const ?trompa.Inet, &.{.{ &.{ network, null, host }, "{2001:db8::/32,NULL,192.168.1.5}" }});
     try check(client, JsonArray, []const ?trompa.Json, &.{.{ &.{ .{ .text = "[1]" }, null }, "{[1],NULL}" }});
+    try check(client, VarcharArray, []const ?[]const u8, &.{.{ &.{ "a", null }, "{a,NULL}" }});
+    try check(client, CidrArray, []const ?trompa.Inet, &.{.{ &.{ network, null }, "{2001:db8::/32,NULL}" }});
     try check(client, LabelArray, []const ?Mood, &.{.{ &.{ .ok, null, .@"very happy" }, "{ok,NULL,\"very happy\"}" }});
 }
 
@@ -195,7 +198,7 @@ fn run_arrays(client: *Client) !void {
     try check(client, JsonbArray, []const ?trompa.Jsonb, &.{.{ &.{ .{ .text = "[1, 2]" }, null }, "{\"[1, 2]\",NULL}" }});
 }
 
-fn check(client: *Client, comptime Both: type, comptime Type: type, samples: []const Sample(Type)) !void {
+pub fn check(client: *Client, comptime Both: type, comptime Type: type, samples: []const Sample(Type)) !void {
     for (samples) |sample| {
         try check_sent(client, Both.Sent, sample[0], sample[1]);
         try check_read(client, Both.Read, Type, sample[0], sample[1]);
@@ -235,7 +238,7 @@ fn check_read(client: *Client, comptime S: type, comptime Type: type, expected: 
     _ = try client.expect_done(handle, .committed);
 }
 
-fn rows_of(event: trompa.Event, handle: trompa.Handle) !*trompa.Rows {
+pub fn rows_of(event: trompa.Event, handle: trompa.Handle) !*trompa.Rows {
     if (event.handle != handle) return error.OtherRequest;
     return switch (event.kind) {
         .rows => |rows| rows,
@@ -250,8 +253,32 @@ fn rows_of(event: trompa.Event, handle: trompa.Handle) !*trompa.Rows {
 fn expect_value(comptime Type: type, expected: Type, found: anytype) !void {
     if (Type == f64) return std.testing.expectEqual(@as(u64, @bitCast(expected)), @as(u64, @bitCast(found)));
     if (Type == f32) return std.testing.expectEqual(@as(u32, @bitCast(expected)), @as(u32, @bitCast(found)));
-    if (@TypeOf(found) == Type) return std.testing.expectEqualDeep(expected, found);
+    if (comptime std.meta.hasMethod(Type, "copy_to")) return expect_numbers(expected, found);
+    if (comptime !has_iterator(@TypeOf(found))) return std.testing.expectEqualDeep(expected, found);
     var elements = found.iterator();
-    for (expected) |element| try std.testing.expectEqualDeep(element, elements.next().?);
+    if (@typeInfo(Type) == .pointer) {
+        for (expected) |element| try expect_element(element, elements.next().?);
+    } else {
+        var others = expected.iterator();
+        while (others.next()) |element| try std.testing.expectEqualDeep(element, elements.next().?);
+    }
     try std.testing.expect(elements.next() == null);
+}
+
+/// A vector that was read has its numbers in the row.
+fn expect_numbers(expected: anytype, found: @TypeOf(expected)) !void {
+    try std.testing.expectEqual(expected.count(), found.count());
+    for (0..expected.count()) |index| try std.testing.expectEqual(expected.at(index), found.at(index));
+}
+
+/// The element of an array can itself have its own bytes, which are not those of the sample.
+fn expect_element(expected: anytype, found: @TypeOf(expected)) !void {
+    const Element = @typeInfo(@TypeOf(expected)).optional.child;
+    if (comptime !has_iterator(Element) and !std.meta.hasMethod(Element, "copy_to")) return std.testing.expectEqualDeep(expected, found);
+    if (expected == null or found == null) return std.testing.expect(expected == null and found == null);
+    try expect_value(Element, expected.?, found.?);
+}
+
+fn has_iterator(comptime Type: type) bool {
+    return std.meta.hasMethod(Type, "iterator");
 }

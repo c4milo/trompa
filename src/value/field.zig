@@ -3,37 +3,81 @@
 const std = @import("std");
 const core = @import("core");
 const array = @import("array.zig");
+const named_type = @import("named_type.zig");
 const scalar = @import("scalar.zig");
 const TypeId = @import("type_id.zig").TypeId;
 const ReadError = scalar.ReadError;
 const WriteError = scalar.WriteError;
 
-/// What a connection checks a parameter or a column against, once the server has described it.
+/// What a connection checks a parameter, a column or an attribute against, once the server has described it.
 pub const Field = struct {
     name: []const u8,
     /// The types of PostgreSQL that the Zig type holds. The first one is the usual one.
     type_ids: []const TypeId,
+    /// The place of the type among the names of the statement, when only the database knows its id. The field is then of that
+    /// type alone.
+    named: ?u8 = null,
 
-    pub fn accepts(self: *const Field, type_id: u32) bool {
+    /// `named_ids` has the id of each of those names.
+    pub fn accepts(self: *const Field, type_id: u32, named_ids: []const u32) bool {
+        if (self.named) |place| return type_id == named_ids[place];
         return @as(TypeId, @enumFromInt(type_id)).is_in(self.type_ids);
     }
 };
 
 /// The types of PostgreSQL that a parameter of the Zig type `Type` can have, or null when §11 does not
-/// list `Type`. An array holds the id of its elements, and PostgreSQL refuses another one. So an array
-/// of texts or of labels goes to a `text[]` alone, and SQL casts it for a `varchar[]` or for an array of an enum.
+/// list `Type`. A type with a name has none (`sql_name`).
 pub fn parameter_type_ids(comptime Type: type) ?[]const TypeId {
-    if (array.is_element(Type)) return scalar.type_ids(NonNull(Type));
-    const Element = SliceElement(NonNull(Type)) orelse return null;
-    return array.type_ids(Element)[0..1];
+    const Present = NonNull(Type);
+    const Element = SliceElement(Present) orelse return if (array.is_element(Type) and is_writable(Present)) scalar.type_ids(Present) else null;
+    return if (is_writable(NonNull(Element))) array.type_ids(Element) else null;
 }
 
 /// The types of PostgreSQL that a column of the Zig type `Type` can have, or null when §11 does not list
-/// `Type`.
+/// `Type`. A type with a name has none (`sql_name`).
 pub fn column_type_ids(comptime Type: type) ?[]const TypeId {
-    if (array.is_element(Type)) return scalar.type_ids(NonNull(Type));
-    const Element = ArrayElement(NonNull(Type)) orelse return null;
-    return array.type_ids(Element);
+    const Present = NonNull(Type);
+    const Element = ArrayElement(Present) orelse return if (array.is_element(Type) and is_readable(Present)) scalar.type_ids(Present) else null;
+    return if (is_readable(NonNull(Element))) array.type_ids(Element) else null;
+}
+
+/// The same for an attribute of a composite type, which can be for a parameter or for a column.
+pub fn attribute_type_ids(comptime Type: type) ?[]const TypeId {
+    return parameter_type_ids(Type) orelse column_type_ids(Type);
+}
+
+fn is_writable(comptime Scalar: type) bool {
+    return switch (named_type.kind_of(Scalar) orelse return true) {
+        .label => true,
+        .composite => for (@typeInfo(Scalar).@"struct".fields) |attribute| {
+            if (parameter_type_ids(attribute.type) == null) break false;
+        } else true,
+        .record => false,
+        .own => @hasDecl(Scalar, "to_postgres"),
+    };
+}
+
+fn is_readable(comptime Scalar: type) bool {
+    return switch (named_type.kind_of(Scalar) orelse return true) {
+        .label => true,
+        .composite, .record => for (@typeInfo(Scalar).@"struct".fields) |attribute| {
+            if (column_type_ids(attribute.type) == null) break false;
+        } else true,
+        .own => @hasDecl(Scalar, "from_postgres"),
+    };
+}
+
+/// The type as SQL writes it, or null when its id is the same in each database.
+pub fn sql_name(comptime Type: type) ?[]const u8 {
+    const Present = NonNull(Type);
+    const Element = ElementOf(Present) orelse return if (named_type.kind_of(Present) == .record) null else named_type.name_of(Present);
+    const name = sql_name(Element) orelse return null;
+    return name ++ "[]";
+}
+
+/// The element of an array, whether it is for a parameter or for a column. Null for another type.
+pub fn ElementOf(comptime Type: type) ?type {
+    return SliceElement(Type) orelse ArrayElement(Type);
 }
 
 /// Writes the length of a parameter, then its bytes. A write that fails writes nothing.
@@ -63,7 +107,7 @@ fn sized_bytes(comptime Type: type) ?usize {
     return if (array.is_element(Type)) scalar.sized_bytes(NonNull(Type)) else null;
 }
 
-fn NonNull(comptime Type: type) type {
+pub fn NonNull(comptime Type: type) type {
     return switch (@typeInfo(Type)) {
         .optional => |optional| optional.child,
         else => Type,
@@ -96,7 +140,7 @@ const longest_bytes: usize = 64;
 test "a type has the ids of its parameter and of its column" {
     try testing.expectEqualSlices(TypeId, &.{.int8}, comptime parameter_type_ids(i64).?);
     try testing.expectEqualSlices(TypeId, &.{ .text, .varchar, .bpchar, .name }, comptime parameter_type_ids(?[]const u8).?);
-    try testing.expectEqualSlices(TypeId, &.{.text_array}, comptime parameter_type_ids([]const []const u8).?);
+    try testing.expectEqualSlices(TypeId, &.{ .text_array, .varchar_array, .bpchar_array, .name_array }, comptime parameter_type_ids([]const []const u8).?);
     try testing.expectEqualSlices(TypeId, &.{.int8_array}, comptime parameter_type_ids(?[]const ?i64).?);
     try testing.expectEqualSlices(TypeId, &.{ .text_array, .varchar_array, .bpchar_array, .name_array }, comptime column_type_ids(?array.Array(?[]const u8)).?);
     try testing.expectEqualSlices(TypeId, &.{ .inet, .cidr }, comptime column_type_ids(Inet).?);
@@ -125,20 +169,19 @@ test "a type that is not in the list has no id" {
 
 test "a field accepts the ids of its type and no other" {
     const field: Field = .{ .name = "name", .type_ids = comptime column_type_ids([]const u8).? };
-    for ([_]u32{ 25, 1043, 1042, 19 }) |type_id| try testing.expect(field.accepts(type_id));
-    for ([_]u32{ 0, 17, 1009, 3802, 16385, std.math.maxInt(u32) }) |type_id| try testing.expect(!field.accepts(type_id));
+    for ([_]u32{ 25, 1043, 1042, 19 }) |type_id| try testing.expect(field.accepts(type_id, &.{}));
+    for ([_]u32{ 0, 17, 1009, 3802, 16385, std.math.maxInt(u32) }) |type_id| try testing.expect(!field.accepts(type_id, &.{}));
 }
 
 test "a field of a label accepts a text and each type that is not built in" {
     const Mood = enum { sad, ok };
     const field: Field = .{ .name = "mood", .type_ids = comptime column_type_ids(?Mood).? };
     const labels: Field = .{ .name = "moods", .type_ids = comptime column_type_ids(array.Array(Mood)).? };
-    for ([_]u32{ 25, 1043, 16_384, 24_577 }) |type_id| try testing.expect(field.accepts(type_id));
-    for ([_]u32{ 0, 17, 23, 3802, 16_383 }) |type_id| try testing.expect(!field.accepts(type_id));
-    for ([_]u32{ 1009, 24_576 }) |type_id| try testing.expect(labels.accepts(type_id));
-    try testing.expect(!labels.accepts(25));
-    // The bytes of an array hold the id of its elements, and only the database knows that of an enum.
-    try testing.expectEqualSlices(TypeId, &.{.text_array}, comptime parameter_type_ids([]const Mood).?);
+    for ([_]u32{ 25, 1043, 16_384, 24_577 }) |type_id| try testing.expect(field.accepts(type_id, &.{}));
+    for ([_]u32{ 0, 17, 23, 3802, 16_383 }) |type_id| try testing.expect(!field.accepts(type_id, &.{}));
+    for ([_]u32{ 1009, 24_576 }) |type_id| try testing.expect(labels.accepts(type_id, &.{}));
+    try testing.expect(!labels.accepts(25, &.{}));
+    try testing.expectEqualSlices(TypeId, labels.type_ids, comptime parameter_type_ids([]const Mood).?);
 }
 
 test "a parameter that is NULL writes no bytes, and an empty array is apart from it" {

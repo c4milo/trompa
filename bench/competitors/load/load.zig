@@ -35,9 +35,9 @@ const Load = struct {
     /// Sends each request whose instant has come, as many as the bound allows.
     fn send(load: *Load, now_ns: u64) !void {
         var batch: [limits.in_flight_max]Message = undefined;
-        const room = limits.in_flight_max - (load.sent - load.answered);
+        const free = limits.in_flight_max - (load.sent - load.answered);
         var count: usize = 0;
-        for (batch[0..room]) |*message| {
+        for (batch[0..free]) |*message| {
             const sequence = load.sent + @as(u32, @intCast(count));
             if (sequence == load.total or load.planned_ns(sequence) > now_ns) break;
             message.* = .{ .sequence = sequence, .key = sequence *% constants.key_step % constants.keys + 1 };

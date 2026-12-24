@@ -535,8 +535,8 @@ pub const Notification = struct { channel: []const u8, payload: []const u8, proc
 7. **The program must take the events.** While one waits, the connection reads nothing. The server then keeps each
    notification of all databases in one queue of 8 GB, and a NOTIFY fails when the queue is full.
 8. The connection has the probes of §9, and no age. A new session would lose notifications for no gain.
-9. A LISTEN needs a primary and a session of its own. A standby refuses it. PgBouncer gives a session to each
-   transaction with `pool_mode = transaction`, so the LISTEN is lost there and no error says so.
+9. A LISTEN needs a primary and a session of its own. A standby refuses it. Behind a connection pooler it can be lost,
+   and no error says so (§9, "Behind a connection pooler").
 
 To send one, a program runs a statement that trompa has ready. It can be in a transaction, and the others hear it
 only after the commit:
@@ -847,9 +847,9 @@ pub const ConnectionUrl = struct {
 1. The URL has the form of libpq: `postgres://user:password@host:port,host:port/database?name=value`. The scheme can
    also be `postgresql`. The texts go to `buffer`, and one with the length of the URL is always long enough.
 2. What the URL leaves out has the default of `Config`. `Config.check` then refuses a URL without a host or a user.
-3. The settings are `application_name`, `channel_binding`, `connect_timeout`, `min_protocol_version`, `sslmode`,
-   `sslnegotiation`, `sslrootcert` and `target_session_attrs`. Another one is `error.UnknownSetting`, so a word with
-   a spelling error never passes.
+3. The settings are `application_name`, `channel_binding`, `connect_timeout`, `min_protocol_version`, `options`,
+   `sslmode`, `sslnegotiation`, `sslrootcert` and `target_session_attrs`. Another one is `error.UnknownSetting`, so a
+   word with a spelling error never passes. A setting of PostgreSQL goes into `options`, as `options=-c%20geqo%3Doff`.
 4. The session checks the certificate, also with `sslmode=require` and `verify-ca`, for which libpq checks less. The
    word `disable` gives cleartext. `allow` and `prefer` are `error.InvalidSetting`, because libpq then falls back to
    cleartext.
@@ -871,15 +871,19 @@ config.settings = &.{
    `RESET` goes back to it.
 2. A server that does not know a setting, or does not let the user change it, refuses the session. The log then has an
    entry `start_failed` with the server's SQLSTATE.
-3. The names `user`, `database`, `replication`, `client_encoding`, `application_name` and `statement_timeout` are
-   `error.InvalidSetting`, because `Config` has a field for each or trompa needs its own value. So is a name that starts
-   with `_pq_.`, which the protocol keeps for itself.
-4. The name `options` is the one that libpq has. The server reads command-line options from its value, such as
-   `-c geqo=off`. Some hosted services read the name of a database from it. A URL can have it too.
+3. The names `user`, `database`, `options`, `replication`, `client_encoding`, `application_name` and `statement_timeout`
+   are `error.InvalidSetting`, because `Config` has a field for each or trompa needs its own value. So is a name that
+   starts with `_pq_.`, which the protocol keeps for itself. A pool has 16 settings at most.
+4. `Config.server_options` holds options as the command line of the server has them, such as `-c geqo=off`. It is
+   libpq's parameter `options`, and a URL can have it by that name. Some hosted services read the name of a project
+   from it.
 5. `Config.session_sql` is SQL that runs once at the start of each session, before the first request. It is for what no
-   setting can do, such as `LOAD`. It can hold several statements, as a script can. When it fails, the session ends, and
-   the log has an entry `start_failed` with the cause `session_sql`.
+   setting can do, such as `LOAD`. It can hold several statements, as a script can, and it has the rest of
+   `startup_ns`. When it fails or leaves a transaction open, the session ends, and the log has an entry `start_failed`
+   with the cause `session_sql`.
 6. The connections of `listen` and `replicate` have the settings too. They do not run `session_sql`.
+7. A session goes back to the pool as a request leaves it. So a `SET` stays for the next request, and `SET LOCAL` in a
+   transaction does not (§9).
 
 ### A server on the same machine
 
@@ -1160,7 +1164,7 @@ A second try then waits for the first one to end. `examples/compare_and_swap.zig
 Three limits, from the inside out:
 
 1. `Config.statement_timeout_ms` is sent when the connection starts, and the server enforces it. It
-   holds even when the client has died. The default is 30 s.
+   holds even when the client has died. The default is 30 s. Zero sends nothing, so the server's own setting holds.
 2. `RequestOptions.deadline_ns` covers the queue, the connection and the query. The pool has no
    default for it, and the client's `timeout` has 30 s. So no query waits forever by accident.
 3. `cancel` ends a request early.
@@ -1237,7 +1241,34 @@ Rules:
 
 ### Behind a connection pooler
 
-A pooler such as PgBouncer stands between the pool and the server, and gives a server session to each transaction. TODO
+A pooler such as PgBouncer stands between the clients and the server. It has fewer sessions with the server than it has
+clients. With `pool_mode = transaction`, a client has one of them for one transaction, and maybe another one for the next.
+With `pool_mode = session`, a client keeps its session until it goes.
+
+What works through both modes: statements, batches, transactions, scripts, COPY, database migrations, deadlines and
+cancels. PgBouncer 1.21 and later follow prepared statements when `max_prepared_statements` is more than zero, which is
+the default since 1.24.
+
+1. **PgBouncer refuses a setting that it does not know, and `statement_timeout` is one of them.** trompa sends that one
+   unless `Config.statement_timeout_ms` is zero. The log then has `start_failed` with the server's error `08P01`,
+   "unsupported startup parameter: statement_timeout". There are two ways out:
+   - `track_extra_parameters = IntervalStyle, statement_timeout` in the configuration of PgBouncer. It then gives the
+     timeout to each session of the server that it takes for this client.
+   - `Config.statement_timeout_ms = 0`. The timeouts of the requests still hold, because trompa cancels a statement that
+     is late. What is lost is the limit that holds when the program itself has died. The role can have one:
+     `ALTER ROLE app SET statement_timeout = '30s'`.
+2. The same holds for each name in `Config.settings`. A setting of the role or of the database needs nothing from the
+   pooler.
+3. With `pool_mode = transaction`, what belongs to a session is lost or goes to another client: `listen`, `SET` without
+   `LOCAL`, temporary tables, advisory locks of a session, and `Config.session_sql`. trompa cannot see the mode, so it
+   does not refuse them.
+4. A replication goes to the server itself.
+5. **An error of a pooler proves nothing.** When the server dies in a commit, the pooler ends its client with a FATAL error
+   of its own. FATAL says nothing of the commit (§7), so the outcome is `unknown`.
+6. trompa asks each session at its start whether the server is a standby. A pooler answers that for the server which it
+   knew first. So an endpoint is a pooler in front of one server, and not one that shares its clients between a primary and
+   its replicas.
+7. PgBouncer has no SCRAM-SHA-256-PLUS, so `is_binding_required` must be false there.
 
 ### What a turn looks at
 
@@ -1573,11 +1604,14 @@ measured, unless the reason says otherwise.
 | `statements_max` | 256 | one bit each on every connection |
 | `parameters_max` | 64 | the protocol allows 65,535 |
 | `columns_max` | 64 | PostgreSQL allows 1,664 in a result |
+| `named_types_max` | 32 | the types of one statement that have a name, with those inside a composite type |
+| `named_columns_max` | 128 | those types and their attributes, which are the columns of the query that names them |
 | `batch_statements_max` | 16 | bounds the results that one handle waits for |
 | `numeric_scale_max` | 16,383 | PostgreSQL's own limit for the decimals of a `numeric` |
 | `numeric_digits_max` | 11 | the digits of base 10,000 that an `i128` can fill |
 | `requests_max` | 32 | the requests of one transaction that a connection has sent or will send |
-| `settings_max` | 8 | the settings of a startup message |
+| `session_settings_max` | 16 | the settings that a program gives to each session |
+| `settings_max` | 7 | what trompa sets in a startup message, beside the settings of the program |
 | `request_bytes` | 8,192, option | the parameters of one request; more is `error.RequestTooLarge` |
 | `message_bytes` | 65,536, option | the longest server message that is kept whole, such as a row |
 | `record_bytes_max` | 16,645 | RFC 9846: 5 for the header, 16,384, and 256 for expansion |

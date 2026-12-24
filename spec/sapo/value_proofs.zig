@@ -159,3 +159,45 @@ pub fn proof_a_number_of_any_count_of_digits_is_read_in_its_value() void {
     const number = value.Numeric.from_postgres(any_bytes()) catch return;
     sapo.assert(number.scale <= value.limits.numeric_scale_max, "a number that was read can be written");
 }
+
+/// One byte more than the longest range of `i32`: a byte of flags, and two bounds with a length.
+const int4range_bytes = 18;
+
+/// A range that was read can be written, and it then has as many bytes as before.
+pub fn proof_a_range_reads_from_any_bytes() void {
+    const bytes = sapo.any([int4range_bytes]u8);
+    const len = sapo.any(u8);
+    if (len > int4range_bytes) return;
+    const range = value.Range(i32).from_postgres(bytes[0..len]) catch return;
+    var buffer: [int4range_bytes]u8 = undefined;
+    var writer = core.Writer.init(&buffer);
+    range.to_postgres(&writer) catch unreachable;
+    sapo.assert(writer.index == len, "a range that was read writes as many bytes");
+}
+
+const DateMultirange = value.Multirange(value.Date);
+
+pub const proof_a_multirange_of_any_count_is_read_in_its_value_options: sapo.Options = .{
+    .loop_invariants = &.{sapo.loop_invariant(DateMultirange.check_ranges, elements_hold, .{
+        .values = &.{ "reader", "left", "ranges" },
+        .decreases = elements_fall,
+    })},
+};
+pub fn proof_a_multirange_of_any_count_is_read_in_its_value() void {
+    const bytes = any_bytes();
+    const multirange = DateMultirange.from_postgres(bytes) catch return;
+    sapo.assert(lies_in(multirange.internal.bytes, bytes), "the ranges lie in the value");
+}
+
+const range_count = 2;
+const range_bytes = 26;
+
+pub const proof_each_range_of_a_multirange_reads_again_options: sapo.Options = .{ .unwind = range_count + 1 };
+pub fn proof_each_range_of_a_multirange_reads_again() void {
+    const ranges = sapo.any([range_bytes]u8);
+    DateMultirange.check_ranges(&ranges, range_count) catch return;
+    const multirange: DateMultirange = .{ .count = range_count, .internal = .{ .bytes = &ranges } };
+    var iterator = multirange.iterator();
+    while (iterator.next()) |_| {}
+    sapo.assert(iterator.ranges.bytes.len == 0, "the ranges are the whole multirange");
+}

@@ -1,8 +1,11 @@
 //! The scenarios with a COPY that the program asks for as one: what it gives, and what each request comes to.
+const std = @import("std");
+const assert = std.debug.assert;
 const connection = @import("connection");
 const sim = @import("sim");
 const value = @import("value");
 const fixtures = @import("fixtures.zig");
+const named_fixtures = @import("named_fixtures.zig");
 const Answer = sim.Answer;
 const Column = sim.script.Column;
 const Expected = fixtures.Expected;
@@ -38,7 +41,10 @@ pub fn put(writer: *connection.CopyWriter, request: *const Request, row: *const 
     inline for (.{ LoadItems, LoadParts, LoadGuarded, LoadOthers }) |Load| {
         if (check == &Load.check) return writer.put(Load, .{ .id = row.id, .name = row.name });
     }
-    unreachable;
+    const Moods = named_fixtures.LoadMoods;
+    assert(check == &Moods.check);
+    const Mood = @typeInfo(@FieldType(Moods.Row, "name")).optional.child;
+    return writer.put(Moods, .{ .id = row.id, .name = if (row.name) |name| std.meta.stringToEnum(Mood, name).? else null });
 }
 
 const int4_id: u32 = 23;
@@ -83,7 +89,7 @@ pub const answers = [_]Answer{
     .{ .sql = copy_wrong, .failure = .{ .stage = .parse, .report = .{ .code = "42P01", .message = "relation \"wrong\" does not exist" } } },
 };
 
-fn load(comptime Load: type) Part {
+pub fn load(comptime Load: type) Part {
     return .{ .statement = .{ .copy = .{ .sql = Load.sql, .check = &Load.check } } };
 }
 

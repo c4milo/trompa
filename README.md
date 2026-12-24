@@ -45,7 +45,7 @@ The name is Spanish for an elephant's trunk. The elephant is PostgreSQL's animal
 | Logical replication | Each committed change of your tables as a typed event, with a guard for the disk of the server |
 | Types | [23 types of PostgreSQL](#types), your own enums, arrays of all these, and NULL |
 | Control | A timeout on each request, cancel, and a flow that waits until you ask for more rows |
-| Pool | A fixed count of connections, with health checks, reconnects and failover to another server |
+| Pool | A fixed count of connections, with health checks, reconnects and failover to another server. It also works through PgBouncer |
 | Replicas | Reads from read-only replicas, also right after a write that they must see |
 | Errors | The SQLSTATE, the message, and the name of the constraint, the table and the column |
 | Systems | Linux 6.17 or later on x86-64 and arm64, with io_uring or epoll. macOS on arm64, with kqueue |
@@ -219,6 +219,36 @@ Give each request a `token`, such as the index of its caller. Each event of the 
 | [read_from_replica.zig](examples/read_from_replica.zig) | A write on the primary, and a read from a replica that sees it |
 | [follow_changes.zig](examples/follow_changes.zig) | A search index that follows a table |
 | [run_migrations.zig](examples/run_migrations.zig) | Database migrations, before the program does anything else |
+
+### Settings of each connection
+
+A connection can start with settings of PostgreSQL. They cost no round trip:
+
+```zig
+settings.config.settings = &.{
+    .{ .name = "search_path", .value = "shop, public" },
+    // A migration that waits for a table holds up each query that comes after it.
+    .{ .name = "lock_timeout", .value = "2s" },
+};
+```
+
+When no setting does what you need, put SQL in `config.session_sql`. It runs once on each connection, before the first
+request.
+
+### PgBouncer and other poolers
+
+trompa has a pool of its own, so most programs need no pooler. When yours connects through
+[PgBouncer](https://www.pgbouncer.org), it needs version 1.21 or later, and one line in its configuration:
+
+```ini
+track_extra_parameters = IntervalStyle, statement_timeout
+```
+
+Without that line, PgBouncer refuses the connection, because trompa asks for a statement timeout of 30 seconds. You can
+also set `config.statement_timeout_ms = 0`. The timeout of each request still works then.
+
+With `pool_mode = transaction`, do not use `listen`, `session_sql` or a `SET` without `LOCAL`: another client can get
+your session. [The design](docs/design.md#behind-a-connection-pooler) says what else changes.
 
 ### Many rows at once
 

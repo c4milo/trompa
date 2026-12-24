@@ -196,6 +196,7 @@ pub const SubmitError = error{
     TimeOutOfRange,
     NumericOutOfRange,
     InetPrefixTooLong,
+    VectorTooLong,
     /// The SQL holds a zero byte.
     ZeroByteInText,
     /// The SQL starts or ends a transaction. The pool has calls for that.

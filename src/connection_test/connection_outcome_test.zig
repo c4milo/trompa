@@ -45,7 +45,7 @@ test "each scenario comes to what it expects" {
 
 test "an output that holds one statement at a time changes nothing" {
     for (&fixtures.scenarios) |*scenario| {
-        const output_bytes = if (scenario.is_copy()) copy_output_bytes_least else output_bytes_least;
+        const output_bytes = @max(scenario.output_bytes_least, if (scenario.is_copy()) copy_output_bytes_least else output_bytes_least);
         for (0..4) |bits| {
             try expect_scenario(scenario, &.{ .is_pipelined = bits & 1 != 0, .is_sent_late = bits & 2 != 0, .output_bytes = output_bytes });
         }

@@ -27,13 +27,13 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./.github/actions/zig
-      - name: Install PostgreSQL 18 and PgBouncer
+      - name: Install PostgreSQL, pgvector and PgBouncer
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q postgresql-common
           echo 'create_main_cluster = false' | sudo tee /etc/postgresql-common/createcluster.conf
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y -q postgresql-18 postgresql-server-dev-18 libssl-dev libkrb5-dev pgbouncer
+          sudo apt-get install -y -q postgresql-{15,18,19} postgresql-{15,16,17,18,19}-pgvector postgresql-server-dev-18 postgresql-server-dev-19 libssl-dev libkrb5-dev pgbouncer
           sudo systemctl stop pgbouncer || true
       - run: zig build server-check
-      - run: python3 tools/check_servers.py /usr/lib/postgresql/18/bin
+      - run: python3 tools/check_servers.py /usr/lib/postgresql/{15,18,19}/bin

@@ -78,6 +78,9 @@ pub const inet_is_not_cidr: u8 = 0;
 /// The byte before the text of a `jsonb` (jsonb.c, `jsonb_send`).
 pub const jsonb_version: u8 = 1;
 
+/// The two bytes behind the count of a vector's numbers. pgvector keeps them for later (src/vector.c, `vector_recv`).
+pub const vector_unused: u16 = 0;
+
 /// A UUID's bytes, and its text: two digits for each byte, and four hyphens (RFC 9562 §4).
 pub const uuid_bytes: usize = 16;
 pub const uuid_text_bytes: usize = 36;

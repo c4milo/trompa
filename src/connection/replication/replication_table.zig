@@ -50,7 +50,7 @@ fn find(field: *const Field, described: *const Described, is_key: bool) ?u16 {
     for (0..described.column_count) |index| {
         const column = columns.take();
         if (!std.mem.eql(u8, column.name, field.name)) continue;
-        return if (field.accepts(column.type_id) and (column.is_key or !is_key)) @intCast(index) else null;
+        return if (field.accepts(column.type_id, &.{}) and (column.is_key or !is_key)) @intCast(index) else null;
     }
     return null;
 }

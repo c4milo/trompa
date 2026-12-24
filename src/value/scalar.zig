@@ -3,10 +3,13 @@ const std = @import("std");
 const core = @import("core");
 const stdx = @import("stdx");
 const constants = @import("constants.zig");
+const composite = @import("composite.zig");
 const Date = @import("date.zig").Date;
 const Inet = @import("inet.zig").Inet;
 const Interval = @import("interval.zig").Interval;
 const LocalTimestamp = @import("timestamp.zig").LocalTimestamp;
+const named_type = @import("named_type.zig");
+const range = @import("range.zig");
 const Numeric = @import("numeric.zig").Numeric;
 const Time = @import("time.zig").Time;
 const Timestamp = @import("timestamp.zig").Timestamp;
@@ -32,12 +35,20 @@ pub const ReadError = core.Reader.Error || Timestamp.Error || Date.Error || Nume
     ArrayHasDimensions,
     /// The Zig enum has no field with the name that the server sent.
     UnknownEnumLabel,
+    /// The value of a composite type has other attributes than the struct. For a type with a name, someone changed the type
+    /// after the connection prepared the statement.
+    WrongAttributes,
 };
 
-pub const WriteError = core.Writer.Error || Timestamp.Error || Date.Error || Time.Error || Numeric.Error || Inet.Error || error{InvalidUtf8};
+pub const WriteError = core.Writer.Error || Timestamp.Error || Date.Error || Time.Error || Numeric.Error || Inet.Error || error{
+    InvalidUtf8,
+    /// A vector has more than 32,767 numbers. pgvector itself takes 16,000 at most.
+    VectorTooLong,
+};
 
-/// PostgreSQL's name for the type. A `label` is a value of an enum that someone made.
-const Kind = enum { bool, int2, int4, int8, oid, float4, float8, numeric, text, label, bytea, uuid, date, time, timestamp, timestamptz, interval, json, jsonb, inet };
+/// PostgreSQL's name for the type. A `label` is a value of an enum that someone made. An `own` type reads and writes its bytes
+/// with functions of its own.
+const Kind = enum { bool, int2, int4, int8, oid, float4, float8, numeric, text, label, bytea, uuid, date, time, timestamp, timestamptz, interval, json, jsonb, inet, range, composite, record, own };
 
 fn kind_of(comptime Scalar: type) ?Kind {
     return switch (Scalar) {
@@ -60,8 +71,15 @@ fn kind_of(comptime Scalar: type) ?Kind {
         Json => .json,
         Jsonb => .jsonb,
         Inet => .inet,
-        else => if (is_label(Scalar)) .label else null,
+        else => other_kind_of(Scalar),
     };
+}
+
+fn other_kind_of(comptime Scalar: type) ?Kind {
+    if (named_type.kind_of(Scalar)) |kind| return @field(Kind, @tagName(kind));
+    if (range.type_name(Scalar) != null) return .range;
+    // A type with a name that is none of these holds nothing.
+    return if (is_label(Scalar) and named_type.name_of(Scalar) == null) .label else null;
 }
 
 /// Whether the type is an enum whose fields are its only values. Another value has no name to send.
@@ -77,13 +95,15 @@ pub fn is_scalar(comptime Type: type) bool {
 }
 
 /// The types of PostgreSQL that `Scalar` holds. A parameter has the first one, unless the server chose
-/// another of them. An enum's own type has an id that only its database knows, so a label also takes each type
-/// that is not built in.
+/// another of them. An enum's own type has an id that only its database knows, so a label also takes each type that is not
+/// built in. Another type with a name has none here, because the server says its id (`named_type.zig`).
 pub fn type_ids(comptime Scalar: type) []const TypeId {
     return switch (comptime kind_of(Scalar).?) {
         .text => &.{ .text, .varchar, .bpchar, .name },
         .label => &.{ .text, .varchar, .bpchar, .name, .first_made },
+        .composite, .own => &.{},
         .inet => &.{ .inet, .cidr },
+        .range => &.{@field(TypeId, range.type_name(Scalar).?)},
         inline else => |kind| &.{@field(TypeId, @tagName(kind))},
     };
 }
@@ -93,7 +113,9 @@ pub fn array_type_ids(comptime Scalar: type) []const TypeId {
     return switch (comptime kind_of(Scalar).?) {
         .text => &.{ .text_array, .varchar_array, .bpchar_array, .name_array },
         .label => &.{ .text_array, .varchar_array, .bpchar_array, .name_array, .first_made },
+        .composite, .own => &.{},
         .inet => &.{ .inet_array, .cidr_array },
+        .range => &.{@field(TypeId, range.type_name(Scalar).? ++ "_array")},
         inline else => |kind| &.{@field(TypeId, @tagName(kind) ++ "_array")},
     };
 }
@@ -106,7 +128,7 @@ pub fn sized_bytes(comptime Scalar: type) ?usize {
         .date => @sizeOf(i32),
         .time, .timestamp, .timestamptz => @sizeOf(i64),
         .uuid => constants.uuid_bytes,
-        .numeric, .text, .label, .bytea, .interval, .json, .jsonb, .inet => null,
+        .numeric, .text, .label, .bytea, .interval, .json, .jsonb, .inet, .range, .composite, .record, .own => null,
     };
 }
 
@@ -130,6 +152,8 @@ pub fn read(comptime Scalar: type, bytes: []const u8) ReadError!Scalar {
         .json => .{ .text = try read_text(bytes) },
         .jsonb => read_jsonb(bytes),
         .inet => Inet.parse(bytes),
+        .range, .own => Scalar.from_postgres(bytes),
+        .composite, .record => composite.read(Scalar, bytes),
     };
 }
 
@@ -174,6 +198,8 @@ pub fn write(comptime Scalar: type, writer: *core.Writer, scalar: Scalar) WriteE
         .float4 => writer.int_value(u32, @bitCast(scalar)),
         .float8 => writer.int_value(u64, @bitCast(scalar)),
         .numeric, .interval, .inet => scalar.write(writer),
+        .range, .own, .composite => write_measured(Scalar, writer, &scalar),
+        .record => @compileError("trompa: PostgreSQL takes no value of the type record; give its attributes one by one"),
         .text => write_text(writer, scalar),
         .label => write_text(writer, @tagName(scalar)),
         .bytea => writer.value(scalar.bytes),
@@ -186,6 +212,15 @@ pub fn write(comptime Scalar: type, writer: *core.Writer, scalar: Scalar) WriteE
     };
 }
 
+/// Writes a value whose length is known only at its end.
+fn write_measured(comptime Scalar: type, writer: *core.Writer, scalar: *const Scalar) WriteError!void {
+    const start = writer.index;
+    errdefer writer.index = start;
+    const value_start = try writer.start_value();
+    if (comptime kind_of(Scalar).? == .composite) try composite.write(Scalar, writer, scalar) else try scalar.to_postgres(writer);
+    try writer.end_value(value_start);
+}
+
 fn write_text(writer: *core.Writer, text: []const u8) WriteError!void {
     if (!is_utf8(text)) return error.InvalidUtf8;
     try writer.value(text);
@@ -193,13 +228,12 @@ fn write_text(writer: *core.Writer, text: []const u8) WriteError!void {
 
 fn write_jsonb(writer: *core.Writer, text: []const u8) WriteError!void {
     if (!is_utf8(text)) return error.InvalidUtf8;
-    const version_bytes = @sizeOf(@TypeOf(constants.jsonb_version));
-    if (text.len > core.limits.value_bytes_max - version_bytes) return error.NoSpaceLeft;
     const start = writer.index;
     errdefer writer.index = start;
-    try writer.int(i32, @intCast(version_bytes + text.len));
+    const value_start = try writer.start_value();
     try writer.int(u8, constants.jsonb_version);
     try writer.put(text);
+    try writer.end_value(value_start);
 }
 
 /// RFC 3629. It uses the vectors that each CPU of the target has. The wider ones need the program's CPU
@@ -341,6 +375,11 @@ test "each value of bytes has the bytes that PostgreSQL gives it" {
     try expect_bytes(Inet, .{ .address = .{ .family = .ipv4, .bytes = .{ 192, 168, 1, 5 } ++ .{0} ** 12 }, .prefix_bits = 24 }, "\x02\x18\x00\x04\xc0\xa8\x01\x05");
     try expect_bytes(Json, .{ .text = "{\"a\":  1}" }, "{\"a\":  1}");
     try expect_bytes(Jsonb, .{ .text = "{\"a\": [1, null]}" }, "\x01{\"a\": [1, null]}");
+}
+
+test "a range has the bytes that PostgreSQL gives it" {
+    try expect_bytes(range.Range(i32), .from(1, 5), "\x02\x00\x00\x00\x04\x00\x00\x00\x01\x00\x00\x00\x04\x00\x00\x00\x05");
+    try expect_bytes(range.Range(i64), .empty, "\x01");
 }
 
 test "a value of the wrong size or the wrong bytes is malformed" {

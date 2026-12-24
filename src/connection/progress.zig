@@ -7,6 +7,7 @@ const core = @import("core");
 const wire = @import("wire");
 const limits = @import("limits.zig");
 const progress_copy = @import("progress_copy.zig");
+const progress_describe = @import("progress_describe.zig");
 const Cause = core.Cause;
 const Kind = @import("request.zig").Kind;
 const Outcome = core.Outcome;
@@ -22,7 +23,7 @@ pub const Received = union(enum) {
     close_complete,
     /// The types of the parameters, and whether they are those that the program declares.
     parameters: bool,
-    /// The same for the columns.
+    /// The same for the columns, or for the types that the statement names.
     columns: bool,
     row,
     /// A row that is longer than the connection keeps whole.
@@ -92,6 +93,10 @@ pub const Expects = enum {
     begin_parse,
     begin_bind,
     begin_complete,
+    /// The three answers about the types that a statement names. They come before all else of the statement.
+    names_parse,
+    names_parameters,
+    names_columns,
     close,
     parse,
     parameters,
@@ -123,6 +128,9 @@ pub const Progress = struct {
     unprepared: Parts,
     /// The parts whose SQL is known only at run time. They are described while they run.
     dynamic: Parts,
+    /// The parts that name types whose ids only the database knows, while the server still has to describe them.
+    named: Parts,
+    are_names_right: bool = true,
     are_parameters_right: bool = true,
     copy: Copy = .none,
     /// The server has said what a command did.
@@ -155,6 +163,7 @@ pub const Progress = struct {
         part_count: u8 = 0,
         unprepared: Parts = .initEmpty(),
         dynamic: Parts = .initEmpty(),
+        named: Parts = .initEmpty(),
         copy: Copy = .none,
     };
 
@@ -162,6 +171,7 @@ pub const Progress = struct {
         assert(options.part_count <= limits.batch_statements_max);
         assert((options.kind == .statements) == (options.part_count > 0));
         assert(options.unprepared.intersectWith(options.dynamic).count() == 0);
+        assert(options.copy == .load or options.named.subsetOf(options.unprepared));
         assert(options.copy == .none or options.part_count == 1);
         var self: Progress = .{
             .kind = options.kind,
@@ -173,6 +183,7 @@ pub const Progress = struct {
             .part_count = options.part_count,
             .unprepared = options.unprepared,
             .dynamic = options.dynamic,
+            .named = options.named,
             .copy = options.copy,
         };
         self.expects = if (options.begins) .begin_parse else self.first();
@@ -190,7 +201,7 @@ pub const Progress = struct {
     /// that, so `is_valid` asks this first. `spec/sapo/connection_proofs.zig` proves that each such state is valid.
     pub fn is_plain(self: *const Progress) bool {
         if (self.unusual != Unusual{} or self.kind != .statements or self.stage != .running or self.copy != .none) return false;
-        if (self.unprepared.mask | self.dynamic.mask != 0 or self.part_count > limits.batch_statements_max) return false;
+        if (self.unprepared.mask | self.dynamic.mask | self.named.mask != 0 or self.part_count > limits.batch_statements_max) return false;
         return switch (self.expects) {
             .bind, .result => self.part < self.part_count,
             .ready => self.part == self.part_count and self.part > 0,
@@ -206,7 +217,7 @@ pub const Progress = struct {
         if (!progress_copy.is_valid(self)) return false;
         if (self.kind != .statements) return self.is_simple_valid();
         if (!self.are_parts_valid() or !self.is_begin_valid()) return false;
-        return if (self.stage == .describing) self.is_describing_valid() else self.is_running_valid();
+        return if (self.stage == .describing) progress_describe.is_valid(self) else self.is_running_valid();
     }
 
     fn are_flags_valid(self: *const Progress) bool {
@@ -221,7 +232,7 @@ pub const Progress = struct {
         const all = (@as(u32, 1) << @intCast(self.part_count)) - 1;
         const unprepared: u32 = self.unprepared.mask;
         const dynamic: u32 = self.dynamic.mask;
-        return (unprepared | dynamic) & ~all == 0 and unprepared & dynamic == 0;
+        return (unprepared | dynamic | self.named.mask) & ~all == 0 and (unprepared | self.named.mask) & dynamic == 0;
     }
 
     /// The server answers BEGIN before all else, or an error comes first.
@@ -234,21 +245,13 @@ pub const Progress = struct {
         return if (waits) self.unusual.begins else !self.unusual.begins or self.unusual.has_error;
     }
 
-    fn is_describing_valid(self: *const Progress) bool {
-        const is_left = self.part < self.part_count and self.unprepared.isSet(self.part);
-        return switch (self.expects) {
-            .begin_parse, .begin_bind, .begin_complete, .close, .parse, .parameters, .columns => is_left,
-            .ready => self.unusual.has_error or self.unprepared.count() == 0,
-            .copy_parse, .bind, .result, .client_data, .copy_failure => false,
-        };
-    }
-
     fn is_running_valid(self: *const Progress) bool {
-        if (self.unprepared.count() > 0) return false;
+        if (self.unprepared.count() > 0 or (self.named.count() > 0 and self.copy != .load)) return false;
         const is_part = self.part < self.part_count;
         return switch (self.expects) {
             .begin_parse, .begin_bind, .begin_complete => self.part == 0,
             .parse, .parameters, .columns => is_part and (self.dynamic.isSet(self.part) or self.copy == .load),
+            .names_parse, .names_parameters, .names_columns => is_part and self.named.isSet(self.part),
             .copy_parse, .client_data => is_part and self.copy != .none,
             .bind, .result, .copy_failure => is_part,
             .ready => self.unusual.has_error or !is_part,
@@ -278,10 +281,12 @@ pub const Progress = struct {
             .parse_complete => return switch (self.expects) {
                 .begin_parse => self.follow(.begin_parse, .begin_bind),
                 .copy_parse => self.follow(.copy_parse, .bind),
+                .names_parse => self.follow(.names_parse, .names_parameters),
                 else => self.follow(.parse, .parameters),
             },
             .bind_complete => return if (self.expects == .begin_bind) self.follow(.begin_bind, .begin_complete) else self.follow(.bind, .result),
             .parameters => |are_right| {
+                if (self.expects == .names_parameters) return self.follow(.names_parameters, .names_columns);
                 self.are_parameters_right = are_right;
                 return self.follow(.parameters, .columns);
             },
@@ -321,7 +326,7 @@ pub const Progress = struct {
     /// What the stage expects first, once BEGIN is done.
     fn first(self: *const Progress) Expects {
         return switch (self.kind) {
-            .statements => if (self.stage == .describing) .close else self.start_of_part(0),
+            .statements => if (self.stage == .describing) progress_describe.start_of(self, self.part) else self.start_of_part(0),
             .script, .commit, .rollback => .result,
             .probe => .ready,
         };
@@ -330,23 +335,19 @@ pub const Progress = struct {
     fn start_of_part(self: *const Progress, part: u8) Expects {
         if (part == self.part_count) return .ready;
         if (self.copy == .stream) return .copy_parse;
-        return if (self.dynamic.isSet(part) or self.copy == .load) .parse else .bind;
+        if (self.copy == .load) return if (self.named.isSet(part)) .names_parse else .parse;
+        return if (self.dynamic.isSet(part)) .parse else .bind;
     }
 
     fn on_columns(self: *Progress, are_right: bool) Error!Step {
         // A script describes the rows of each SELECT, and the program gets none of them.
         if (self.kind == .script and self.expects == .result and !self.unusual.is_copying) return .go_on;
+        if (self.expects == .names_columns) return progress_describe.on_names(self, are_right);
         if (self.expects != .columns) return error.Unexpected;
-        if (self.copy == .load) return progress_copy.on_columns(self, are_right and self.are_parameters_right);
+        const are_all_right = are_right and self.are_parameters_right and self.are_names_right;
+        if (self.copy == .load) return progress_copy.on_columns(self, are_all_right);
         if (self.stage == .running) return self.follow(.columns, .bind);
-        const part = self.part;
-        self.unprepared.unset(part);
-        if (self.unprepared.findFirstSet()) |next| self.part = @intCast(next);
-        self.expects = if (self.unprepared.count() > 0) .close else .ready;
-        if (are_right and self.are_parameters_right) return .{ .prepared = part };
-        if (self.cause == null) self.cause = .type_mismatch;
-        if (self.mismatched_part == null) self.mismatched_part = part;
-        return .go_on;
+        return progress_describe.on_described(self, are_all_right);
     }
 
     fn on_row(self: *Progress, is_kept: bool) Error!Step {
@@ -430,6 +431,7 @@ pub const Progress = struct {
         if (self.stage == .describing and self.cause == null) {
             if (!is_usable) return error.Unexpected;
             self.stage = .running;
+            self.named = .initEmpty();
             self.part = 0;
             self.expects = self.first();
             return .run;

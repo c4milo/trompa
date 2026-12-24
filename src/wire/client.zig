@@ -68,15 +68,17 @@ pub fn tls_request(writer: *Writer) Writer.Error!void {
 /// A setting that the session starts with. The server needs one named `user`.
 pub const Setting = session.Setting;
 
-/// "StartupMessage". `settings` holds no empty name, because an empty name ends the list.
-pub fn startup(writer: *Writer, version: u32, settings: []const Setting) Writer.StringError!void {
+/// "StartupMessage", with the settings of each list in turn. None has an empty name, because an empty name ends the message.
+pub fn startup(writer: *Writer, version: u32, lists: []const []const Setting) Writer.StringError!void {
     const message = try Open.begin(writer, null);
     errdefer message.discard();
     try writer.int(u32, version);
-    for (settings) |setting| {
-        assert(setting.name.len > 0);
-        try writer.string(setting.name);
-        try writer.string(setting.value);
+    for (lists) |settings| {
+        for (settings) |setting| {
+            assert(setting.name.len > 0);
+            try writer.string(setting.name);
+            try writer.string(setting.value);
+        }
     }
     try writer.string("");
     message.end();
@@ -262,11 +264,11 @@ fn expect_written(expected: []const u8, write: anytype, arguments: anytype) !voi
 
 test "the messages before the session have no tag" {
     try expect_written("\x00\x00\x00\x08\x04\xd2\x16\x2f", tls_request, .{});
-    const settings = [_]Setting{ .{ .name = "user", .value = "ada" }, .{ .name = "database", .value = "" } };
+    const lists = [_][]const Setting{ &.{.{ .name = "user", .value = "ada" }}, &.{}, &.{.{ .name = "database", .value = "" }} };
     try expect_written(
         "\x00\x00\x00\x1c\x00\x03\x00\x02user\x00ada\x00database\x00\x00\x00",
         startup,
-        .{ constants.protocol_3_2, &settings },
+        .{ constants.protocol_3_2, &lists },
     );
     const key: session.CancelKey = .{ .process_id = 7, .secret = "abcde" };
     try expect_written("\x00\x00\x00\x11\x04\xd2\x16\x2e\x00\x00\x00\x07abcde", cancel_request, .{&key});
@@ -309,6 +311,6 @@ test "a text with a zero byte is refused, and the message before it stays" {
     try testing.expectError(error.ZeroByteInText, query(&writer, "SELECT 1\x00; DROP"));
     try testing.expectError(error.ZeroByteInText, parse(&writer, "s1", "SELECT\x00", &.{}));
     try testing.expectError(error.ZeroByteInText, password(&writer, "a\x00"));
-    try testing.expectError(error.ZeroByteInText, startup(&writer, constants.protocol_3_0, &.{.{ .name = "user", .value = "a\x00b" }}));
+    try testing.expectError(error.ZeroByteInText, startup(&writer, constants.protocol_3_0, &.{&.{.{ .name = "user", .value = "a\x00b" }}}));
     try testing.expectEqual(before, writer.written().len);
 }

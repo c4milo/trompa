@@ -3,9 +3,11 @@ const std = @import("std");
 const core = @import("core");
 const field = @import("field.zig");
 const limits = @import("limits.zig");
+const named_type = @import("named_type.zig");
 const scalar = @import("scalar.zig");
 const controls_transaction = @import("transaction_control.zig").controls_transaction;
 const Field = field.Field;
+const NamedType = named_type.NamedType;
 const TypeId = @import("type_id.zig").TypeId;
 
 /// A statement without its Zig types, which a connection needs to prepare it and to check it.
@@ -13,6 +15,9 @@ pub const Description = struct {
     sql: []const u8,
     parameters: []const Field,
     columns: []const Field,
+    /// The types whose ids only the database knows. The server describes `names_sql` to say them.
+    named: []const NamedType = &.{},
+    names_sql: []const u8 = "",
 };
 
 /// A statement whose parameters are the fields of the struct `ParameterStruct`, in the order `$1`, `$2`.
@@ -20,8 +25,9 @@ pub const Description = struct {
 /// the program alone: nothing compares them with the names in the SQL.
 pub fn Statement(comptime sql_text: []const u8, comptime ParameterStruct: type, comptime RowStruct: type) type {
     comptime check_sql(sql_text);
-    const parameter_fields = fields_of(ParameterStruct, "parameter", field.parameter_type_ids, limits.parameters_max);
-    const column_fields = fields_of(RowStruct, "column", field.column_type_ids, limits.columns_max);
+    const named = named_type.names_in(&.{ ParameterStruct, RowStruct });
+    const parameter_fields = fields_of(ParameterStruct, "parameter", field.parameter_type_ids, limits.parameters_max, named);
+    const column_fields = fields_of(RowStruct, "column", field.column_type_ids, limits.columns_max, named);
     return struct {
         pub const Parameters = ParameterStruct;
         pub const Row = RowStruct;
@@ -29,6 +35,8 @@ pub fn Statement(comptime sql_text: []const u8, comptime ParameterStruct: type, 
             .sql = sql_text,
             .parameters = &parameter_fields,
             .columns = &column_fields,
+            .named = named,
+            .names_sql = named_type.query_of(named),
         };
 
         /// Writes each parameter in order, as its length and its bytes. A write that fails writes nothing.
@@ -67,13 +75,14 @@ fn check_sql(comptime sql_text: []const u8) void {
     if (controls_transaction(sql_text)) @compileError("trompa: a statement cannot start or end a transaction; the pool has calls for that");
 }
 
-/// The fields of a struct of parameters or of columns. It refuses a type that §11 does not list when the
-/// program compiles.
+/// The fields of a struct of parameters, of columns or of attributes. It refuses a type that §11 does not list when the
+/// program compiles. `named` has the types whose ids only the database knows.
 pub fn fields_of(
     comptime Struct: type,
     comptime part: []const u8,
     comptime type_ids: fn (comptime type) ?[]const TypeId,
     comptime count_max: usize,
+    comptime named: []const NamedType,
 ) [struct_fields(Struct, part, count_max).len]Field {
     comptime {
         const members = struct_fields(Struct, part, count_max);
@@ -81,10 +90,20 @@ pub fn fields_of(
         for (members, &fields) |member, *item| {
             const ids = type_ids(member.type) orelse @compileError("trompa: the " ++ part ++ " '" ++ member.name ++
                 "' has the type " ++ @typeName(member.type) ++ ", which docs/design.md §11 does not list");
-            item.* = .{ .name = member.name, .type_ids = ids };
+            const place = place_of(field.sql_name(member.type), named);
+            if (place == null and ids.len == 0) @compileError("trompa: the " ++ part ++ " '" ++ member.name ++ "' has the type " ++ field.sql_name(member.type).? ++
+                ", whose id only the database knows, and nothing asks for it here");
+            item.* = .{ .name = member.name, .type_ids = ids, .named = place };
         }
         return fields;
     }
+}
+
+fn place_of(comptime wanted: ?[]const u8, comptime named: []const NamedType) ?u8 {
+    const name = wanted orelse return null;
+    return for (named, 0..) |*one, place| {
+        if (std.mem.eql(u8, one.name, name)) break place;
+    } else null;
 }
 
 fn struct_fields(comptime Struct: type, comptime part: []const u8, comptime count_max: usize) []const std.builtin.Type.StructField {
@@ -111,10 +130,10 @@ test "a statement describes itself without its types" {
     try testing.expect(std.mem.startsWith(u8, description.sql, "UPDATE counters"));
     try testing.expectEqual(@as(usize, 2), description.parameters.len);
     try testing.expectEqualStrings("expected", description.parameters[1].name);
-    try testing.expect(description.parameters[1].accepts(@intFromEnum(TypeId.int8)));
-    try testing.expect(!description.parameters[1].accepts(@intFromEnum(TypeId.int4)));
+    try testing.expect(description.parameters[1].accepts(@intFromEnum(TypeId.int8), &.{}));
+    try testing.expect(!description.parameters[1].accepts(@intFromEnum(TypeId.int4), &.{}));
     try testing.expectEqualStrings("note", description.columns[1].name);
-    try testing.expect(description.columns[1].accepts(@intFromEnum(TypeId.varchar)));
+    try testing.expect(description.columns[1].accepts(@intFromEnum(TypeId.varchar), &.{}));
     try testing.expectEqual(@as(usize, 0), Analyze.description.parameters.len + Analyze.description.columns.len);
 }
 

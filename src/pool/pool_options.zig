@@ -57,9 +57,9 @@ pub fn check(comptime options: Options) void {
 }
 
 fn check_output(comptime options: Options) void {
-    var sql_bytes_max: usize = 0;
-    for (options.statements) |S| sql_bytes_max = @max(sql_bytes_max, S.description.sql.len);
-    const longest = sql_bytes_max + options.request_bytes + connection.limits.statement_overhead_bytes_max;
+    var longest: usize = 0;
+    for (options.statements) |S| longest = @max(longest, S.description.sql.len + @max(options.request_bytes, S.description.names_sql.len));
+    longest = @max(longest, options.request_bytes) + connection.limits.statement_overhead_bytes_max;
     const least = output_bytes_least(@max(longest, scram.limits.message_bytes_max));
     if (options.output_bytes < least) @compileError(std.fmt.comptimePrint("trompa: `output_bytes` must be {d} for these statements", .{least}));
     if (options.token_bytes == 0 or options.token_bytes > limits.token_bytes_max) @compileError("trompa: a token has from 1 to `token_bytes_max` bytes");

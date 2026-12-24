@@ -80,6 +80,43 @@ const all = [_]Refused{
         .statement = "value.Load(\"items\", struct { size: u64 })",
         .message = "trompa: the column 'size' has the type u64, which docs/design.md §11 does not list",
     },
+    .{
+        .name = "range_of_texts",
+        .statement = "value.Statement(\"SELECT $1\", struct { names: value.Range([]const u8) }, struct {})",
+        .message = "trompa: PostgreSQL has no range of []const u8; docs/design.md §11 lists the types that a range can have",
+    },
+    .{
+        .name = "record_as_a_parameter",
+        .statement = "value.Statement(\"SELECT $1\", struct { row: struct { id: i64, pub const postgres_type = \"record\"; } }, struct {})",
+        .message = "which docs/design.md §11 does not list",
+    },
+    .{
+        .name = "attribute_type",
+        .statement = "value.Statement(\"SELECT 1\", struct {}, struct { item: struct { size: u64, pub const postgres_type = \"item\"; } })",
+        .message = "which docs/design.md §11 does not list",
+    },
+    .{
+        .name = "zero_byte_in_type_name",
+        .statement = "value.Statement(\"SELECT 1\", struct {}, struct { mood: value.Binary(\"mood\\x00\") })",
+        .message = "trompa: the name of a type holds a zero byte",
+    },
+    .{
+        .name = "too_many_type_names",
+        .statement =
+        \\ value.Statement("SELECT 1", struct {}, @Tuple(types: {
+        \\     var made: [value.limits.named_types_max + 1]type = undefined;
+        \\     for (&made, 0..) |*item, index| item.* = value.Binary(&.{'a' + index});
+        \\     const types = made;
+        \\     break :types &types;
+        \\ }))
+        ,
+        .message = "trompa: a statement has more types with a name than the limit",
+    },
+    .{
+        .name = "replicated_type_name",
+        .statement = "value.Replicated(\"items\", struct { id: i64 }, struct { mood: value.Binary(\"mood\") })",
+        .message = "trompa: the column 'mood' has the type mood, whose id only the database knows, and nothing asks for it here",
+    },
 };
 
 /// Adds one compile for each statement to `test_step`. `value` is the module.

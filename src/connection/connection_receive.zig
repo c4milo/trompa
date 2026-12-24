@@ -6,6 +6,7 @@ const wire = @import("wire");
 const progress_module = @import("progress.zig");
 const connection_module = @import("connection.zig");
 const connection_copy = @import("connection_copy.zig");
+const connection_description = @import("connection_description.zig");
 const connection_end = @import("connection_end.zig");
 const connection_replication = @import("connection_replication.zig");
 const connection_tls = @import("connection_tls.zig");
@@ -260,9 +261,9 @@ fn received_of(self: *Connection, frame: *const wire.Frame) ?Received {
         .close_complete => without_body(body, .close_complete),
         .empty_query_response => without_body(body, .empty_query),
         .copy_done => without_body(body, .copy_done),
-        .no_data => without_body(body, .{ .columns = are_columns_right(self, &.{ .column_count = 0, .bytes = "" }) }),
-        .parameter_description => .{ .parameters = are_parameters_right(self, &(wire.description.ParameterDescription.parse(body) catch return null)) },
-        .row_description => .{ .columns = are_columns_right(self, &(wire.description.RowDescription.parse(body) catch return null)) },
+        .no_data => without_body(body, .{ .columns = connection_description.are_columns_right(self, &.{ .column_count = 0, .bytes = "" }) }),
+        .parameter_description => .{ .parameters = connection_description.are_parameters_right(self, &(wire.description.ParameterDescription.parse(body) catch return null)) },
+        .row_description => .{ .columns = connection_description.are_columns_right(self, &(wire.description.RowDescription.parse(body) catch return null)) },
         .command_complete => complete_of(body),
         .copy_in_response => if (is_copy_right(self, &(wire.copy.CopyStart.parse(body) catch return null))) .copy_in else null,
         .copy_out_response => {
@@ -295,41 +296,6 @@ pub fn command_of(tag: []const u8) progress_module.Command {
     };
 }
 
-/// The statement that the server describes or runs, or null for SQL that is known only at run time.
-fn description_of(self: *const Connection) ?*const value.Description {
-    const pending = &self.queue[0];
-    const parts = pending.request.parts;
-    if (pending.progress.part >= parts.len) return null;
-    return switch (parts[pending.progress.part].statement) {
-        .declared => |index| &self.statements[index],
-        .dynamic => null,
-        .copy => |*copy| copy.check,
-    };
-}
-
-fn are_parameters_right(self: *const Connection, described: *const wire.description.ParameterDescription) bool {
-    const description = description_of(self) orelse return true;
-    if (described.count() != description.parameters.len) return false;
-    for (description.parameters, 0..) |*parameter, index| {
-        if (!parameter.accepts(described.type_id(@intCast(index)))) return false;
-    }
-    return true;
-}
-
-fn are_columns_right(self: *Connection, described: *const wire.description.RowDescription) bool {
-    var columns = described.columns();
-    const description = description_of(self) orelse {
-        self.column_count = described.column_count;
-        for (0..@min(described.column_count, self.column_type_ids.len)) |index| self.column_type_ids[index] = columns.take().type_id;
-        return true;
-    };
-    if (described.column_count != description.columns.len) return false;
-    for (description.columns) |*column| {
-        if (!column.accepts(columns.take().type_id)) return false;
-    }
-    return true;
-}
-
 /// A load is in the binary format, with a field for each column that the program has.
 fn is_copy_right(self: *const Connection, copy: *const wire.copy.CopyStart) bool {
     const own = self.queue[0].request.copy() orelse return true;
@@ -338,7 +304,7 @@ fn is_copy_right(self: *const Connection, copy: *const wire.copy.CopyStart) bool
 }
 
 fn columns_expected(self: *const Connection) usize {
-    const description = description_of(self) orelse return self.column_count;
+    const description = connection_description.description_of(self) orelse return self.column_count;
     return description.columns.len;
 }
 
