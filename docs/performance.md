@@ -138,10 +138,38 @@ on a cloud x86-64 machine:
 
 | Work | Time | Instructions |
 | --- | --- | --- |
-| A statement with one row of four columns | 0.43 µs | 7,409 |
-| A statement with 100 rows | 1.3 µs | 24,676 |
-| A transaction of two statements | 1.4 µs | 22,413 |
-| A load of 500 rows of five columns | 6.7 µs | 154,645 |
+| A statement with one row of four columns | 0.29 µs | 5,445 |
+| A statement with 100 rows | 1.1 µs | 22,606 |
+| A transaction of two statements | 1.2 µs | 21,471 |
+| A load of 500 rows of five columns | 6.7 µs | 153,939 |
 
 `zig build bench` measures them on your machine. CI fails when a count of instructions moves by 2%.
 [Section 12 of the design](design.md#12-named-limits-and-memory) has the whole table.
+
+## One query
+
+The kernel and the server need most of the time of one query, so the libraries are close to each other there. Two things
+make a difference:
+
+- **The amount of code.** At a low rate, the processor runs other programs between two queries. The code of the library is
+  then no longer in its fastest cache, and each 64 bytes of code take time to come back.
+- **The way to wait.** A program on an event loop waits for all its connections at once. A thread that waits for one
+  connection alone gets its answer with fewer steps.
+
+This is what each program of the comparison runs for one query with one row, its event loop included. The queries came one
+at a time. Valgrind counted them on x86-64:
+
+| Program | Instructions | Code |
+| --- | --- | --- |
+| trompa | 7,698 | 35 KiB |
+| trompa 0.2.0 | 12,725 | 45 KiB |
+| libpq | 7,848 | 18 KiB |
+| pg.zig | 2,117 | 9 KiB |
+
+trompa's code covers what the program of pg.zig leaves to a thread for each connection: the loop, the deadlines, the
+cancels and the claim about each outcome. To keep it short, a plain query has a way of its own
+([the design](design.md#the-short-way-of-a-plain-request) says how), and a turn of the pool runs no code for work that
+is not there.
+
+So pg.zig answers one query a little sooner when a program has little to do. When it has much to do, its threads cost more
+CPU time than one loop does. The charts show both.

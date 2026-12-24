@@ -202,7 +202,12 @@ pub const ConnectionSlot = struct {
     /// Whether nothing runs on the connection, and nothing can still hit what runs next. So it can take a request from
     /// the queue.
     pub fn is_available(self: *const ConnectionSlot) bool {
-        return self.can_work() and self.transaction == null and self.own == .none and self.running_count == 0 and self.connection.is_idle();
+        return self.can_work() and self.is_unused();
+    }
+
+    /// Whether nothing runs on the connection.
+    pub fn is_unused(self: *const ConnectionSlot) bool {
+        return self.transaction == null and self.own == .none and self.running_count == 0 and self.connection.is_idle();
     }
 
     /// Whether the connection can take one more request of its own transaction. A cancel that is on its way could
@@ -219,11 +224,6 @@ pub const ConnectionSlot = struct {
     /// The first time at which something of it ends that lasts too long.
     pub fn first_end_ns(self: *const ConnectionSlot) u64 {
         return @min(self.limit_ns, self.stop_at_ns);
-    }
-
-    /// Whether it has nothing for the program, and will not until it changes.
-    pub fn is_quiet(self: *const ConnectionSlot) bool {
-        return self.is_steady() and self.connection.is_quiet();
     }
 
     /// Whether its login has keys to derive.
@@ -303,9 +303,11 @@ pub const ConnectionSlot = struct {
         self.limit_ns = never;
     }
 
-    /// The next operation that the slot needs, or null. The caller starts it.
+    /// The next operation of a slot that has no session, or that ends one. Null when it needs none. The caller starts it.
     pub fn next_operation(self: *ConnectionSlot, index: u8, endpoint: *const config.Endpoint, now_ns: u64, connect_ns: u64) ?Operation {
         switch (self.phase) {
+            // Its operations come from `next_send` and `next_receive`.
+            .open => unreachable,
             .closed => return null,
             .resolving => {
                 if (!self.start_opening(now_ns, connect_ns)) return null;
@@ -318,7 +320,6 @@ pub const ConnectionSlot = struct {
                     .socket_directory => |directory| .{ .connect_unix = .{ .directory = directory, .port = endpoint.port } },
                 } };
             },
-            .open => return self.next_send(index) orelse self.next_receive(index),
             .closing => return self.next_farewell(index, now_ns),
         }
     }
@@ -327,7 +328,7 @@ pub const ConnectionSlot = struct {
     fn next_farewell(self: *ConnectionSlot, index: u8, now_ns: u64) ?Operation {
         if (self.close_in_flight) return null;
         if (now_ns < self.limit_ns and self.has_socket) {
-            if (self.next_send(index)) |operation| return operation;
+            if (self.next_send()) |bytes| return .{ .id = .{ .connection = index, .kind = .send }, .kind = .{ .send = bytes } };
             if (self.is_saying_farewell()) return null;
         }
         self.close_in_flight = true;
@@ -347,22 +348,24 @@ pub const ConnectionSlot = struct {
         return self.send_in_flight and self.connection.send_buffer().len > 0;
     }
 
-    fn next_send(self: *ConnectionSlot, index: u8) ?Operation {
+    /// The bytes that go to the socket now, or null. The caller sends them.
+    pub fn next_send(self: *ConnectionSlot) ?[]const u8 {
         if (self.send_in_flight or self.is_send_broken) return null;
         const bytes = self.connection.send_buffer();
         if (bytes.len == 0) return null;
         self.send_in_flight = true;
-        return .{ .id = .{ .connection = index, .kind = .send }, .kind = .{ .send = bytes } };
+        return bytes;
     }
 
-    fn next_receive(self: *ConnectionSlot, index: u8) ?Operation {
+    /// Where the next bytes of the socket go, or null. The caller starts a receive.
+    pub fn next_receive(self: *ConnectionSlot) ?[]u8 {
         if (self.receive_in_flight) return null;
-        // The connection gives no room while the program can have rows of it. This also moves what is in the input,
+        // The connection gives no memory while the program can have rows of it. This also moves what is in the input,
         // so it comes only when no receive writes there.
-        const room = self.connection.receive_buffer();
-        if (room.len == 0) return null;
+        const buffer = self.connection.receive_buffer();
+        if (buffer.len == 0) return null;
         self.receive_in_flight = true;
-        return .{ .id = .{ .connection = index, .kind = .receive }, .kind = .{ .receive = room } };
+        return buffer;
     }
 
     /// Whether the socket has all that the connection wrote, and nothing follows from that.
@@ -370,29 +373,29 @@ pub const ConnectionSlot = struct {
         return self.phase == .open and !self.is_send_broken and self.connection.is_sent();
     }
 
-    /// The end of a receive, a send or a close.
-    pub fn complete(self: *ConnectionSlot, kind: @FieldType(OperationId, "kind"), result: *const Result) void {
-        switch (kind) {
-            .resolve, .connect => unreachable,
-            .receive => {
-                assert(self.receive_in_flight);
-                self.receive_in_flight = false;
-                if (result.* != .received) self.has_failed = true;
-                const count = if (result.* == .received) result.received else 0;
-                if (count > 0) self.connection.received(count) else self.connection.end_of_stream();
-            },
-            .send => {
-                assert(self.send_in_flight);
-                self.send_in_flight = false;
-                if (result.* == .sent) self.connection.sent(result.sent) else self.is_send_broken = true;
-            },
-            .close => {
-                assert(self.close_in_flight);
-                assert(!self.opening_in_flight and !self.receive_in_flight and !self.send_in_flight);
-                self.close_in_flight = false;
-                self.has_socket = false;
-            },
-        }
+    /// The end of a receive. Zero bytes are the end of the stream, and null is a failure.
+    pub fn complete_receive(self: *ConnectionSlot, count: ?usize) void {
+        assert(self.receive_in_flight);
+        self.receive_in_flight = false;
+        if (count == null) self.has_failed = true;
+        const bytes = count orelse 0;
+        if (bytes > 0) self.connection.received(bytes) else self.connection.end_of_stream();
+        if (self.phase == .closing) self.finish_closing();
+    }
+
+    /// The end of a send. Null is a failure.
+    pub fn complete_send(self: *ConnectionSlot, count: ?usize) void {
+        assert(self.send_in_flight);
+        self.send_in_flight = false;
+        if (count) |bytes| self.connection.sent(bytes) else self.is_send_broken = true;
+        if (self.phase == .closing) self.finish_closing();
+    }
+
+    pub fn complete_close(self: *ConnectionSlot) void {
+        assert(self.close_in_flight);
+        assert(!self.opening_in_flight and !self.receive_in_flight and !self.send_in_flight);
+        self.close_in_flight = false;
+        self.has_socket = false;
         if (self.phase == .closing) self.finish_closing();
     }
 };

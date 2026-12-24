@@ -27,34 +27,35 @@ const rollback: connection_module.Request = .{ .kind = .rollback, .is_in_transac
 pub fn dispatch(state: *State) void {
     if (state.is_closing) return;
     const connections = &state.connections;
-    var rest = connections.changed.with(connections.available.in(state.with_requests()));
+    var rest = connections.changed.with(connections.available.in(state.with_requests())).without(state.places.cancelers);
     while (rest.take_first()) |index| {
-        if (index >= state.sessions().len) return;
-        if (!connections.changed.has(index) and state.with_requests().is_empty()) {
-            // One before it took the last request that waited.
-            rest = rest.in(connections.changed);
-            continue;
-        }
         serve(state, index);
+        // This one took the last request that waited.
+        if (state.with_requests().is_empty()) rest = rest.in(connections.changed);
     }
 }
 
 fn serve(state: *State, index: u8) void {
     if (!state.connections.get(index).can_work()) return;
     const slot = state.connections.change(index);
+    if (slot.owes_rollback or slot.transaction != null or slot.own != .none or state.is_listener(index)) return serve_other(state, index, slot);
+    if (slot.is_unused()) give_work(state, index, slot);
+}
+
+/// A connection that has a transaction or a request of the pool, or that hears notifications.
+noinline fn serve_other(state: *State, index: u8, slot: *ConnectionSlot) void {
     if (slot.owes_rollback) {
         if (slot.connection.is_idle()) submit_own(state, slot, .rollback, &rollback, state.config.cancel_wait_ns);
     } else if (slot.transaction) |owner| {
         serve_transaction(state, index, slot, owner);
-    } else if (slot.is_available()) {
-        if (state.is_listener(index)) listen.serve(state, slot) else give_work(state, index, slot);
+    } else if (slot.is_unused()) {
+        listen.serve(state, slot);
     } else if (slot.own == .replication) {
         slot.connection.send_confirmed();
     }
 }
 
 fn give_work(state: *State, index: u8, slot: *ConnectionSlot) void {
-    assert(!slot.owes_rollback and slot.connection.is_idle());
     const now_ns = state.now.monotonic_ns;
     slot.is_retired = slot.is_retired or connect.is_promoted(slot);
     if (slot.is_retired or now_ns >= slot.retire_at_ns) return slot.close(.closed, now_ns);
@@ -62,6 +63,16 @@ fn give_work(state: *State, index: u8, slot: *ConnectionSlot) void {
     const request = state.queue_of(role).pop(state.memory.requests) orelse return probe_idle(state, slot);
     const next = &state.memory.requests[request];
     next.connection = index;
+    if (next.is_transaction() or next.after != null or next.wants_position) return give_ordered(state, index, slot, request);
+    next.phase = .sent;
+    pool_log.on_sent(state, index, next);
+    start_running(slot, &.{request}, false);
+    slot.connection.submit(&next.request);
+}
+
+/// Gives the connection a transaction, or a request that has to do with the server's position.
+noinline fn give_ordered(state: *State, index: u8, slot: *ConnectionSlot, request: Index) void {
+    const next = &state.memory.requests[request];
     if (next.is_transaction()) {
         next.transaction.is_queued = false;
         slot.transaction = request;
@@ -181,8 +192,18 @@ fn read_events(state: *State, index: u8) void {
 
 fn on_event(state: *State, index: u8, slot: *ConnectionSlot, event: *const connection_module.Event) void {
     switch (event.*) {
-        .started => connect.on_started(state, index),
         .rows => |*rows| on_rows(state, index, slot, rows),
+        .ended => |*ended| on_ended(state, index, slot, ended),
+        else => on_rare_event(state, index, slot, event),
+    }
+}
+
+/// Takes the events that most requests do not have. Its code stays out of the loop that reads the events, which is short
+/// then, and fast.
+noinline fn on_rare_event(state: *State, index: u8, slot: *ConnectionSlot, event: *const connection_module.Event) void {
+    switch (event.*) {
+        .rows, .ended => unreachable,
+        .started => connect.on_started(state, index),
         .copy_writable => |writer| stash_event(state, index, request_of_copy(slot), .{ .copy_writable = writer }),
         .copy_data => |*reader| on_copy_data(state, index, slot, reader),
         .notification => |*notification| listen.on_notification(state, slot, notification),
@@ -190,7 +211,6 @@ fn on_event(state: *State, index: u8, slot: *ConnectionSlot, event: *const conne
         .replicating => replicate.on_replicating(state, index),
         .change => |change| replicate.on_change(state, index, change),
         .part_ended => |*ended| on_part_ended(state, index, slot, ended),
-        .ended => |*ended| on_ended(state, index, slot, ended),
         .closed => |*closed| connect.on_closed(state, index, closed),
     }
 }
@@ -224,7 +244,7 @@ pub fn stash_event(state: *State, index: u8, request: Index, kind: Event.Kind) v
     const running = &state.memory.requests[request];
     assert(running.phase == .sent or running.phase == .listening or running.phase == .replicating);
     pool_log.on_answer(state, running);
-    state.connections.stash(index, &.{ .request = request, .is_final = false, .order = state.next_order(), .event = .{ .handle = @enumFromInt(running.id), .token = running.token, .kind = kind } });
+    state.connections.stash(index, .{ .request = request, .is_final = false, .order = state.next_order(), .event = .{ .handle = @enumFromInt(running.id), .token = running.token, .kind = kind } });
 }
 
 /// The COPY that the connection runs. Nothing else runs there.
@@ -261,28 +281,14 @@ pub fn give_end(state: *State, index: u8, request: Index, kind: Event.Kind) void
     assert(ended.phase == .sent or ended.phase == .replicating);
     ended.phase = .ended;
     pool_log.on_request_ended(state, ended, if (kind == .done) kind.done.rows_affected else 0);
-    state.connections.stash(index, &.{ .request = request, .is_final = true, .order = state.next_order(), .event = .{ .handle = @enumFromInt(ended.id), .token = ended.token, .kind = kind } });
+    state.connections.stash(index, .{ .request = request, .is_final = true, .order = state.next_order(), .event = .{ .handle = @enumFromInt(ended.id), .token = ended.token, .kind = kind } });
 }
 
 fn on_ended(state: *State, index: u8, slot: *ConnectionSlot, ended: *const connection_module.Ended) void {
-    if (ended.request.reads_position) {
-        position.on_ended(state, index, ended);
-    } else if (slot.own != .none) {
-        const own = slot.own;
-        slot.own = .none;
-        switch (own) {
-            .none => unreachable,
-            .probe => {},
-            .rollback => slot.owes_rollback = false,
-            .command => listen.on_ended(state, slot, ended),
-            // It has no end but that of its session.
-            .replication => unreachable,
-        }
-        slot.end_wait();
-    } else if (slot.running_count > 0) {
+    if (slot.running_count > 0 and slot.own == .none and !ended.request.reads_position) {
         end_running(state, index, slot, ended);
     } else {
-        end_transaction(state, index, slot, ended);
+        end_other(state, index, slot, ended);
     }
     if (slot.running_count > 0) return;
     if (slot.cancel == .wanted) slot.cancel = .none;
@@ -293,18 +299,48 @@ fn on_ended(state: *State, index: u8, slot: *ConnectionSlot, ended: *const conne
     slot.stop_at_ns = never;
 }
 
-/// The end of one request, or of the statements of a transaction that have none of their own.
+/// The end of a request of the pool, or of a whole transaction.
+noinline fn end_other(state: *State, index: u8, slot: *ConnectionSlot, ended: *const connection_module.Ended) void {
+    if (ended.request.reads_position) return position.on_ended(state, index, ended);
+    if (slot.own == .none) return end_transaction(state, index, slot, ended);
+    const own = slot.own;
+    slot.own = .none;
+    switch (own) {
+        .none => unreachable,
+        .probe => {},
+        .rollback => slot.owes_rollback = false,
+        .command => listen.on_ended(state, slot, ended),
+        // It has no end but that of its session.
+        .replication => unreachable,
+    }
+    slot.end_wait();
+}
+
+/// The end of a request that is no part of a transaction.
 fn end_running(state: *State, index: u8, slot: *ConnectionSlot, ended: *const connection_module.Ended) void {
+    if (slot.is_bundle or slot.transaction != null) return end_statements(state, index, slot, ended);
+    assert(slot.running_count == 1 and slot.ended_count == 0);
+    const request = slot.running[0];
+    slot.running_count = 0;
+    retire_standby(state, slot, ended);
+    if (slot.is_behind and position.ask_primary(state, slot, request, ended)) return;
+    hear_end(state, slot, &state.memory.requests[request], ended);
+    give_last(state, index, slot, request, ended);
+}
+
+/// The end of a statement of a transaction, or of those that have none of their own.
+noinline fn end_statements(state: *State, index: u8, slot: *ConnectionSlot, ended: *const connection_module.Ended) void {
+    // Only a request that waits for no transaction asks for the position, so none here can be behind.
+    assert(!slot.is_behind);
     const running = slot.running[slot.ended_count..slot.running_count];
     const failed = if (slot.is_bundle) @max(ended.part, slot.ended_count) - slot.ended_count else 0;
     slot.running_count = 0;
     slot.ended_count = 0;
     retire_standby(state, slot, ended);
-    if (slot.is_behind and position.ask_primary(state, slot, running[0], ended)) return;
     if (failed < running.len) hear_end(state, slot, &state.memory.requests[running[failed]], ended);
     if (failed < running.len) give_last(state, index, slot, running[failed], ended);
     // A COPY of a transaction is no bundle, but the statements behind it end with it too.
-    if (slot.is_bundle or slot.transaction != null) if (ended.cause) |cause| end_bundle(state, slot, running, failed, cause, ended.outcome);
+    if (ended.cause) |cause| end_bundle(state, slot, running, failed, cause, ended.outcome);
 }
 
 /// The other statements of a bundle end when one of them fails, or the connection.
@@ -321,8 +357,9 @@ fn end_bundle(state: *State, slot: *ConnectionSlot, running: []const Index, fail
 
 /// The end of a request comes now, or once the position is there that the program asked for.
 fn give_last(state: *State, index: u8, slot: *ConnectionSlot, request: Index, ended: *const connection_module.Ended) void {
-    const kind = kind_of(&state.memory.requests[request], ended);
-    if (!position.hold(slot, request, &kind)) give_end(state, index, request, kind);
+    const running = &state.memory.requests[request];
+    if (running.wants_position and position.hold(slot, request, &kind_of(running, ended))) return;
+    give_end(state, index, request, kind_of(running, ended));
 }
 
 fn end_transaction(state: *State, index: u8, slot: *ConnectionSlot, ended: *const connection_module.Ended) void {

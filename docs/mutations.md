@@ -676,7 +676,7 @@ test-pool_test`, and so do N80, N81, N87 and N102.
 
 ## pool
 
-Run on 2026-12-23, with `zig build test-pool` and `zig build test-pool_test`, and Q323 to Q352 on 2026-12-24. Each one
+Run on 2026-12-23, with `zig build test-pool` and `zig build test-pool_test`, and Q323 to Q365 on 2026-12-24. Each one
 was caught. Where several tests fail, the table names one.
 
 | Id | File | Change | The test that fails |
@@ -1032,6 +1032,19 @@ was caught. Where several tests fail, the table names one.
 | Q350 | `pool_position.zig` | a stopped request waits for its position for the time of a probe | "a request that was stopped ends in time, also when the position does not come" |
 | Q351 | `pool_submit.zig` | a transaction with a connection always has an end for the server | "a transaction whose statements all end before they go out has no end for the server" |
 | Q352 | `pool_submit.zig` | the connection keeps a transaction that the server never heard of | "a transaction whose statements all end before they go out has no end for the server" |
+| Q353 | `connections.zig` | the first time stays when its connection gets a later one | "the first time at which a connection has work is right after each change of one" |
+| Q354 | `connections.zig` | an earlier time is not the first one | "the first time at which a connection has work is right after each change of one" |
+| Q355 | `connections.zig` | a connection is not read again after its event | "a connection whose event the program took is read again only when it has something to read" |
+| Q356 | `connections.zig` | a connection has no mark after its event | "a connection whose event the program took is read again only when it has something to read" |
+| Q357 | `connections.zig` | a connection that is steady again stays among the others | "a connection that needs its cancel no more has no part in one" |
+| Q358 | `pool_state.zig` | a turn passes over the connections that start or cancel | "no program hears something false, and each request ends" |
+| Q359 | `pool_state.zig` | a turn passes over the reads that wait for a replica | "a pool with no connection to a replica gives its reads to the primary" |
+| Q360 | `connection_slot.zig` | a receive that failed is the end of the stream | "a connection whose cancel can still act runs nothing more" |
+| Q361 | `connection_slot.zig` | a send that failed is passed over | "no program hears something false, and each request ends" |
+| Q362 | `pool_state.zig` | a connection whose receive has no place loses its mark | "a turn with space for one operation gives the others at the next turns" |
+| Q363 | `pool_work.zig` | a request that asks for the position goes out without it | "a read after a write goes to a replica that has the write, and else to the primary" |
+| Q364 | `pool_work.zig` | a connection that owes a rollback does not send it | "the deadline of a transaction rolls it back, and its commit fails" |
+| Q365 | `pool_work.zig` | a turn ends with the last request that waits | "a transaction goes on when a connection before it takes the last request that waits" |
 
 ## io
 

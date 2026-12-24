@@ -108,7 +108,7 @@ fn start(state: *State, slot: *ConnectionSlot, endpoint: u8) void {
 }
 
 /// The end of a resolve or of a connect.
-pub fn complete_opening(state: *State, index: u8, result: *const connection_slot.Result) void {
+pub noinline fn complete_opening(state: *State, index: u8, result: *const connection_slot.Result) void {
     const slot = state.connections.change(index);
     assert(slot.opening_in_flight);
     slot.opening_in_flight = false;

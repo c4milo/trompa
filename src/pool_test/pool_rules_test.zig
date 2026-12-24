@@ -342,6 +342,17 @@ test "a turn with space for one operation gives the others at the next turns" {
         try testing.expect(operation[0].kind == .send and operation[0].id.connection == index);
     }
     try testing.expectEqual(0, bench.pool.turn(bench.network.now(), &operation));
+    // The last answer lay in the input until now, so this connection needs a receive too.
+    try bench.start(&fixtures.config);
+    _ = try bench.submit(Select, .{}, second_ns);
+    try bench.run_untaken(0);
+    while (try bench.take_events()) {}
+    _ = try bench.submit(Select, .{}, second_ns);
+    for ([_]@FieldType(pool_module.OperationId, "kind"){ .send, .receive }) |kind| {
+        try testing.expectEqual(1, bench.pool.turn(bench.network.now(), &operation));
+        try testing.expect(operation[0].id.kind == kind and operation[0].id.connection == 0);
+    }
+    try testing.expectEqual(0, bench.pool.turn(bench.network.now(), &operation));
 }
 
 test "a transaction goes on when a connection before it takes the last request that waits" {

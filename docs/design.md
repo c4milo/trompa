@@ -1213,11 +1213,14 @@ A pool can have 64 connections, and most calls are about one of them. So no call
   new statement of its transaction, a cancel. `turn` looks at the marked connections alone, and then it takes the marks
   away.
 - **The next time.** A connection without a mark has the time at which it next has work, such as its probe, its age or
-  the end of a wait. `turn` marks it when that time has come.
+  the end of a wait. `turn` marks it when that time has come. The pool keeps the first of these times, so a turn compares
+  the time of now with one number.
 - **A second mark** is on a connection that can have something for the program. `take` reads those alone. A connection
   that waits for its server has none.
 - **A list of events.** The events wait in the order in which they came, so `take` finds the next one without a search.
 - **No mark after most sends.** When the socket took all that a connection had, nothing follows from it.
+- **The rare work apart.** A connection that starts, logs in, cancels or closes is in a set of its own. When that set is
+  empty, a turn does not run the code for those. The same is true of a read that waits for a replica.
 
 A mark too many costs time. A mark too few is a fault, because a connection then stops with work left. So the tests run
 each random program twice. The second pool has a mark on each connection before each turn, and both pools must do the
@@ -1520,22 +1523,22 @@ measured, unless the reason says otherwise.
 | `own_tokens_max` | 4,096 | the tokens of the program's own requests, beside polled queries; the first page of the memory has no query |
 | `schema_table_bytes_max` | 58 | the name of the table of versions; its key has 5 bytes more, and a name of PostgreSQL has 63 |
 
-**Memory at the defaults, measured.** `Pool(.{})` takes 2,109,952 bytes, which is 2.01 MiB:
+**Memory at the defaults, measured.** `Pool(.{})` takes 2,107,712 bytes, which is 2.01 MiB:
 
 | Part | Bytes for each | Count | Bytes |
 | --- | --- | --- | --- |
 | A connection's input, for a message and a record | 82,181 | 8 | 657,448 |
 | A connection's output, and the gap behind it | 32,960 | 8 | 263,680 |
-| A connection's state, with 24,208 for its TLS session | 41,760 | 9 | 375,840 |
+| A connection's state, with 24,208 for its TLS session | 41,504 | 9 | 373,536 |
 | The room of a handshake | 40,960 | 3 | 122,880 |
 | A request, its parameters and the gap behind them | 9,736 | 64 | 623,104 |
 | An entry of the log | 336 | 64 | 21,504 |
 | The input and the output of the connection for a cancel | 21,114 | 1 | 21,114 |
 | The password or the token | 8,192 | 1 | 8,192 |
-| The rest of the pool | | | 16,190 |
+| The rest of the pool | | | 16,254 |
 
-A connection to a replica takes 156,896 bytes more. For their handshakes, the pool has up to `handshakes` rooms more. The
-connection of a replication takes 197,920 bytes more, with the memory for its handshake. The shared buffers of a driver take
+A connection to a replica takes 156,640 bytes more. For their handshakes, the pool has up to `handshakes` rooms more. The
+connection of a replication takes 197,664 bytes more, with the memory for its handshake. The shared buffers of a driver take
 131,616 bytes. Half of them are lost, because the kernel wants the buffers at a multiple of 64 KiB, and a program cannot give
 that to each variable.
 
@@ -1543,7 +1546,7 @@ TLS opens a record where it lies in the input buffer. The plaintext then moves d
 of the message before it. That is one copy for each byte, and rows are read in place after it.
 
 **Cost, measured.** `bench/` runs a pool against recorded words of a server. So the numbers hold the work of
-trompa alone, with no socket and no server. They are of the machine of §2 on 2026-12-23, in
+trompa alone, with no socket and no server. They are of the machine of §2 on 2026-12-24, in
 ReleaseSafe. A request goes from `submit` to its last event, on a pool of the default sizes with all its
 connections open, in cleartext. A row has four columns.
 
@@ -1553,15 +1556,15 @@ connections open, in cleartext. A row has four columns.
 | Each scalar of §11 in a row, beside that | 12 to 117 | 1 to 9 ns |
 | A `numeric` of 10 digits, beside that | 349 | 20 ns |
 | An array of 8 `int8`, beside that | 477 | 18 ns |
-| A statement with no row | 6,483 | 0.37 µs |
-| A statement with one row | 7,511 | 0.43 µs |
-| A statement with 100 rows | 24,769 | 1.3 µs |
-| SQL that is known only at run time, with one row | 10,819 | 0.65 µs |
-| A batch of three statements | 11,009 | 0.62 µs |
-| A transaction of two statements, in three round trips | 22,787 | 1.4 µs |
-| A load of 500 rows of five columns | 154,913 | 6.7 µs |
-| A new pool of one connection, in cleartext | 73,778 | 35 µs |
-| The same with TLS and SCRAM, at 4,096 iterations | 56,232,104 | 4.0 ms |
+| A statement with no row | 4,618 | 0.24 µs |
+| A statement with one row | 5,445 | 0.29 µs |
+| A statement with 100 rows | 22,606 | 1.1 µs |
+| SQL that is known only at run time, with one row | 10,245 | 0.60 µs |
+| A batch of three statements | 8,079 | 0.44 µs |
+| A transaction of two statements, in three round trips | 21,471 | 1.2 µs |
+| A load of 500 rows of five columns | 153,939 | 6.7 µs |
+| A new pool of one connection, in cleartext | 73,552 | 35 µs |
+| The same with TLS and SCRAM, at 4,096 iterations | 56,230,913 | 4.1 ms |
 
 The times are the fastest of three runs, because other work on that machine slowed the medians by up to half.
 The counts are for the oldest x86-64 processor, and the times are for that machine's own.

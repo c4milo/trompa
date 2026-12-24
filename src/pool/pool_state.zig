@@ -65,9 +65,26 @@ pub const Memory = struct {
     credential: []u8,
 };
 
+/// Which connections are for what. That of a listener and that of a replication are in none of these.
+const Places = struct {
+    primaries: ConnectionSet,
+    replicas: ConnectionSet,
+    cancelers: ConnectionSet,
+
+    fn init(memory: *const Memory, connection_count: usize) Places {
+        const replicas_start = memory.queue_count - memory.replica_count;
+        return .{
+            .primaries = .range(0, replicas_start),
+            .replicas = .range(replicas_start, memory.queue_count),
+            .cancelers = .range(connection_count - memory.cancels, connection_count),
+        };
+    }
+};
+
 pub const State = struct {
     memory: Memory,
     connections: Connections,
+    places: Places,
     config: Config,
     crypto: stdx.crypto.Context,
     credential: credential_module.Credential,
@@ -105,6 +122,7 @@ pub const State = struct {
         self.* = .{
             .memory = memory.*,
             .connections = .init(slots),
+            .places = .init(memory, slots.len),
             .config = config.*,
             .crypto = crypto,
             .log = .{ .entries = memory.log_entries },
@@ -163,11 +181,9 @@ pub const State = struct {
 
     /// The connections for which a request waits.
     pub fn with_requests(self: *const State) ConnectionSet {
-        const replicas_end = self.memory.queue_count;
-        const replicas_start = replicas_end - self.memory.replica_count;
         var found: ConnectionSet = .{};
-        if (!self.queue.is_empty()) found = .range(0, replicas_start);
-        if (!self.replica_queue.is_empty()) found = found.with(.range(replicas_start, replicas_end));
+        if (!self.queue.is_empty()) found = self.places.primaries;
+        if (!self.replica_queue.is_empty()) found = found.with(self.places.replicas);
         if (!self.commands.is_empty()) found.add(self.memory.listener.?);
         return found;
     }
@@ -187,14 +203,30 @@ pub const State = struct {
         stop.expire(self);
         work.advance_unread(self);
         self.connections.note_changed();
+        const is_rare = self.has_rare_work();
+        if (is_rare) self.do_rare_work();
+        work.dispatch(self);
+        if (is_rare) self.start_connections();
+        return self.write_operations(operations);
+    }
+
+    /// Whether a connection can have to start, to log in or to cancel, or a request waits for a replica. A session whose cancel
+    /// runs is not steady. The code for all this stays out of the turns that have none of it, because the processor reads the
+    /// code of a short turn faster.
+    fn has_rare_work(self: *const State) bool {
+        return !self.connections.unsteady.without(self.places.cancelers).is_empty() or !self.replica_queue.is_empty();
+    }
+
+    noinline fn do_rare_work(self: *State) void {
         self.derive();
         connect.run_cancels(self);
         replica.use_primary(self);
-        work.dispatch(self);
+    }
+
+    noinline fn start_connections(self: *State) void {
         connect.start_connections(self);
         replica.start_connections(self);
         replicate.start_connection(self);
-        return self.write_operations(operations);
     }
 
     fn write_operations(self: *State, operations: []Operation) usize {
@@ -202,16 +234,38 @@ pub const State = struct {
         var changed = self.connections.changed;
         while (changed.take_first()) |index| {
             const slot = self.connections.change(index);
-            for (0..limits.operations_per_connection_max) |_| {
-                // The connection stays among those that changed, so the next turn asks it again.
-                if (count == operations.len) return count;
-                const endpoint = &self.config.endpoints[slot.endpoint];
-                operations[count] = slot.next_operation(index, endpoint, self.now.monotonic_ns, self.config.connect_ns) orelse break;
-                count += 1;
-            }
+            const left = operations[count..];
+            // A connection for which the caller has no place stays among those that changed, so the next turn asks it again.
+            count += (if (slot.phase == .open) write_of_session(slot, index, left) else self.write_of_other(slot, index, left)) orelse return operations.len;
             self.connections.settle(index, self.config.idle_probe_ns);
         }
         return count;
+    }
+
+    /// Writes the operations of a connection that has a session, and returns their count. Null when it filled `operations`:
+    /// the connection can need more.
+    fn write_of_session(slot: *ConnectionSlot, index: u8, operations: []Operation) ?usize {
+        var count: usize = 0;
+        if (count == operations.len) return null;
+        if (slot.next_send()) |bytes| {
+            operations[count] = .{ .id = .{ .connection = index, .kind = .send }, .kind = .{ .send = bytes } };
+            count += 1;
+            if (count == operations.len) return null;
+        }
+        if (slot.next_receive()) |buffer| {
+            operations[count] = .{ .id = .{ .connection = index, .kind = .receive }, .kind = .{ .receive = buffer } };
+            count += 1;
+        }
+        return count;
+    }
+
+    /// The same for one that has none.
+    noinline fn write_of_other(self: *State, slot: *ConnectionSlot, index: u8, operations: []Operation) ?usize {
+        const endpoint = &self.config.endpoints[slot.endpoint];
+        for (operations, 0..) |*operation, count| {
+            operation.* = slot.next_operation(index, endpoint, self.now.monotonic_ns, self.config.connect_ns) orelse return count;
+        }
+        return null;
     }
 
     /// Runs one step of one login's keys, so that a login does not hold up the loop.
@@ -221,12 +275,14 @@ pub const State = struct {
     }
 
     /// Notes how an operation ended. `turn` then has work, unless a send took all that its connection had.
-    pub fn complete(self: *State, id: connection_slot.OperationId, result: *const connection_slot.Result, now_ns: u64) void {
+    /// The driver knows the kind of most operations where it calls this, so the call becomes that one case.
+    pub inline fn complete(self: *State, id: connection_slot.OperationId, result: *const connection_slot.Result, now_ns: u64) void {
         self.see(now_ns);
         switch (id.kind) {
             .resolve, .connect => connect.complete_opening(self, id.connection, result),
-            .receive, .close => self.connections.change(id.connection).complete(id.kind, result),
-            .send => self.connections.complete_send(id.connection, result),
+            .receive => self.connections.change(id.connection).complete_receive(if (result.* == .received) result.received else null),
+            .send => self.connections.complete_send(id.connection, if (result.* == .sent) result.sent else null),
+            .close => self.connections.change(id.connection).complete_close(),
         }
     }
 
@@ -234,7 +290,7 @@ pub const State = struct {
     pub fn deadline(self: *const State) ?u64 {
         // The next turn looks at what changed since the last one.
         if (self.has_event() or !self.connections.changed.is_empty() or !self.connections.deriving.is_empty()) return self.now.monotonic_ns;
-        var least = @min(self.deadline_ns, self.connections.next_due());
+        var least = @min(self.deadline_ns, self.connections.first_due_ns);
         if (!self.is_closing and self.has_free_session()) least = @min(least, self.next_start());
         return if (least == never) null else least;
     }
@@ -314,26 +370,29 @@ pub const State = struct {
     fn release_taken(self: *State) void {
         switch (self.taken) {
             .nothing => {},
-            .request => |index| return self.free_taken(index),
+            .request => |index| self.free_taken(index),
             .connection => |index| {
-                const slot = self.connections.change(index);
-                const stash = &slot.stash.?;
-                const index_of_request = stash.request;
-                const is_final = stash.is_final;
-                const is_copy = stash.event.kind == .copy_writable;
-                slot.stash = null;
-                if (is_final) return self.free_taken(index_of_request);
-                const request = &self.memory.requests[index_of_request];
-                const waits = request.flow == .manual and !slot.wants_more;
-                if (is_copy) {
-                    slot.release_copy_writer(waits);
-                } else if (waits and request.stop == null and !self.is_closing) {
-                    slot.paused_by = index_of_request;
-                }
-                slot.wants_more = false;
+                const stash = &self.connections.get(index).stash.?;
+                const request = stash.request;
+                if (!stash.is_final) return self.release_part(index, request, stash.event.kind == .copy_writable);
+                _ = self.connections.end_stash(index);
+                self.free_taken(request);
             },
         }
+    }
+
+    /// Lets go of an event that is not the last of its request.
+    fn release_part(self: *State, place: u8, index: Index, is_copy: bool) void {
         self.taken = .nothing;
+        const slot = self.connections.end_stash(place);
+        const request = &self.memory.requests[index];
+        const waits = request.flow == .manual and !slot.wants_more;
+        if (is_copy) {
+            slot.release_copy_writer(waits);
+        } else if (waits and request.stop == null and !self.is_closing) {
+            slot.paused_by = index;
+        }
+        slot.wants_more = false;
     }
 
     fn free_taken(self: *State, index: Index) void {
