@@ -12,7 +12,6 @@ const work = @import("pool_work.zig");
 const ConnectionSlot = connection_slot.ConnectionSlot;
 const Index = request_slot.Index;
 const State = @import("pool_state.zig").State;
-const never = request_slot.never;
 
 /// A replica says how much of the log it has applied. A primary says where its next change goes, which is behind each
 /// commit that a client knows of, also when `synchronous_commit` is off. PostgreSQL's documentation has these functions in
@@ -34,7 +33,7 @@ pub fn ask(state: *State, slot: *ConnectionSlot) void {
 /// A program waits for this, or nobody does. The server gets the time of a probe.
 pub fn limit_wait(state: *State, slot: *ConnectionSlot) void {
     const next = slot.connection.oldest() orelse return;
-    if (next.reads_position and slot.running_count == 0) slot.limit_ns = state.now.monotonic_ns +| state.config.probe_wait_ns;
+    if (next.reads_position and slot.running_count == 0) slot.start_wait(state.now.monotonic_ns, state.config.probe_wait_ns);
 }
 
 pub fn on_rows(slot: *ConnectionSlot, rows: *const connection_module.Rows) void {
@@ -54,7 +53,7 @@ pub fn on_ended(state: *State, index: u8, ended: *const connection_module.Ended)
     const slot = state.connections.change(index);
     const position = if (ended.cause == null) slot.position else null;
     slot.position = null;
-    slot.limit_ns = never;
+    slot.end_wait();
     if (slot.held) |held| {
         slot.held = null;
         return give_done(state, index, &held, position);

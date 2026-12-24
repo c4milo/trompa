@@ -6,6 +6,7 @@ const constants = @import("constants.zig");
 const limits = @import("limits.zig");
 const pool_bench = @import("pool_bench.zig");
 const Bench = pool_bench.Bench(fixtures.small);
+const Trusted = @import("trusted.zig").Trusted;
 const second_ns = pool_bench.second_ns;
 
 const Select = fixtures.Select;
@@ -110,6 +111,51 @@ test "an old connection leaves in time when the socket takes no bytes" {
         if (socket.send != null) try testing.expectEqual(.closing, bench.pool.internal.connections[0].phase);
     }
     try testing.expect(bench.network.now_ns - began_ns <= config.connection_age_ns + 2 * second_ns);
+    try bench.finish(0);
+}
+
+test "a connection whose question gets no answer leaves in time when the socket takes no bytes" {
+    var trusted: Trusted = undefined;
+    try trusted.load(.good);
+    var config = fixtures.config;
+    trusted.configure(&config);
+    var bench: Bench = undefined;
+    try bench.init(&config);
+    trusted.serve(&bench.network);
+    try bench.run_for(0);
+    const socket = &bench.network.sockets[0];
+    socket.is_silent = true;
+    try bench.run_for(config.idle_probe_ns);
+    socket.is_full = true;
+    try bench.run_for(config.probe_wait_ns);
+    // The end of the TLS session is on its way.
+    try testing.expectEqual(.closing, bench.pool.internal.connections[0].phase);
+    try bench.run_for(2 * second_ns);
+    try testing.expectEqual(1, bench.pool.status().idle);
+    try bench.finish(0);
+}
+
+test "a connection that is gone before its transaction told its position waits for nothing" {
+    var bench: Bench = undefined;
+    try bench.start(&fixtures.config);
+    const transaction = try bench.begin(second_ns);
+    const inside = try bench.submit_in(transaction, InsertSlow, .{ .id = 1 }, second_ns);
+    var options = bench.within(second_ns);
+    options.wants_position = true;
+    const end = try bench.pool.commit(transaction, &options, bench.network.now_ns);
+    try bench.run_untaken(0);
+    bench.network.crash();
+    // The program has not taken the end of the statement when nothing is left of the stream.
+    try bench.run_untaken(0);
+    try testing.expectEqual(.closed, bench.pool.internal.connections[0].phase);
+    try testing.expect(try bench.take_events());
+    try bench.expect_finals(&.{
+        .{ .handle = inside, .cause = .connection, .outcome = .unknown },
+        .{ .handle = end, .cause = .connection, .outcome = .unknown },
+    });
+    bench.pool.close(bench.network.now_ns);
+    try bench.run_for(0);
+    try testing.expectEqual(null, bench.pool.deadline());
     try bench.finish(0);
 }
 

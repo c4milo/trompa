@@ -261,6 +261,16 @@ pub const ConnectionSlot = struct {
         self.finish_closing();
     }
 
+    /// What comes next has `wait_ns` to come. One that closes keeps the time of its last words.
+    pub fn start_wait(self: *ConnectionSlot, now_ns: u64, wait_ns: u64) void {
+        if (self.phase == .open) self.limit_ns = now_ns +| wait_ns;
+    }
+
+    /// What the connection waited for is over. One that closes keeps the time of its last words.
+    pub fn end_wait(self: *ConnectionSlot) void {
+        if (self.phase == .open) self.limit_ns = never;
+    }
+
     /// The program gave its data for now. When it gave none, it says with `more` that it has some.
     pub fn release_copy_writer(self: *ConnectionSlot, waits: bool) void {
         const writer = &self.connection.copy_writer.internal;

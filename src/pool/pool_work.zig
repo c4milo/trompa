@@ -90,7 +90,7 @@ fn start_running(slot: *ConnectionSlot, requests: []const Index, is_bundle: bool
 /// Submits a request of the pool, which must end in `wait_ns`.
 pub fn submit_own(state: *State, slot: *ConnectionSlot, own: @FieldType(ConnectionSlot, "own"), request: *const connection_module.Request, wait_ns: u64) void {
     slot.own = own;
-    slot.limit_ns = state.now.monotonic_ns +| wait_ns;
+    slot.start_wait(state.now.monotonic_ns, wait_ns);
     slot.connection.submit(request);
 }
 
@@ -270,7 +270,7 @@ fn on_ended(state: *State, index: u8, slot: *ConnectionSlot, ended: *const conne
             .rollback => slot.owes_rollback = false,
             .command => listen.on_ended(state, slot, ended),
         }
-        slot.limit_ns = never;
+        slot.end_wait();
     } else if (slot.running_count > 0) {
         end_running(state, index, slot, ended);
     } else {
