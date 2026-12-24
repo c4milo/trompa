@@ -133,7 +133,7 @@ pub const Connection = struct {
     column_type_ids: [value.limits.columns_max]u32 = undefined,
     column_count: usize = 0,
     /// The ids of the types that a statement names, while the server describes the statement.
-    named_ids: [value.limits.named_types_max]u32 = undefined,
+    named_ids: [value.limits.named_types_max]u32 = @splat(0),
     server_error: server_error.StoredError = .{},
     /// Whether `server_error` holds the reason of the close.
     is_error_of_close: bool = false,

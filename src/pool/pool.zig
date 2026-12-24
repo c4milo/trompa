@@ -385,6 +385,7 @@ test {
     _ = listen_module;
     _ = log_module;
     _ = request_slot;
+    _ = @import("pool_options.zig");
     _ = @import("reconnect.zig");
     _ = @import("replica_choice.zig");
     _ = @import("pool_replica.zig");

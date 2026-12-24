@@ -52,7 +52,7 @@ pub const in_place = [_]Case{
     decode("decode-json", value.Json, value.Json, .{ .text = document }),
     decode("decode-jsonb", value.Jsonb, value.Jsonb, .{ .text = document }),
     decode("decode-int8-array", []const i64, value.Array(i64), &@as([constants.elements_count]i64, @splat(7))),
-    decode("decode-text-array", []const []const u8, value.Array([]const u8), &@as([constants.elements_count][]const u8, @splat(text))),
+    .{ .name = "decode-text-array", .iterations = iterations, .setup = setup_texts, .run = Texts.run },
     .{ .name = "decode-dynamic", .iterations = iterations, .setup = Decode(Pair, pair).setup, .run = run_dynamic },
 };
 
@@ -87,6 +87,18 @@ fn write_row(comptime S: type, writer: *core.Writer, sample: *const S.Parameters
     try writer.int(u16, @intCast(S.description.parameters.len));
     try S.write_parameters(writer, sample);
     writer.overwrite_int(u32, start, @intCast(writer.index - start));
+}
+
+const Texts = Decode(value.Statement("SELECT", struct { column: []const []const u8 }, struct { column: value.Array([]const u8) }), .{
+    .column = &@as([constants.elements_count][]const u8, @splat(text)),
+});
+
+/// The parameter fits each type of text, so it does not say which one its elements have. The row of a server does.
+fn setup_texts(program: *Program) void {
+    Texts.setup(program);
+    var writer: core.Writer = .init(&program.row);
+    writer.index = program.row_len;
+    writer.overwrite_int(u32, constants.element_type_start, @intFromEnum(value.TypeId.text));
 }
 
 /// The rows of an event. The optimizer does not know what they hold.

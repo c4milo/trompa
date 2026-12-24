@@ -201,3 +201,23 @@ pub fn proof_each_range_of_a_multirange_reads_again() void {
     while (iterator.next()) |_| {}
     sapo.assert(iterator.ranges.bytes.len == 0, "the ranges are the whole multirange");
 }
+
+/// A vector of any count of numbers. A program then reads the number at any place before the count.
+pub fn proof_a_vector_reads_from_any_bytes() void {
+    const vector = value.Vector.from_postgres(any_bytes()) catch return;
+    const index = sapo.any(usize);
+    if (index < vector.count()) _ = vector.at(index);
+}
+
+const Pair = struct {
+    first: i64,
+    second: ?value.Bytes,
+    pub const postgres_type = "pair";
+};
+
+/// The count of the attributes, their types, their lengths and what is behind them are the server's.
+pub fn proof_a_composite_value_reads_from_any_bytes() void {
+    const bytes = any_bytes();
+    const pair = value.read_column(Pair, bytes) catch return;
+    if (pair.second) |second| sapo.assert(lies_in(second.bytes, bytes), "an attribute lies in the value");
+}

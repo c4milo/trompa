@@ -35,5 +35,23 @@ jobs:
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get install -y -q postgresql-{15,18,19} postgresql-{15,16,17,18,19}-pgvector postgresql-server-dev-18 postgresql-server-dev-19 libssl-dev libkrb5-dev pgbouncer
           sudo systemctl stop pgbouncer || true
-      - run: zig build server-check
-      - run: python3 tools/check_servers.py /usr/lib/postgresql/{15,18,19}/bin
+      - run: zig build examples
+      - name: Run nearest_shops against PostgreSQL 18 with pgvector
+        run: |
+          bin=/usr/lib/postgresql/18/bin
+          mkdir /tmp/shops && $bin/initdb -D /tmp/shops/data -A trust -U app > /dev/null
+          $bin/pg_ctl -D /tmp/shops/data -o "-k /tmp/shops -p 5499" -l /tmp/shops/log -w start
+          psql -h /tmp/shops -p 5499 -U app -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE DATABASE app;
+          \c app
+          CREATE EXTENSION vector;
+          CREATE TYPE address AS (street text, number int4);
+          CREATE TABLE shops (name text, address address, place point, taste vector(3));
+          INSERT INTO shops VALUES
+            ('La Puerta Falsa', ROW('Calle 11', 6), '(4.5,-74)', '[0.9,0.1,0.4]'),
+            ('El Sol', ROW('Carrera 7', NULL), '(4.1,-74.2)', '[0,1,0]'),
+            ('Too far', ROW('Main Street', 1), '(40,-74)', '[0.9,0.1,0.5]');
+          SQL
+          PGHOST=/tmp/shops PGPORT=5499 PGUSER=app PGDATABASE=app ./zig-out/bin/nearest_shops
+          psql -h /tmp/shops -p 5499 -U app -d app -c 'ALTER TYPE address RENAME ATTRIBUTE number TO house'
+          PGHOST=/tmp/shops PGPORT=5499 PGUSER=app PGDATABASE=app ./zig-out/bin/nearest_shops

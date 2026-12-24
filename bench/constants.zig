@@ -23,5 +23,9 @@ pub const load_rows_count: usize = 500;
 /// The elements of each array.
 pub const elements_count: usize = 8;
 
+/// Where a row whose only column is an array has the type of the elements: behind the tag, the length of the message, the
+/// count of the columns, the length of the array, the count of its dimensions and its flags.
+pub const element_type_start: usize = 1 + 4 + 2 + 4 + 4 + 4;
+
 /// The iterations that PostgreSQL uses for a password by default.
 pub const password_iterations: u32 = 4096;

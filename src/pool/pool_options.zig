@@ -131,7 +131,7 @@ test "the output holds the query for the types that a statement names" {
     const statement_bytes = Select.description.sql.len + connection.limits.statement_overhead_bytes_max;
     try testing.expect(names_bytes > Select.description.sql.len);
     inline for (.{ names_bytes - 1, names_bytes, names_bytes + 1 }) |request_bytes| {
-        try testing.expectEqual(statement_bytes + @max(request_bytes, names_bytes), statement_bytes_max(.{ .statements = &.{Select}, .request_bytes = request_bytes }));
+        try testing.expectEqual(statement_bytes + @max(request_bytes, names_bytes), comptime statement_bytes_max(.{ .statements = &.{Select}, .request_bytes = request_bytes }));
     }
 }
 

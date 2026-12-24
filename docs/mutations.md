@@ -7,7 +7,7 @@ To run a row again, make its change, and run `zig build test-<module>`.
 
 ## core
 
-Run on 2026-12-22, with `zig build test-core`, C11 to C24 on 2026-12-23, and C25 to C27 on
+Run on 2026-12-22, with `zig build test-core`, C11 to C24 on 2026-12-23, and C25 to C30 on
 2026-12-24. Each one was caught.
 
 | Id | File | Change | What fails |
@@ -39,6 +39,9 @@ Run on 2026-12-22, with `zig build test-core`, C11 to C24 on 2026-12-23, and C25
 | C25 | `position.zig` | a half of a position can have nine digits | "a position reads from the text of a server, and from no other" |
 | C26 | `position.zig` | a character that is no digit is read as one | "a position reads from the text of a server, and from no other" |
 | C27 | `position.zig` | the two halves of a position change places | "a position reads from the text of a server, and from no other" |
+| C28 | `writer.zig` | a value that ends too late is written | "a value that ends too late does not fit" |
+| C29 | `writer.zig` | the length of a value counts its own four bytes | "a value that ends has its length before it, and one inside it has its own" |
+| C30 | `reader.zig` | a floating-point number has its least significant byte first | "a reader takes a floating-point number of each size" |
 
 ## wire
 
@@ -267,6 +270,35 @@ and V104 were not caught at first, and their tests were then added. Each one is 
 | V123 | `replicated.zig` | a text is read as a value of any type | "only a label is read from a text" |
 | V124 | `replicated.zig` | a type with a field `Changed` is a `MaybeUnchanged` | "a type that looks like one of them is none" |
 | V125 | `replicated.zig` | the name of a table has no schema | "a table has its two names and the types of its columns" |
+| V126 | `range.zig` | each byte of flags is taken | "a range with flags that PostgreSQL never writes is malformed" |
+| V127 | `range.zig` | a bound that is included counts as excluded | "a range has the bytes that PostgreSQL gives it" |
+| V128 | `range.zig` | a range can have bytes behind it | "a range with flags that PostgreSQL never writes is malformed" |
+| V129 | `range.zig` | a multirange can have bytes behind it | "a broken multirange is malformed" |
+| V130 | `range.zig` | the iterator over the ranges of the program does not go on | "a multirange gives each range in order, from the program and from a server" |
+| V131 | `range.zig` | a range without an upper bound does not say so | "a range has the bytes that PostgreSQL gives it" |
+| V132 | `range.zig` | the unused flags can be set | "a range with flags that PostgreSQL never writes is malformed" |
+| V133 | `range.zig` | an empty range can have other flags | "a range with flags that PostgreSQL never writes is malformed" |
+| V134 | `type_id.zig` | an array of texts names the first of the types of text | "an array writes the bytes that PostgreSQL gives it" |
+| V135 | `field.zig` | a parameter is for the first of its types alone | "a type has the ids of its parameter and of its column" |
+| V136 | `composite.zig` | a composite value can have more attributes than the struct | "a composite value with other attributes than the struct is refused" |
+| V137 | `composite.zig` | the type of an attribute is not compared | "a composite value with other attributes than the struct is refused" |
+| V138 | `composite.zig` | a `record` can have an attribute of any type | "nothing has checked a record, so each of its types is one that the struct knows" |
+| V139 | `composite.zig` | a composite value can have bytes behind it | "a composite type gives each attribute, NULL and the value of a domain included" |
+| V140 | `composite.zig` | an attribute cannot have the type of a domain | "a composite type gives each attribute, NULL and the value of a domain included" |
+| V141 | `vector.zig` | the two unused bytes can be set | "a vector whose count does not fit its bytes is malformed" |
+| V142 | `vector.zig` | the count of the numbers is not compared with the bytes | "a vector whose count does not fit its bytes is malformed" |
+| V143 | `vector.zig` | a count above 32,767 goes out as a negative one | "a vector with more numbers than an Int16 counts is refused" |
+| V144 | `hstore.zig` | an `hstore` can have bytes behind it | "a broken hstore is refused" |
+| V145 | `hstore.zig` | a key can be NULL | "a broken hstore is refused" |
+| V146 | `hstore.zig` | a value of NULL goes out as an empty text | "an hstore gives each pair, from the program and from a server" |
+| V147 | `field.zig` | a field with the name of a type takes each type | "a composite type says what each attribute must be" |
+| V148 | `named_type.zig` | the query does not ask for the attributes of a composite type | "each type with a name is in the query once, behind the types of its attributes" |
+| V149 | `named_type.zig` | a type is in the query each time that the statement has it | "each type with a name is in the query once, behind the types of its attributes" |
+| V150 | `named_type.zig` | the name of a type can hold a zero byte | `zig build test-refused-statements` |
+| V151 | `named_type.zig` | a statement can have any count of types with a name | `zig build test-refused-statements` |
+| V152 | `statement.zig` | a table that is replicated can have a type with a name | `zig build test-refused-statements` |
+| V153 | `field.zig` | a `record` can be a parameter | `zig build test-refused-statements` |
+| V154 | `array.zig` | the elements of an array can have any type | "an array whose elements have another type is malformed, even where their bytes could be read" |
 
 ## sim
 
@@ -434,7 +466,7 @@ Run on 2026-12-23, with `zig build test-tls`, `zig build test-connection` and
 
 ## connection
 
-Run on 2026-12-22, with `zig build test-connection` and `zig build test-connection_test`, and N142 to N227 on
+Run on 2026-12-22, with `zig build test-connection` and `zig build test-connection_test`, and N142 to N243 on
 2026-12-24. Each one was caught. Where several tests fail, the table names one. N187, N189 and N207 fail in
 `zig build test-pool_test`.
 
@@ -670,6 +702,19 @@ Run on 2026-12-22, with `zig build test-connection` and `zig build test-connecti
 | N228 | `session_start.zig` | a timeout of zero goes out | "the startup message has the settings of the program, and no timeout of zero" |
 | N229 | `session_start.zig` | the settings of the program are left out | "the startup message has the settings of the program, and no timeout of zero" |
 | N230 | `session_start.zig` | the options for the server are left out | "the startup message has the settings of the program, and no timeout of zero" |
+| N231 | `connection_description.zig` | a composite type can have fewer attributes than the struct | "each scenario comes to what it expects" |
+| N232 | `connection_description.zig` | the names of the attributes are not compared | "each scenario comes to what it expects" |
+| N233 | `connection_description.zig` | the types of the attributes are not compared | "each scenario comes to what it expects" |
+| N234 | `connection_description.zig` | a composite type can have more attributes than the struct | "each scenario comes to what it expects" |
+| N235 | `connection_description.zig` | the query with the names can have a parameter | "each scenario comes to what it expects" |
+| N236 | `progress.zig` | the machine forgets that the query with the names had a parameter | "each scenario comes to what it expects" |
+| N237 | `progress_describe.zig` | the columns of that query make its parameters right | "each scenario comes to what it expects" |
+| N238 | `progress_describe.zig` | a statement after one with wrong names has wrong names too | "the types that a statement names come before the statement, and a wrong one keeps it from running" |
+| N239 | `progress_describe.zig` | only the first statement of a batch can name types | "each scenario comes to what it expects" |
+| N240 | `progress.zig` | a statement whose names are wrong is prepared | "the types that a statement names come before the statement, and a wrong one keeps it from running" |
+| N241 | `write_cursor.zig` | a statement does not ask for the types that it names | "a request is the same however little the output holds, and the server describes a statement first" |
+| N242 | `write_cursor.zig` | a load does not ask for the types that it names | "each scenario comes to what it expects" |
+| N243 | `write_cursor.zig` | the query with the names stays when the statement does not fit | "a request is the same however little the output holds, and the server describes a statement first" |
 
 Rows N34 and later were run on 2026-12-23, for what the pool needs of a connection. N1 to N33 were run again
 that day. N45, N66 and N71 need `zig build test-pool_test`, because only a pool makes such a request.
@@ -679,7 +724,7 @@ test-pool_test`, and so do N80, N81, N87 and N102.
 
 ## pool
 
-Run on 2026-12-23, with `zig build test-pool` and `zig build test-pool_test`, and Q323 to Q365 on 2026-12-24. Each one
+Run on 2026-12-23, with `zig build test-pool` and `zig build test-pool_test`, and Q323 to Q380 on 2026-12-24. Each one
 was caught. Where several tests fail, the table names one.
 
 | Id | File | Change | The test that fails |
@@ -1060,6 +1105,9 @@ was caught. Where several tests fail, the table names one.
 | Q375 | `pool_connect.zig` | the settings do not go to the connection | "a setting goes to the server, and one that it refuses says why" |
 | Q376 | `config.zig` | the value of a setting can hold a zero byte | "a configuration that cannot work is refused" |
 | Q377 | `config.zig` | the SQL of a session can hold a zero byte | "a configuration that cannot work is refused" |
+| Q378 | `pool_options.zig` | the output need not hold the query with the names of a statement | "the output holds the query for the types that a statement names" |
+| Q379 | `pool_options.zig` | the output need not hold the query with the names of a load | "the output holds the queries of a load" |
+| Q380 | `rows.zig` | a column of SQL that is known at run time can have any type | "a column of SQL that is known at run time is read by its index and its type" |
 
 ## io
 
@@ -1217,7 +1265,7 @@ Run on 2026-12-23 against PostgreSQL 18.7, and S8 against 18.6, with `tools/chec
 
 ## The proofs
 
-Run on 2026-12-22, with `zig build verify -- <proof>`, P3, P4 and P22 to P31 on 2026-12-23, and P32 to P43 on
+Run on 2026-12-22, with `zig build verify -- <proof>`, P3, P4 and P22 to P31 on 2026-12-23, and P32 to P49 on
 2026-12-24. Each one was caught.
 
 | Id | File | Change | The proof that fails |
@@ -1265,6 +1313,12 @@ Run on 2026-12-22, with `zig build verify -- <proof>`, P3, P4 and P22 to P31 on 
 | P41 | `connection/progress_plain.zig` | the end of a request that failed has no cause | `proof_the_short_way_of_a_plain_request_is_the_long_one` |
 | P42 | `connection/progress_plain.zig` | a statement that ran leaves no sign of its result | `proof_the_short_way_of_a_plain_request_is_the_long_one` |
 | P43 | `wire/frame.zig` | `whole_len` takes no message that ends with the input | `proof_a_whole_message_is_a_frame` |
+| P44 | `value/range.zig` | a range can have bytes behind it | `proof_a_range_reads_from_any_bytes` |
+| P45 | `value/range.zig` | the loop over the ranges does not count | `proof_a_multirange_of_any_count_is_read_in_its_value` |
+| P46 | `value/range.zig` | the iterator does not go on | `proof_each_range_of_a_multirange_reads_again` |
+| P47 | `connection/progress.zig` | a statement whose names are wrong is prepared | `proof_a_statement_is_prepared_only_with_its_types` |
+| P48 | `value/vector.zig` | a vector can have fewer bytes than its count needs | `proof_a_vector_reads_from_any_bytes` |
+| P49 | `value/composite.zig` | an attribute has the byte that is behind it | `proof_a_composite_value_reads_from_any_bytes` |
 
 Run them in the tree itself. In a copy of the tree with its `.zig-cache`, Zig can find the first tree's
 files, and the proof then passes.
