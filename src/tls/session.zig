@@ -3,13 +3,14 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const anchors_module = @import("anchors.zig");
+const client_certificate = @import("client_certificate.zig");
 const constants = @import("constants.zig");
 const limits = @import("limits.zig");
 const stdx = @import("stdx");
 const tls = stdx.crypto.tls;
 
-/// A client presents no certificate and takes no list of revoked ones.
-const Client = tls.Client(.{ .chain_max = 1, .anchors_max = limits.anchors_max, .crls_max = 0 });
+/// A client takes no list of revoked certificates.
+const Client = tls.Client(.{ .chain_max = limits.client_certificates_max, .anchors_max = limits.anchors_max, .crls_max = 0 });
 
 /// The SHA-256 of a public key, as its certificate holds it (SubjectPublicKeyInfo).
 pub const Pin = tls.SpkiPin;
@@ -52,6 +53,8 @@ pub const Options = struct {
     /// The time that the certificates are checked at, in seconds from 1970.
     unix_seconds: u64,
     memory: *HandshakeMemory,
+    /// What the client shows when the server asks for a certificate. It stays until the session is connected.
+    identity: ?*const client_certificate.Identity = null,
 };
 
 pub const Failure = struct { alert: Alert, is_from_server: bool };
@@ -75,6 +78,7 @@ pub const Session = struct {
     client: Client,
     start: Start,
     unix_seconds: u64,
+    has_identity: bool,
     end_point: [limits.end_point_bytes_max]u8 = undefined,
     end_point_bytes: usize = 0,
     farewell_record: [constants.alert_bytes]u8 = undefined,
@@ -83,8 +87,8 @@ pub const Session = struct {
     /// Starts a session. It does not move after this. An error says that the caller's options are wrong: no
     /// anchor and no pin, or a name that is no DNS name.
     pub fn init(self: *Session, options: *const Options) error{Invalid}!void {
-        self.* = .{ .client = undefined, .start = options.start, .unix_seconds = options.unix_seconds };
-        const values: tls.ClientOptions = .{
+        self.* = .{ .client = undefined, .start = options.start, .unix_seconds = options.unix_seconds, .has_identity = options.identity != null };
+        var values: tls.ClientOptions = .{
             .trust = switch (options.trust) {
                 .verify => |*verify| .{ .web_pki = .{
                     .anchors = verify.anchors,
@@ -99,6 +103,7 @@ pub const Session = struct {
             .takes_tickets = false,
             .peer_chain = &options.memory.certificates,
         };
+        if (options.identity) |identity| identity.set(&values);
         try self.client.init(options.crypto, &values, &options.memory.handshake);
         assert(self.client.state() != .connected);
     }
@@ -112,16 +117,28 @@ pub const Session = struct {
         return self.client.state() == .connected;
     }
 
+    /// The output that a step of the handshake needs.
+    pub fn flight_bytes(self: *const Session) usize {
+        return limits.flight_bytes_max + if (self.has_identity) limits.shown_bytes_max else 0;
+    }
+
     /// Takes the whole records that have arrived, and writes the client's answer. The first call has no
     /// record, and writes the client's first message.
     pub fn shake_hands(self: *Session, records: []u8, output: []u8) Error!Progress {
         assert(!self.is_connected());
-        assert(output.len >= limits.flight_bytes_max);
-        const taken = if (records.len == 0) 0 else self.client.record_in(records) catch return self.fail_handshake();
-        const written = self.client.record_out(output) catch return self.fail_handshake();
-        assert(taken <= records.len and written <= output.len);
+        assert(output.len >= self.flight_bytes());
+        const shown = if (records.len == 0) Progress{ .taken = 0, .written = 0 } else self.take_records(records, output) catch return self.fail_handshake();
+        const written = self.client.record_out(output[shown.written..]) catch return self.fail_handshake();
+        assert(shown.taken <= records.len and shown.written + written <= output.len);
         if (self.is_connected()) try self.check_connected();
-        return .{ .taken = taken, .written = written };
+        return .{ .taken = shown.taken, .written = shown.written + written };
+    }
+
+    /// With an identity, stdx writes the records that show it at once. Without one, it writes nothing here.
+    fn take_records(self: *Session, records: []u8, output: []u8) !Progress {
+        if (!self.has_identity) return .{ .taken = try self.client.record_in(records), .written = 0 };
+        const progress = try self.client.record_in_flight(records, output);
+        return .{ .taken = progress.consumed, .written = progress.written };
     }
 
     fn fail_handshake(self: *Session) Error {

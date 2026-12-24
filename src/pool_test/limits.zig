@@ -64,3 +64,6 @@ pub const grown_bytes_max: usize = 1000;
 
 /// The steps of a network in which a replica says its position, with as many again.
 pub const position_steps_max: usize = 40;
+
+/// The output of a connection that shows the longest certificate of a client.
+pub const certificate_output_bytes_max: usize = 16_384;

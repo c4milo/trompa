@@ -12,6 +12,7 @@ test "each call of a pool compiles" {
 test {
     _ = random;
     _ = @import("pool_rules_test.zig");
+    _ = @import("pool_certificate_test.zig");
     _ = @import("pool_connect_test.zig");
     _ = @import("pool_copy_test.zig");
     _ = @import("pool_credential_test.zig");

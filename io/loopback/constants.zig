@@ -1,8 +1,9 @@
 //! The constants of the loopback servers that are no limit.
 
-/// The high half of the `user_data` of each server, in ASCII: "sim", "s2m", "rep" and "dns".
+/// The high half of the `user_data` of each server, in ASCII: "sim", "s2m", "s3m", "rep" and "dns".
 pub const server_tag: u32 = 0x73696d;
 pub const other_server_tag: u32 = 0x73326d;
+pub const third_server_tag: u32 = 0x73336d;
 /// A replica of the first server.
 pub const replica_tag: u32 = 0x726570;
 pub const name_server_tag: u32 = 0x646e73;

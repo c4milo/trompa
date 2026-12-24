@@ -16,7 +16,7 @@ pub const ConnectionUrl = struct {
     endpoints: [limits.endpoints_max]Endpoint = @splat(.{ .host = .{ .name = "" } }),
     endpoints_count: usize = 0,
     user: []const u8 = "",
-    /// Null when the URL has none. The server must then take the user with no question.
+    /// Null when the URL has none. The server must then know the user by its certificate, or take it with no question.
     password: ?[]const u8 = null,
     database: ?[]const u8 = null,
     application_name: []const u8 = "",
@@ -25,6 +25,10 @@ pub const ConnectionUrl = struct {
     /// `sslrootcert`: the path of a file with the anchors, or `system`. The program reads it, because the library
     /// opens no file.
     root_certificates: ?[]const u8 = null,
+    /// `sslcert` and `sslkey`: the paths of the files for `Config.client_certificate`, which the program sets. A URL has both
+    /// or none.
+    client_certificates: ?[]const u8 = null,
+    client_key: ?[]const u8 = null,
     is_binding_required: bool = false,
     tls_start: tls.Start = .request,
     require: @FieldType(Config, "require") = .primary,
@@ -40,14 +44,15 @@ pub const ConnectionUrl = struct {
         TooManyHosts,
         /// The URL has a setting that is not in `Setting`. Without this error, a word such as `sslmod` would pass.
         UnknownSetting,
-        /// A setting has a value that trompa does not take, such as `sslmode=prefer`.
+        /// A setting has a value that trompa does not take, such as `sslmode=prefer`. Or one of `sslcert` and `sslkey` is
+        /// missing.
         InvalidSetting,
         /// The buffer is shorter than the texts. One with the length of the URL is always long enough.
         NoSpaceLeft,
     };
 
     /// The settings after the question mark. libpq has more.
-    pub const Setting = enum { application_name, channel_binding, connect_timeout, host, min_protocol_version, options, port, sslmode, sslnegotiation, sslrootcert, target_session_attrs };
+    pub const Setting = enum { application_name, channel_binding, connect_timeout, host, min_protocol_version, options, port, sslcert, sslkey, sslmode, sslnegotiation, sslrootcert, target_session_attrs };
 
     /// Reads the URL. The texts go to `buffer`, which stays where it is until the pool has closed.
     pub fn parse(text: []const u8, buffer: []u8) Error!ConnectionUrl {
@@ -64,6 +69,7 @@ pub const ConnectionUrl = struct {
         const path, const settings = cut(rest, std.mem.indexOfScalar(u8, rest, '?'));
         if (path.len > 1) url.database = try texts.decode(path[1..]);
         if (settings.len > 1) try url.take_settings(&texts, settings[1..]);
+        if ((url.client_certificates == null) != (url.client_key == null)) return error.InvalidSetting;
         return url;
     }
 
@@ -76,14 +82,15 @@ pub const ConnectionUrl = struct {
     }
 
     /// The configuration of a pool. It points into this value, which stays where it is until the pool has closed.
-    /// `anchors` are the authorities that the program trusts, when `needs_anchors` is true.
+    /// `anchors` are the authorities that the program trusts, when `needs_anchors` is true. When `client_certificates` is not
+    /// null, the program reads both files and sets `client_certificate`.
     pub fn config(self: *const ConnectionUrl, anchors: []const tls.Anchor) Config {
         return .{
             .endpoints = self.endpoints[0..self.endpoints_count],
             .user = self.user,
             .database = self.database,
             .application_name = self.application_name,
-            .auth = if (self.password) |password| .{ .scram = .{ .password = password, .is_binding_required = self.is_binding_required } } else .trust,
+            .auth = self.auth(),
             .tls = if (self.is_cleartext) .cleartext else .{ .verify = .{ .anchors = anchors } },
             .tls_start = self.tls_start,
             .require = self.require,
@@ -91,6 +98,11 @@ pub const ConnectionUrl = struct {
             .connect_ns = self.connect_ns,
             .server_options = self.server_options,
         };
+    }
+
+    fn auth(self: *const ConnectionUrl) config_module.Auth {
+        if (self.password) |password| return .{ .scram = .{ .password = password, .is_binding_required = self.is_binding_required } };
+        return if (self.client_certificates == null) .trust else .certificate;
     }
 
     fn take_user(self: *ConnectionUrl, texts: *Texts, text: []const u8) Error!void {
@@ -127,6 +139,8 @@ pub const ConnectionUrl = struct {
             .application_name => self.application_name = value,
             .options => self.server_options = value,
             .sslrootcert => self.root_certificates = value,
+            .sslcert => self.client_certificates = value,
+            .sslkey => self.client_key = value,
             // These two stand for what comes before the question mark, as in `postgres:///shop?host=/var/run/postgresql`.
             .host => (try self.only_endpoint(value)).host = host_of(value),
             .port => (try self.only_endpoint(value)).port = read_number(u16, value) orelse return error.InvalidSetting,
@@ -303,6 +317,20 @@ test "a URL can name the directory of a Unix socket" {
     for ([_][]const u8{ "a@b,c?host=/run", "a@b,c?port=1", "a@b?host=/run,/tmp", "a@b?host=", "a@b?port=", "a@b?port=1,2", "a@b?port=65536" }) |fault| {
         var text: [longest_bytes]u8 = undefined;
         try expect_error(error.InvalidSetting, try std.fmt.bufPrint(&text, "postgres://{s}", .{fault}));
+    }
+}
+
+test "a URL names a certificate and its key, or none of them" {
+    var buffer: [longest_bytes]u8 = undefined;
+    const url = try ConnectionUrl.parse("postgres://app@db.test?sslcert=/etc/app.pem&sslkey=/etc/app.key", &buffer);
+    try testing.expectEqualStrings("/etc/app.pem", url.client_certificates.?);
+    try testing.expectEqualStrings("/etc/app.key", url.client_key.?);
+    try testing.expect(url.config(&.{}).auth == .certificate);
+    const with_password = try ConnectionUrl.parse("postgres://app:a@db.test?sslcert=a&sslkey=b", &buffer);
+    try testing.expect(with_password.config(&.{}).auth == .scram);
+    for ([_][]const u8{ "sslcert=a", "sslkey=b" }) |setting| {
+        var text: [longest_bytes]u8 = undefined;
+        try expect_error(error.InvalidSetting, try std.fmt.bufPrint(&text, "postgres://app@db.test?{s}", .{setting}));
     }
 }
 

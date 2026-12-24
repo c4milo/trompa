@@ -13,6 +13,7 @@
 //!     server_check schema
 //!     server_check polled
 //!     server_check login <asked_password|clear_text|bearer>
+//!     server_check certificates <server|pooler>
 //!     server_check socket <user, for a name in the output>
 //!     server_check idle
 //!     server_check settings
@@ -29,6 +30,7 @@ const std = @import("std");
 const common = @import("common");
 const rotor = @import("rotor");
 const trompa = @import("trompa");
+const certificate_checks = @import("certificate_checks.zig");
 const copy_checks = @import("copy_checks.zig");
 const credential_checks = @import("credential_checks.zig");
 const listen_checks = @import("listen_checks.zig");
@@ -47,7 +49,8 @@ const type_checks = @import("type_checks.zig");
 const client_module = @import("client.zig");
 const Client = client_module.Client;
 
-const Part = enum { start, tables, types, named_types, extensions, requests, copies, channels, logs, schema, polled, login, socket, idle, settings, refused_settings, pooler, losses, replication, failover, replicas };
+const Part = enum { start, tables, types, named_types, extensions, requests, copies, channels, logs, schema, polled, login, certificates, socket, idle, settings, refused_settings, pooler, losses, replication, failover, replicas };
+const CertificateReader = enum { server, pooler };
 const TlsMode = enum { request, direct, cleartext };
 
 /// Shorter than the default, so that a pool finds a server that starts again.
@@ -105,6 +108,15 @@ pub fn main(init: std.process.Init) !void {
             try client.open(io, &loop, config);
             try credential_checks.run(&client, kind);
             try client.close();
+        },
+        .certificates => {
+            const root = init.environ_map.get("PGSSLROOTCERT") orelse return error.NoRootCertificate;
+            const directory = std.fs.path.dirname(root) orelse ".";
+            var checks: certificate_checks.Checks = .{ .io = io, .loop = &loop, .client = &client, .config = config.*, .directory = directory };
+            switch (try next_of(CertificateReader, &arguments)) {
+                .server => try checks.run(),
+                .pooler => try checks.run_pooled(),
+            }
         },
         .socket => {
             try client.open(io, &loop, config);

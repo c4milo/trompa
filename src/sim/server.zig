@@ -39,6 +39,9 @@ pub const Options = struct {
     login: ?server_login.Options = null,
     /// A server that asks for a token or a password as it is, in place of a login with SCRAM.
     token: ?server_token.Options = null,
+    /// Whether the server takes a login only from a client that showed a certificate: the method `cert`, or the option
+    /// `clientcert`, of a pg_hba.conf.
+    needs_client_certificate: bool = false,
 };
 
 pub const Server = struct {
@@ -65,6 +68,8 @@ pub const Server = struct {
     login: server_login.Login = undefined,
     /// The tokens and passwords that the client showed.
     tokens_shown: usize = 0,
+    /// Whether the client showed a certificate that the server takes. The TLS in front of the server says so.
+    has_client_certificate: bool = false,
     client_encoding: server_statements.Name = .init("UTF8"),
     prepared: server_statements.Statements = .{},
     portal: ?run.Command = null,
@@ -236,6 +241,8 @@ pub const Server = struct {
     }
 
     fn ask_login(self: *Server) void {
+        // `ClientAuthentication` in auth.c, which looks at this before it asks for a password.
+        if (self.options.needs_client_certificate and !self.has_client_certificate) return run.fail(self, &.{ .severity = .fatal, .code = "28000", .message = "connection requires a valid client certificate" });
         if (self.options.token) |*token| return server_token.ask(self, token);
         const login = self.options.login orelse return self.greet();
         switch (login.fault) {

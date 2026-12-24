@@ -5,6 +5,7 @@ const assert = std.debug.assert;
 const connection = @import("connection");
 const scram = @import("scram");
 const tls = @import("tls");
+const client_identity = @import("client_identity.zig");
 const config_module = @import("config.zig");
 const connection_slot = @import("connection_slot.zig");
 const constants = @import("constants.zig");
@@ -172,6 +173,7 @@ fn secure(state: *State, slot: *ConnectionSlot) error{Invalid}!connection.Securi
         .start = state.config.tls_start,
         .unix_seconds = state.now.unix_seconds,
         .memory = &state.memory.handshakes[slot.handshake.?],
+        .identity = client_identity.take(state, slot),
     });
     return .{ .tls = &slot.session };
 }
@@ -180,7 +182,8 @@ fn log_in(state: *State, slot: *ConnectionSlot) connection.Login {
     const credential = &state.credential;
     slot.credential_generation = credential.generation;
     const login = switch (state.config.auth) {
-        .trust => return .trust,
+        // The server says nothing of a certificate that it takes, as it says nothing to a user that it trusts.
+        .trust, .certificate => return .trust,
         .scram => |*login| login,
         .token => |token| return switch (token.form) {
             .oauth => .{ .oauth = .{ .token = &credential.text, .demand = &credential.demand } },

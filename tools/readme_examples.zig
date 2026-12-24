@@ -10,6 +10,7 @@ const readme = @embedFile("README.md");
 
 const examples = [_][]const u8{
     @embedFile("examples/answer_later.zig"),
+    @embedFile("examples/certificate_login.zig"),
     @embedFile("examples/common.zig"),
     @embedFile("examples/compare_and_swap.zig"),
     @embedFile("examples/follow_changes.zig"),

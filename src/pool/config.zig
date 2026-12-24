@@ -52,6 +52,9 @@ pub const UnixSocket = struct {
 pub const Auth = union(enum) {
     /// The server takes the user with no question, and proves nothing. The program writes this word itself.
     trust,
+    /// The server knows the user by `Config.client_certificate`: the method `cert` of its pg_hba.conf. The server proves
+    /// itself with its own certificate, so this needs TLS.
+    certificate,
     scram: struct {
         /// Null: the pool asks the program with a `credential_wanted` event, and `set_password` is the answer.
         password: ?[]const u8,
@@ -96,6 +99,10 @@ pub const Config = struct {
     application_name: []const u8 = "",
     auth: Auth,
     tls: Tls,
+    /// What the program shows when the server asks for a certificate, on each connection with TLS. It is for `auth =
+    /// .certificate`, and for a server that wants a certificate beside a password. The pool copies both texts in `init`, so
+    /// they can go after that. `set_client_certificate` changes it.
+    client_certificate: ?tls.ClientCertificate = null,
     tls_start: tls.Start = .request,
     /// Which servers the pool takes. A primary is one that takes writes.
     require: enum { primary, any } = .primary,
@@ -133,13 +140,23 @@ pub const Config = struct {
         try self.check_texts();
         try self.check_settings();
         try self.check_waits();
+        try self.check_auth();
+    }
+
+    fn check_auth(self: *const Config) InitError!void {
+        const has_cleartext = self.tls == .cleartext or self.has_socket_directory();
+        if (self.client_certificate != null and self.tls == .cleartext) return error.CertificateNeedsTls;
         switch (self.auth) {
             .trust => {},
+            .certificate => {
+                if (self.client_certificate == null) return error.MissingClientCertificate;
+                if (has_cleartext) return error.CertificateNeedsTls;
+            },
             .scram => |*login| {
                 if (login.password) |password| try scram.check_password(password);
                 if (login.iterations_min == 0 or login.iterations_min > login.iterations_max) return error.InvalidLimit;
             },
-            .token => if (self.tls == .cleartext or self.has_socket_directory()) return error.TokenNeedsTls,
+            .token => if (has_cleartext) return error.TokenNeedsTls,
         }
     }
 
@@ -222,7 +239,8 @@ pub const InitError = error{
     InvalidLimit,
     /// There is no anchor and no pin, or too many, or the name of a server is no DNS name.
     InvalidTls,
-    /// The texts of the startup message, or `Config.session_sql`, do not fit in `output_bytes`.
+    /// The texts of the startup message, `Config.session_sql`, or the messages with a client certificate do not fit in
+    /// `output_bytes`.
     TextsTooLong,
     /// A setting has no name, a zero byte, or a name that `Config` has a field for. Or there are more than
     /// `session_settings_max`.
@@ -231,6 +249,13 @@ pub const InitError = error{
     PasswordTooLong,
     /// `Config.auth` is `token`, and `Config.tls` is `cleartext` or an endpoint is a Unix socket.
     TokenNeedsTls,
+    /// `Config.auth` is `certificate`, and `Config.client_certificate` is null.
+    MissingClientCertificate,
+    /// A text of `Config.client_certificate` is not what `ClientCertificate` asks for, or the key is of another certificate.
+    InvalidClientCertificate,
+    /// `Config` has a client certificate, and `Config.tls` is `cleartext`. Or `Config.auth` is `certificate`, and an endpoint
+    /// is a Unix socket.
+    CertificateNeedsTls,
     /// The pool has connections to replicas, and `Config.require` is `any`, so that it does not know a primary.
     ReplicaNeedsPrimary,
     /// `Config.without_replica` is `wait`, and the pool has no connection to a replica.
@@ -285,6 +310,26 @@ test "a configuration that cannot work is refused" {
         @field(config, case[0]) = case[1];
         try testing.expectError(case[2], config.check());
     }
+}
+
+test "a login with a certificate needs one, and TLS" {
+    const shown: tls.ClientCertificate = .{ .certificates = "", .key = "" };
+    var config = cleartext(&.{.{ .host = .{ .name = "db.test" } }});
+    config.auth = .certificate;
+    try testing.expectError(error.MissingClientCertificate, config.check());
+    for ([_]Auth{ .certificate, .trust }) |auth| {
+        config.auth = auth;
+        config.client_certificate = shown;
+        config.tls = .cleartext;
+        try testing.expectError(error.CertificateNeedsTls, config.check());
+        config.tls = .{ .verify = .{ .anchors = &.{} } };
+        try config.check();
+    }
+    config.endpoints = &.{ .{ .host = .{ .name = "db.test" } }, .{ .host = .{ .socket_directory = "/run/pg" } } };
+    // The server on the socket asks for no certificate, and it can still ask for a password.
+    try config.check();
+    config.auth = .certificate;
+    try testing.expectError(error.CertificateNeedsTls, config.check());
 }
 
 test "a pool with replicas knows its primary, and one without them waits for none" {

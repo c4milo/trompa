@@ -105,6 +105,8 @@ pub const ConnectionSlot = struct {
     output: []u8,
     /// The memory of a handshake, by its place in the pool.
     handshake: ?u8 = null,
+    /// The certificate that the handshake shows, by its place in the pool.
+    identity: ?u8 = null,
 
     // The stream.
     has_socket: bool = false,

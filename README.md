@@ -37,7 +37,7 @@ The name is Spanish for an elephant's trunk. The elephant is PostgreSQL's animal
 | | |
 | --- | --- |
 | PostgreSQL | 15, 16, 17, 18 and 19, with protocol 3.0 and 3.2 |
-| Security | TLS 1.3, with trusted authorities or pinned keys. SCRAM-SHA-256 and SCRAM-SHA-256-PLUS. Tokens of OAuth |
+| Security | TLS 1.3, with trusted authorities or pinned keys. SCRAM-SHA-256 and SCRAM-SHA-256-PLUS. Client certificates. Tokens of OAuth |
 | Queries | Prepared statements, batches in one round trip, transactions, SQL built at run time, and scripts for migrations |
 | Many rows | COPY in both directions: rows as Zig structs into a table, and text or CSV into a table and out of it |
 | Migrations | Your program holds its SQL migrations and applies the missing ones in order. Two copies can start together |
@@ -216,6 +216,7 @@ Give each request a `token`, such as the index of its caller. Each event of the 
 | [job_queue.zig](examples/job_queue.zig) | A queue of jobs in a table, with workers that wake up when a job comes |
 | [logs_and_traces.zig](examples/logs_and_traces.zig) | What to give to your log and your tracer |
 | [token_login.zig](examples/token_login.zig) | A login with a token of an identity provider, and a new one when its time is over |
+| [certificate_login.zig](examples/certificate_login.zig) | A login with a certificate and no password, and a new certificate while the program runs |
 | [read_from_replica.zig](examples/read_from_replica.zig) | A write on the primary, and a read from a replica that sees it |
 | [follow_changes.zig](examples/follow_changes.zig) | A search index that follows a table |
 | [run_migrations.zig](examples/run_migrations.zig) | Database migrations, before the program does anything else |
@@ -412,6 +413,42 @@ open go on. There are two forms:
 
 For a password that changes, set `.auth = .{ .scram = .{ .password = null } }` and answer with `set_password`.
 [token_login.zig](examples/token_login.zig) is a whole program.
+
+### Client certificates
+
+Some servers know a program by its certificate. PostgreSQL has the method `cert` for that. Give trompa the texts of two
+PEM files, the certificate and its key:
+
+```zig
+config.auth = .certificate;
+config.client_certificate = try read_certificate(init);
+```
+
+```zig
+return .{
+    .certificates = try directory.readFile(init.io, certificates_path, &certificates_text),
+    .key = try directory.readFile(init.io, key_path, &key_text),
+};
+```
+
+When your server wants a password too, keep `config.auth = .{ .scram = ... }` and set `client_certificate` beside it. In
+a `postgres://` URL, `sslcert` and `sslkey` are the paths of the two files.
+
+A certificate expires. Give trompa the new one before that. The open connections stay, and each new one shows it:
+
+```zig
+try client.set_client_certificate(try read_certificate(init));
+```
+
+Use a P-256 key when you can choose. trompa checks each key before it uses it, and your loop waits for that. A P-256 key
+takes microseconds. An RSA key takes about 70 ms with 2,048 bits, and half a second with 4,096.
+
+- **The key has no passphrase.** Its file begins with `BEGIN PRIVATE KEY` or `BEGIN EC PRIVATE KEY`. When yours begins
+  with `BEGIN RSA PRIVATE KEY`, convert it: `openssl pkcs8 -topk8 -nocrypt -in old.key -out new.key`.
+- **When the server refuses your certificate,** `client.status().last_failure` has the reason, such as
+  `certificate_expired`.
+
+[certificate_login.zig](examples/certificate_login.zig) is a whole program.
 
 ### Reads from replicas
 
@@ -669,7 +706,7 @@ design](docs/design.md#4-the-public-api) has the rules.
 - **You want a call that blocks until the rows arrive.** [pg.zig](https://github.com/karlseguin/pg.zig) and
   [libpq](https://www.postgresql.org/docs/current/libpq.html) have that.
 - **You want the shapes of PostGIS as Zig types.** trompa gives you their bytes, and does not read them.
-- **Your server logs in with GSSAPI or a client certificate.**
+- **Your server logs in with GSSAPI,** which is Kerberos.
 - **Your program runs on Windows.** rotor has no backend for it.
 
 ## How it is tested

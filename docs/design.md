@@ -61,7 +61,9 @@ Version 0.4.0 adds the settings of a session (§4, "Settings of a session"), ses
 PgBouncer (§9, "Behind a connection pooler"), and more types (§11): ranges, vectors, `hstore`, composite types, and any
 type that a program describes itself.
 
-Left out: physical replication, an ORM, MD5, GSSAPI and client certificates.
+Version 0.5.0 adds logins with a certificate of the client (§10, "A certificate of the client").
+
+Left out: physical replication, an ORM, MD5 and GSSAPI.
 
 ## 2. What the libraries give today
 
@@ -201,6 +203,7 @@ pub fn Client(comptime options: PoolOptions) type {
     pub fn take_log(client) ?LogEntry;  // "Logs and traces"
     pub fn set_password(client, password: []const u8) PasswordError!void;     // §10
     pub fn set_token(client, token: []const u8, options: TokenOptions) TokenError!void;
+    pub fn set_client_certificate(client, certificate: ClientCertificate) CertificateError!void;
     pub fn status(client) Status;
     pub fn close(client) void;
     pub fn closed(client) bool;
@@ -327,6 +330,7 @@ pub fn Pool(comptime options: PoolOptions) type {
 
     pub fn set_password(pool, password: []const u8) PasswordError!void;                     // §10
     pub fn set_token(pool, token: []const u8, valid_until_ns: ?u64) TokenError!void;
+    pub fn set_client_certificate(pool, certificate: ClientCertificate) CertificateError!void;
     pub fn status(pool) Status; // counts of connections by state, and the last connect failure
     pub fn close(pool, now_ns: u64) void;
     pub fn closed(pool) bool;
@@ -848,13 +852,16 @@ pub const ConnectionUrl = struct {
    also be `postgresql`. The texts go to `buffer`, and one with the length of the URL is always long enough.
 2. What the URL leaves out has the default of `Config`. `Config.check` then refuses a URL without a host or a user.
 3. The settings are `application_name`, `channel_binding`, `connect_timeout`, `min_protocol_version`, `options`,
-   `sslmode`, `sslnegotiation`, `sslrootcert` and `target_session_attrs`. Another one is `error.UnknownSetting`, so a
+   `sslcert`, `sslkey`, `sslmode`, `sslnegotiation`, `sslrootcert` and `target_session_attrs`. Another one is `error.UnknownSetting`, so a
    word with a spelling error never passes. A setting of PostgreSQL goes into `options`, as `options=-c%20geqo%3Doff`.
 4. The session checks the certificate, also with `sslmode=require` and `verify-ca`, for which libpq checks less. The
    word `disable` gives cleartext. `allow` and `prefer` are `error.InvalidSetting`, because libpq then falls back to
    cleartext.
 5. `sslrootcert` is a path, or the word `system`. The core opens no file, so the program reads the anchors.
-6. A URL without a password means `Auth.trust`: a server that asks for one is refused.
+6. `sslcert` and `sslkey` are paths too, of a certificate of the client and its key. A URL has both or none. The program
+   reads the files and sets `Config.client_certificate`.
+7. A URL without a password means `Auth.certificate` when it has `sslcert`, and `Auth.trust` when it does not. A server that
+   asks for a password is then refused.
 
 ### Settings of a session
 
@@ -1448,6 +1455,41 @@ try client.set_token(token, .{ .valid_for = .fromSeconds(900) });
    longest is `PoolOptions.token_bytes`.
 9. The pool wipes the text when a new one comes, and when it closes.
 
+### A certificate of the client
+
+A server can ask who the client is in the handshake of TLS. In its `pg_hba.conf`, the method `cert` takes a certificate in
+place of a password, and `clientcert=verify-full` asks for one beside the password.
+
+```zig
+.auth = .certificate,
+.client_certificate = .{ .certificates = certificates, .key = key }, // the texts of two PEM files
+
+try client.set_client_certificate(.{ .certificates = renewed, .key = renewed_key }); // before the first one expires
+```
+
+1. **The certificate is apart from `auth`.** A program that logs in with a password sets `client_certificate` beside `.scram`.
+   `Auth.certificate` says that the server asks for nothing more. On the wire it is as `.trust`: the server says that the
+   login is good, and does not say how it knows the client.
+2. **The texts.** `certificates` begins with the certificate of the program. Each one between it and an authority that the
+   server knows comes behind it. `key` is the block `PRIVATE KEY` or `EC PRIVATE KEY`, without a passphrase. The key is of
+   P-256, or of RSA with 2,048 to 4,096 bits. `init` refuses a key that is not of the first certificate.
+3. **The core opens no file.** The pool copies what it needs in `init`, so the texts can go after that. It wipes the key
+   when it closes.
+4. **A certificate needs TLS.** `init` refuses one with `cleartext`. A Unix socket has no TLS, so `Auth.certificate` with a
+   socket directory is refused too.
+5. **Each connection shows it,** also the one that brings a cancel. PostgreSQL reads no login there, but PgBouncer with
+   `client_tls_sslmode = verify-full` refuses a client that shows none. A server that does not ask gets nothing.
+6. **The server refuses late.** With TLS 1.3 the client is connected before the server reads the certificate (RFC 9846 §2).
+   The failure is then `tls` with the alert of the server, such as `certificate_expired` or `unknown_ca`. PostgreSQL takes a
+   client that shows no certificate, and refuses it later with the code 28000.
+7. **A new certificate** is for the handshakes that start after the call. The sessions that run go on, because the server
+   looks at a certificate in the handshake alone. A handshake reads the certificate until it is over, so the pool has memory
+   for two. A third one while the first is in use is `error.HandshakeRunning`, and works some seconds later. After an
+   error, the certificate from before stays.
+8. **P-256 is the better key.** Before it takes a key, stdx signs with it and checks the signature. On the machine of §2,
+   that takes 13 µs for P-256. It takes 69 ms for RSA with 2,048 bits, and 0.49 s with 4,096. The loop does nothing else in
+   that time. Each handshake then costs 0.12 ms more with P-256, and 1.4 ms more with RSA of 4,096 bits.
+
 ### A password for another role
 
 A program that makes roles gives the server a password for each one. SQL has no parameters there, so the password would
@@ -1621,6 +1663,9 @@ measured, unless the reason says otherwise.
 | `anchors_max` | 256 | a system's own list has about 150 |
 | `handshake_bytes_max` | 20,480 | a chain of four certificates of 3,072 bytes, which is stdx's limit for each |
 | `flight_bytes_max` | 2,421 | the client's first message with the longest name; the output has this much space |
+| `client_certificates_max`, `client_certificates_bytes_max` | 4 and 8,192 | what a client shows. One with an RSA key of 4,096 bits has about 2,000 bytes |
+| `shown_bytes_max` | 9,188 | the messages that show them, in their records; the output of such a client has this much space beside `flight_bytes_max` |
+| `identities_max` | 2 | the certificate that new handshakes show, and the one before it |
 | `output_bytes` | 32,768, option | one sealed write; a longer request takes several, but it holds the longest statement, sealed |
 | `statement_overhead_bytes_max` | 512 | what a statement needs in the output beside its SQL and its parameters |
 | `handshakes` | 2, option | logins at one time, with 40 KiB of memory each; a pool with one connection has one |
@@ -1672,22 +1717,23 @@ measured, unless the reason says otherwise.
 | `own_tokens_max` | 4,096 | the tokens of the program's own requests, beside polled queries; the first page of the memory has no query |
 | `schema_table_bytes_max` | 58 | the name of the table of versions; its key has 5 bytes more, and a name of PostgreSQL has 63 |
 
-**Memory at the defaults, measured.** `Pool(.{})` takes 2,107,712 bytes, which is 2.01 MiB:
+**Memory at the defaults, measured.** `Pool(.{})` takes 2,140,992 bytes, which is 2.04 MiB:
 
 | Part | Bytes for each | Count | Bytes |
 | --- | --- | --- | --- |
 | A connection's input, for a message and a record | 82,181 | 8 | 657,448 |
 | A connection's output, and the gap behind it | 32,960 | 8 | 263,680 |
-| A connection's state, with 24,208 for its TLS session | 41,504 | 9 | 373,536 |
+| A connection's state, with 24,352 for its TLS session | 41,792 | 9 | 376,128 |
 | The memory of a handshake | 40,960 | 3 | 122,880 |
 | A request, its parameters and the gap behind them | 9,736 | 64 | 623,104 |
 | An entry of the log | 336 | 64 | 21,504 |
-| The input and the output of the connection for a cancel | 21,114 | 1 | 21,114 |
+| The input and the output of the connection for a cancel | 30,302 | 1 | 30,302 |
 | The password or the token | 8,192 | 1 | 8,192 |
-| The rest of the pool | | | 16,254 |
+| A certificate of the client and its key | 10,688 | 2 | 21,376 |
+| The rest of the pool | | | 16,378 |
 
-A connection to a replica takes 156,640 bytes more. For their handshakes, the pool has the memory of up to `handshakes` more logins. The
-connection of a replication takes 197,664 bytes more, with the memory for its handshake. The shared buffers of a driver take
+A connection to a replica takes 156,928 bytes more. For their handshakes, the pool has the memory of up to `handshakes` more logins. The
+connection of a replication takes 197,952 bytes more, with the memory for its handshake. The shared buffers of a driver take
 131,616 bytes. Half of them are lost, because the kernel wants the buffers at a multiple of 64 KiB, and a program cannot give
 that to each variable.
 
@@ -1767,8 +1813,8 @@ again (§10).
 - **Mutations.** Each check has a mutation that breaks it and a test that fails, in
   `docs/mutations.md`.
 - **Real servers.** `tools/check_servers.py` starts PostgreSQL 15, 16, 17, 18 and 19, each with TLS and a
-  private CA. It checks protocol 3.0 and 3.2, direct TLS, both SCRAM forms, both forms of a token, and each end of a
-  request in §7 that a server can cause. It compares each type, both ways, with the server's text. It kills a server in
+  private CA. It checks protocol 3.0 and 3.2, direct TLS, both SCRAM forms, both forms of a token, certificates of the
+  client, and each end of a request in §7 that a server can cause. It compares each type, both ways, with the server's text. It kills a server in
   three places: when a commit is done but not answered, in the middle of a commit, and before one. After the
   restart, it compares the outcome with what the database holds. Then it fails over to a standby. A primary with two
   replicas comes last. The replicas stop applying changes, die and come back, and one becomes the primary while
@@ -1912,6 +1958,9 @@ Each step ends when its gate passes. `zig build test` runs the lint first in eve
 22. **Types that a database made**, for 0.4.0. First the values, then the names in the connection, the pool and the client.
     Gate: the every-byte test, sapo's proofs of each new reader and of the names, and each kind of type on PostgreSQL 15 to
     19, with `hstore` and pgvector. Done on 2026-12-24.
+23. **Certificates of the client**, for 0.5.0. First `sim`, which asks for one and checks it, then the TLS session, the pool
+    and the client. Gate: the every-byte test, the longest certificates, and a change while a handshake runs. Real servers
+    ask for a certificate in place of a password and beside one, on PostgreSQL 15 to 19 and in PgBouncer. Done on 2026-12-24.
 
 Steps 1 to 5 and 8 and 9 let another program start against a server without TLS on a development
 machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any other use.
@@ -2064,6 +2113,10 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
     but not their names. Two attributes of one type could then change places, and no error would say so.
 61. **`Binary` for a type that trompa does not know.** An error for each such column is stricter. But a program that only
     stores or passes on the shape of a map needs its bytes alone, and it must not wait for a release of trompa.
+62. **The texts of the certificate, and no path.** libpq takes the paths of two files. But the core opens no file, and a program
+    can get its key from a service that has no files. The program also knows when the certificate has changed.
+63. **A call that changes the certificate.** The other way is a new pool with the new certificate. But a certificate can live
+    for one hour, and a new pool loses its sessions, its statements and the requests that wait.
 
 ## 16. The owner's rulings
 

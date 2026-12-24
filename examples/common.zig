@@ -9,6 +9,8 @@
 //!   Each of them can be a list with commas, for a primary and its replicas. `PGPORT` is then one port, or a list too.
 //! - `PGPORT`, `PGDATABASE`, `PGUSER` and `PGPASSWORD` are what they say.
 //! - `PGSSLROOTCERT` is a file with the certificate of the authority that signed the server's.
+//! - `PGSSLCERT` and `PGSSLKEY` are files with a certificate of the client and its key, for a server that asks for one.
+//!   Such a server can need no `PGPASSWORD`.
 //! - `PGSSLMODE` is `verify-full`, which is the default here, or `disable`. Use `disable` for a server on your own
 //!   machine alone: everyone on the way can then read and change all.
 //!
@@ -22,6 +24,8 @@ const loop_options: rotor.Loop.Options = .{ .operations = 256 };
 /// The longest file of certificates, and the most certificates in it.
 const certificate_bytes_max = 65_536;
 const certificates_max = 16;
+/// The longest file of a private key.
+const key_bytes_max = 16_384;
 /// The most servers in `PGHOST`.
 const endpoints_max = 4;
 const port_default = 5432;
@@ -47,9 +51,11 @@ pub const Settings = struct {
     file: [certificate_bytes_max]u8,
     certificates: [certificate_bytes_max]u8,
     anchors: [certificates_max]trompa.tls.Anchor,
+    client_certificates: [certificate_bytes_max]u8,
+    client_key: [key_bytes_max]u8,
     config: trompa.Config,
 
-    /// Reads the environment and the file.
+    /// Reads the environment and the files.
     pub fn read(settings: *Settings, init: std.process.Init) !void {
         const environment = init.environ_map;
         if (environment.get("DATABASE_URL")) |text| return settings.read_url(init, text);
@@ -58,9 +64,16 @@ pub const Settings = struct {
             .endpoints = endpoints,
             .user = environment.get("PGUSER") orelse return error.NoUser,
             .database = environment.get("PGDATABASE"),
-            .auth = if (environment.get("PGPASSWORD")) |password| .{ .scram = .{ .password = password } } else if (is_local(endpoints)) .trust else return error.NoPassword,
+            .auth = try read_auth(environment, endpoints),
             .tls = if (is_local(endpoints)) .cleartext else try settings.read_tls(init),
+            .client_certificate = try settings.read_client_certificate(init, environment.get("PGSSLCERT"), environment.get("PGSSLKEY")),
         };
+    }
+
+    fn read_auth(environment: *const std.process.Environ.Map, endpoints: []const trompa.Endpoint) !trompa.Auth {
+        if (environment.get("PGPASSWORD")) |password| return .{ .scram = .{ .password = password } };
+        if (is_local(endpoints)) return .trust;
+        return if (environment.get("PGSSLCERT") != null) .certificate else error.NoPassword;
     }
 
     /// Whether each server is on this machine, behind a Unix socket. PostgreSQL has no TLS there.
@@ -93,6 +106,17 @@ pub const Settings = struct {
         settings.url = try trompa.ConnectionUrl.parse(text, &settings.url_texts);
         const anchors = if (settings.url.needs_anchors()) try settings.read_anchors(init, settings.url.root_certificates) else &.{};
         settings.config = settings.url.config(anchors);
+        settings.config.client_certificate = try settings.read_client_certificate(init, settings.url.client_certificates, settings.url.client_key);
+    }
+
+    /// The certificate that the client shows, and its key. They come together, or there is none.
+    fn read_client_certificate(settings: *Settings, init: std.process.Init, certificates_path: ?[]const u8, key_path: ?[]const u8) !?trompa.ClientCertificate {
+        const chosen = certificates_path orelse return null;
+        const directory = std.Io.Dir.cwd();
+        return .{
+            .certificates = try directory.readFile(init.io, chosen, &settings.client_certificates),
+            .key = try directory.readFile(init.io, key_path orelse return error.NoClientKey, &settings.client_key),
+        };
     }
 
     /// TLS and the check of the certificate are the default, and trompa never turns to cleartext when TLS fails.

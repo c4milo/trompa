@@ -20,6 +20,7 @@ test {
     _ = @import("connection_login_test.zig");
     _ = @import("connection_tls_test.zig");
     _ = @import("connection_token_test.zig");
+    _ = @import("connection_certificate_test.zig");
     _ = @import("connection_cancel_test.zig");
     _ = @import("connection_listen_test.zig");
     _ = @import("connection_notice_test.zig");

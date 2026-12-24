@@ -295,6 +295,13 @@ pub fn ClientWithTag(comptime options: trompa.PoolOptions, comptime tag: u16) ty
             return self.internal.pool.set_token(token, if (token_options.valid_for) |valid_for| deadline(now_ns, valid_for) else null);
         }
 
+        /// Changes the certificate that each new connection shows, before the last one expires. The sessions that run go on.
+        /// The client copies both texts. A P-256 key takes some microseconds. One of RSA can take half a second, in which the
+        /// loop does nothing else.
+        pub fn set_client_certificate(self: *Self, certificate: trompa.ClientCertificate) trompa.CertificateError!void {
+            return self.internal.pool.set_client_certificate(certificate);
+        }
+
         /// What the connections and the requests do, as of the last `drive`. What `apply` took since then is not in it, so
         /// a loop that waits for a status reads it after `drive` and before the tick.
         pub fn status(self: *const Self) trompa.Status {

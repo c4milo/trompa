@@ -1,8 +1,8 @@
 //! Runs each example program against a simulated server on the loopback, and compares what it prints.
 //!
 //!     check_examples <backend> <root.pem> <one_query> <answer_later> <compare_and_swap> <load_items> <job_queue>
-//!         <logs_and_traces> <token_login> <read_from_replica> <follow_changes> <run_migrations> <nearest_shops>
-//!         <token>
+//!         <logs_and_traces> <token_login> <certificate_login> <read_from_replica> <follow_changes> <run_migrations>
+//!         <nearest_shops> <certificate of the client> <its key> <token>
 //!
 //! The programs get the server from the environment, as they get a real one. The servers run on this thread, and
 //! another one starts the programs and waits for them.
@@ -11,6 +11,7 @@ const loopback = @import("loopback");
 const rotor = @import("rotor");
 const sim = @import("sim");
 const stdx = @import("stdx");
+const trompa = @import("trompa");
 
 const uuid_id = 2950;
 const text_id = 25;
@@ -173,6 +174,7 @@ const outputs = [_][]const u8{
         "time=N-N-NTN:N:N.NZ level=info msg=\"database connection\" connection=N server_process=N event=ended cause=closed sqlstate=null\n" ++
         "N bytes of spans for the collector\n",
     "ada@example.com\n",
+    "ada@example.com\nada@example.com\n",
     "Ada\n",
     "put 1: anvil, 3 in stock\nsaved\n",
     "The database was at version 1, and is at version 2.\n",
@@ -184,8 +186,12 @@ const program_with_name = 1;
 const program_with_times = 5;
 /// The program that logs in with a token, at a server of its own.
 const program_with_token = 6;
+/// The program that logs in with a certificate, at a server of its own.
+const program_with_certificate = 7;
 /// The program that has a primary and a replica.
-const program_with_replica = 7;
+const program_with_replica = 8;
+/// The files that come after the programs.
+const files_count = 3;
 /// What `build/io.zig` writes in the file of the token.
 const token = "ZXhhbXBsZQ.dG9rZW4";
 
@@ -203,9 +209,13 @@ var loop_memory: [rotor.Loop.memory_bytes(&loop_options)]u8 align(rotor.memory_a
 var loop: rotor.Loop = undefined;
 var server: loopback.Server = undefined;
 var token_server: loopback.Server = undefined;
+var certificate_server: loopback.Server = undefined;
 var replica: loopback.Server = undefined;
 var name_server: loopback.NameServer = undefined;
 var identity: sim.certificates.Identity = undefined;
+/// The authority that signed the certificate of the client.
+var anchor_memory: [sim.certificates.root.len]u8 = undefined;
+var anchors: [1]trompa.tls.Anchor = undefined;
 
 /// What the two threads share.
 const Shared = struct {
@@ -217,7 +227,7 @@ const Shared = struct {
 
 pub fn main(init: std.process.Init) !void {
     const arguments = try init.minimal.args.toSlice(init.arena.allocator());
-    if (arguments.len != 4 + outputs.len) return error.WrongArguments;
+    if (arguments.len != 3 + outputs.len + files_count) return error.WrongArguments;
     const backend = std.meta.stringToEnum(rotor.Backend, arguments[1]) orelse return error.UnknownBackend;
     rotor.require_backend(backend) catch |err| {
         std.debug.print("this machine cannot run {s}: {t}\n", .{ arguments[1], err });
@@ -230,6 +240,9 @@ pub fn main(init: std.process.Init) !void {
     const with_password: sim.server.Options = .{ .login = .{ .password = password, .iterations = login_iterations } };
     try server.init(&loop, .{ .script = script, .session = with_password, .tls = server_tls });
     try token_server.init(&loop, .{ .script = script, .session = .{ .token = .{ .form = .oauth, .text = token } }, .tls = server_tls, .tag = loopback.constants.other_server_tag });
+    var asks_certificate = server_tls;
+    asks_certificate.?.options.clients = .{ .anchors = try trompa.tls.read_anchors(sim.certificates.root, .web, &anchor_memory, &anchors) };
+    try certificate_server.init(&loop, .{ .script = script, .session = .{ .needs_client_certificate = true }, .tls = asks_certificate, .tag = loopback.constants.third_server_tag });
     try replica.init(&loop, .{ .script = script, .session = .{ .login = with_password.login, .is_standby = true }, .tls = server_tls, .database = &server.database, .tag = loopback.constants.replica_tag });
     try name_server.init(&loop, .{ .name = sim.certificates.host, .ipv4 = loopback.constants.loopback_ipv4 });
 
@@ -263,7 +276,7 @@ fn serve(io: std.Io, shared: *Shared) !void {
 }
 
 fn serve_once(io: std.Io) !void {
-    const servers = [_]*loopback.Server{ &server, &token_server, &replica };
+    const servers = [_]*loopback.Server{ &server, &token_server, &certificate_server, &replica };
     var events: [64]rotor.Event = undefined;
     const now_ns: u64 = @intCast(std.Io.Clock.awake.now(io).nanoseconds);
     for (servers) |one| try one.drive(now_ns);
@@ -299,12 +312,18 @@ fn set_server(shared: *const Shared, index: usize, environment: *std.process.Env
     try environment.put("PGPORT", switch (index) {
         program_with_replica => try std.fmt.allocPrint(allocator, "{d},{d}", .{ replica.port, server.port }),
         program_with_token => try std.fmt.allocPrint(allocator, "{d}", .{token_server.port}),
+        program_with_certificate => try std.fmt.allocPrint(allocator, "{d}", .{certificate_server.port}),
         else => try std.fmt.allocPrint(allocator, "{d}", .{server.port}),
     });
     try environment.put("PGUSER", "app");
-    try environment.put("PGPASSWORD", password);
     try environment.put("PGSSLROOTCERT", shared.arguments[2]);
-    if (index == program_with_token) try environment.put("PGTOKENFILE", shared.arguments[shared.arguments.len - 1]);
+    const files = shared.arguments[shared.arguments.len - files_count ..];
+    if (index == program_with_certificate) {
+        try environment.put("PGSSLCERT", files[0]);
+        return environment.put("PGSSLKEY", files[1]);
+    }
+    try environment.put("PGPASSWORD", password);
+    if (index == program_with_token) try environment.put("PGTOKENFILE", files[2]);
 }
 
 fn run_program(shared: *const Shared, index: usize, expected: []const u8) !void {

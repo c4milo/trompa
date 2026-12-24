@@ -4,8 +4,10 @@
     python3 tools/make_certificates.py src/sim/certificates
 
 It needs the Python package `cryptography`. The keys are for tests alone, and each run makes new ones. The
-names say what is wrong with a certificate. `good` and `private` have no fault of their own: `private` is
-what PostgreSQL's documentation tells a reader to make, with a common name and no list of names.
+names say what is wrong with a certificate of a server. `good` and `private` have no fault of their own:
+`private` is what PostgreSQL's documentation tells a reader to make, with a common name and no list of names.
+A client shows `for_a_client`, `client_rsa` and `client_long`, which have more certificates behind them,
+`client_expired` and `client_impostor`.
 """
 
 import datetime
@@ -24,6 +26,10 @@ END = datetime.datetime(2126, 1, 1, tzinfo=datetime.timezone.utc)
 HOST = "db.test"
 SERVER = ExtendedKeyUsageOID.SERVER_AUTH
 CLIENT = ExtendedKeyUsageOID.CLIENT_AUTH
+# `client_certificates_bytes_max` of src/tls/limits.zig.
+LONG_BYTES = 8192
+# stdx reads no longer extension than one of 1,024 bytes.
+FILLER_BYTES = 960
 
 
 def name_of(text):
@@ -31,19 +37,23 @@ def name_of(text):
 
 
 class Authority:
-    """A CA with its key. `issuer` is null for a root."""
+    """A CA with its key. `issuer` is null for a root. Extensions with `filler_bytes` make its certificate longer."""
 
-    def __init__(self, text, issuer=None):
+    def __init__(self, text, issuer=None, filler_bytes=0):
         self.key = ec.generate_private_key(ec.SECP256R1())
         self.name = name_of(text)
         parent = issuer or self
         usage = {name: name in ("key_cert_sign", "crl_sign") for name in USAGES}
-        self.certificate = (
+        made = (
             builder(self.name, parent.name, self.key)
             .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
             .add_extension(x509.KeyUsage(**usage), critical=True)
-            .sign(parent.key, hashes.SHA256())
         )
+        for index, start in enumerate(range(0, filler_bytes, FILLER_BYTES)):
+            filler = bytes(min(FILLER_BYTES, filler_bytes - start))
+            identifier = x509.ObjectIdentifier(f"2.25.{index + 1}")
+            made = made.add_extension(x509.UnrecognizedExtension(identifier, filler), critical=False)
+        self.certificate = made.sign(parent.key, hashes.SHA256())
 
 
 USAGES = (
@@ -80,11 +90,32 @@ def leaf(authority, names=(x509.DNSName(HOST),), purpose=SERVER, key=None, subje
     return made.sign(authority.key, hashes.SHA256()), key
 
 
+def write_old_form(path, key):
+    path.write_bytes(key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()
+    ))
+
+
 def self_signed():
     key = ec.generate_private_key(ec.SECP256R1())
     made = builder(name_of(HOST), name_of(HOST), key)
     made = made.add_extension(x509.SubjectAlternativeName([x509.DNSName(HOST)]), critical=False)
     return made.sign(key, hashes.SHA256()), key
+
+
+def long_chain(root, key):
+    """The most certificates that a client can show, with the most bytes. The root signed the first one, so a server
+    reads no other. A signature of ECDSA has not always the same length, so this makes the last one again until the sum
+    is right."""
+    chain = [leaf(root, purpose=CLIENT, key=key)[0]]
+    chain += [Authority(f"trompa test long {index}", root, 2 * FILLER_BYTES).certificate for index in range(2)]
+    filler_bytes = 2 * FILLER_BYTES
+    while True:
+        last = Authority("trompa test long 2", root, filler_bytes).certificate
+        missing = LONG_BYTES - sum(len(item.public_bytes(serialization.Encoding.DER)) for item in [*chain, last])
+        if missing == 0:
+            return [*chain, last]
+        filler_bytes += missing
 
 
 class NoAuthority:
@@ -143,6 +174,19 @@ def main():
     write(directory, "signed_by_server", [certificate, good], key)
     certificate, key = leaf(root, purpose=CLIENT)
     write(directory, "for_a_client", [certificate], key)
+    # The same key as `openssl ecparam -genkey` writes it.
+    write_old_form(directory / "for_a_client.sec1.key.pem", key)
+
+    large_key = rsa.generate_private_key(public_exponent=65537, key_size=4096)
+    certificate, key = leaf(middle, purpose=CLIENT, key=large_key)
+    write(directory, "client_rsa", [certificate, middle.certificate], key)
+    # The same key as `openssl genrsa` wrote it before OpenSSL 3.
+    write_old_form(directory / "client_rsa.pkcs1.key.pem", key)
+    write(directory, "client_long", long_chain(root, large_key), large_key)
+    certificate, key = leaf(root, purpose=CLIENT, end=START + datetime.timedelta(days=1))
+    write(directory, "client_expired", [certificate], key)
+    certificate, key = leaf(impostor, purpose=CLIENT)
+    write(directory, "client_impostor", [certificate], key)
 
 
 if __name__ == "__main__":

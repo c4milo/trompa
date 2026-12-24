@@ -5,6 +5,7 @@ const testing = std.testing;
 const connection = @import("connection");
 const link_module = @import("connection_link.zig");
 const fixtures = @import("fixtures.zig");
+const limits = @import("limits.zig");
 const sim = @import("sim");
 const tls = @import("tls");
 const tls_fixtures = @import("tls_fixtures.zig");
@@ -163,8 +164,8 @@ test "TLS needs an output with room for its first message, and texts that hold n
     const Case = struct { user: []const u8, output_bytes: usize, failure: anyerror };
     const cases = [_]Case{
         .{ .user = "app", .output_bytes = tls.limits.flight_bytes_max, .failure = error.NoSpaceLeft },
-        .{ .user = "a" ** 4000, .output_bytes = link.output.len, .failure = error.NoSpaceLeft },
-        .{ .user = "a\x00b", .output_bytes = link.output.len, .failure = error.ZeroByteInText },
+        .{ .user = "a" ** 4000, .output_bytes = limits.tls_output_bytes_max, .failure = error.NoSpaceLeft },
+        .{ .user = "a\x00b", .output_bytes = limits.tls_output_bytes_max, .failure = error.ZeroByteInText },
     };
     for (cases) |case| {
         var client: connection.Connection = .init(&.{ .input = &link.input, .output = link.output[0..case.output_bytes], .statements = &.{} });

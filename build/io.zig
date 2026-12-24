@@ -4,11 +4,12 @@ const modules = @import("modules.zig");
 const Import = std.Build.Module.Import;
 
 /// The example programs. `zig build examples` installs them, and a check runs each one.
-const examples = [_][]const u8{ "one_query", "answer_later", "compare_and_swap", "load_items", "job_queue", "logs_and_traces", "token_login", "read_from_replica", "follow_changes", "run_migrations", "nearest_shops" };
+const examples = [_][]const u8{ "one_query", "answer_later", "compare_and_swap", "load_items", "job_queue", "logs_and_traces", "token_login", "certificate_login", "read_from_replica", "follow_changes", "run_migrations", "nearest_shops" };
 
 /// Each Zig file of `examples/`. The README shows pieces of them alone (tools/readme_examples.zig).
 pub const example_files = [_][]const u8{
     "examples/answer_later.zig",
+    "examples/certificate_login.zig",
     "examples/common.zig",
     "examples/compare_and_swap.zig",
     "examples/follow_changes.zig",
@@ -67,7 +68,7 @@ pub fn add(b: *std.Build, options: Options) void {
     }
 
     const check_module = modules.create_module(b, options.target, options.optimize, "tools/check_examples.zig");
-    add_imports(check_module, &.{ .{ .name = "loopback", .module = loopback }, .{ .name = "rotor", .module = rotor }, .{ .name = "sim", .module = options.graph.sim }, .{ .name = "stdx", .module = stdx } });
+    add_imports(check_module, &.{ .{ .name = "loopback", .module = loopback }, .{ .name = "rotor", .module = rotor }, .{ .name = "sim", .module = options.graph.sim }, .{ .name = "stdx", .module = stdx }, .{ .name = "trompa", .module = options.graph.trompa } });
     const check = b.addExecutable(.{ .name = "check_examples", .root_module = check_module });
     const programs = add_examples(b, options, imports);
     add_server_check(b, options, imports);
@@ -79,6 +80,8 @@ pub fn add(b: *std.Build, options: Options) void {
         run.addArg(backend);
         run.addFileArg(b.path("src/sim/certificates/root.pem"));
         for (programs) |program| run.addArtifactArg(program);
+        // The files of the program that logs in with a certificate.
+        for ([_][]const u8{ "for_a_client.pem", "for_a_client.key.pem" }) |name| run.addFileArg(b.path(b.fmt("src/sim/certificates/{s}", .{name})));
         // The file of the program that logs in with a token. tools/check_examples.zig has the same text.
         run.addFileArg(b.addWriteFiles().add("token", "ZXhhbXBsZQ.dG9rZW4\n"));
         run.expectExitCode(0);

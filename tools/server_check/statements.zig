@@ -3,7 +3,7 @@ const trompa = @import("trompa");
 const named_type_checks = @import("named_type_checks.zig");
 const type_checks = @import("type_checks.zig");
 
-pub const all = type_checks.statements ++ named_type_checks.statements ++ [_]type{ InsertItem, InsertLater, Sleep, Numbers, LongRow, Backend, IsOverSocket, Session, HasItem, CheckSetting, Copy, SleepAtCommit, IsWaiting, Sessions, CountLoaded, SumLoaded, IsEachType, EndListener, trompa.Notify };
+pub const all = type_checks.statements ++ named_type_checks.statements ++ [_]type{ InsertItem, InsertLater, Sleep, Numbers, LongRow, Backend, IsOverSocket, Session, HasItem, CheckSetting, Copy, SleepAtCommit, IsWaiting, Sessions, CountLoaded, SumLoaded, IsEachType, EndListener, ShownCertificate, trompa.Notify };
 
 /// `item` has a primary key that is checked at once.
 pub const InsertItem = trompa.Statement("INSERT INTO item (id) VALUES ($1)", struct { id: i64 }, struct {});
@@ -17,6 +17,8 @@ pub const LongRow = trompa.Statement("SELECT repeat('x', $1) AS value", struct {
 pub const Backend = trompa.Statement("SELECT pg_backend_pid() AS value", struct {}, struct { value: i32 });
 /// Whether the session has no address. One over TCP always has one.
 pub const IsOverSocket = trompa.Statement("SELECT inet_server_addr() IS NULL AS value", struct {}, struct { value: bool });
+/// Whether the server read the certificate of the client. Each one of the checks has this name.
+pub const ShownCertificate = trompa.Statement("SELECT coalesce(client_dn = '/CN=db.test', false) AS value FROM pg_stat_ssl WHERE pid = pg_backend_pid()", struct {}, struct { value: bool });
 /// A number that changes when a session of the server is another one.
 pub const Sessions = trompa.Statement("SELECT sum(pid)::int8 AS value FROM pg_stat_activity WHERE backend_type = 'client backend'", struct {}, struct { value: i64 });
 /// A number of a session: the port of its server, and whether it is a standby.

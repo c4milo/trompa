@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 const std = @import("std");
 const cocuyo = @import("cocuyo");
 const rotor = @import("rotor");
+const sim = @import("sim");
 const stdx = @import("stdx");
 const trompa = @import("trompa");
 const trompa_rotor = @import("trompa_rotor");
@@ -232,6 +233,28 @@ fn finish_alone() !void {
     try testing.expect(client.closed());
     try testing.expectEqual(0, loop.in_flight());
     loop.deinit();
+}
+
+test "a client shows its certificate, and takes another one while it runs" {
+    try program.init();
+    program.server.options.session.needs_client_certificate = true;
+    program.server.options.tls.?.options.clients = .{ .anchors = program.config.tls.verify.anchors };
+    program.config.client_certificate = shown(.client_expired);
+    try client.init(program.client_options());
+    for (0..limits.ticks_max) |_| {
+        if (client.status().last_failure != null) break;
+        try program.tick(.{&client});
+    } else return error.Stuck;
+    try testing.expectEqual(.certificate_expired, client.status().last_failure.?.tls.?.alert);
+    try testing.expectError(error.InvalidClientCertificate, client.set_client_certificate(.{ .certificates = "", .key = "" }));
+    try client.set_client_certificate(shown(.for_a_client));
+    _ = try client.submit(fixtures.Select, .{}, .{});
+    try program.expect_items(.{&client}, &client, 0);
+    try program.deinit(.{&client});
+}
+
+fn shown(name: sim.certificates.Name) trompa.ClientCertificate {
+    return .{ .certificates = name.chain(), .key = name.key() };
 }
 
 test "a wait gives each event, and then null until the next request" {

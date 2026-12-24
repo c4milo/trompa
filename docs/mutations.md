@@ -302,7 +302,7 @@ and V104 were not caught at first, and their tests were then added. Each one is 
 
 ## sim
 
-Run on 2026-12-22, with `zig build test-sim`, and S66 to S72 on 2026-12-24. S69, S71 and S72 fail in
+Run on 2026-12-22, with `zig build test-sim`, and S66 to S74 on 2026-12-24. S69 and S71 to S74 fail in
 `zig build test-connection_test`. Each one was caught.
 
 | Id | File | Change | What fails |
@@ -380,6 +380,8 @@ Run on 2026-12-22, with `zig build test-sim`, and S66 to S72 on 2026-12-24. S69,
 | S70 | `server_replication.zig` | a client confirms what the server did not send | "a client of a slot confirms only what the server sent" |
 | S71 | `server_replication.zig` | a client gets what its slot no longer has | "a program that comes to an old slot gets what the server still has for it" |
 | S72 | `server_replication.zig` | two sessions have one slot | "a slot that another session uses is asked for again" |
+| S73 | `server.zig` | the server takes a client with no certificate where it needs one | "a client logs in with its certificate, and the server says why it refuses one" |
+| S74 | `tls_server.zig` | the server says that each client showed a certificate | "a client logs in with its certificate, and the server says why it refuses one" |
 
 ## scram
 
@@ -423,7 +425,7 @@ were run on 2026-12-23. Each one was caught.
 
 ## tls
 
-Run on 2026-12-23, with `zig build test-tls`, `zig build test-connection` and
+Run on 2026-12-23, and T36 to T44 on 2026-12-24, with `zig build test-tls`, `zig build test-connection` and
 `zig build test-connection_test`. Each one was caught. Where several tests fail, the table names the first.
 
 | Id | File | Change | The test that fails |
@@ -463,10 +465,19 @@ Run on 2026-12-23, with `zig build test-tls`, `zig build test-connection` and
 | T33 | `connection_tls.zig` | an output that has no room for a handshake is taken | "TLS needs an output with room for its first message, and texts that hold no zero byte" |
 | T34 | `connection.zig` | the client says goodbye in the middle of a request | "a request that did not go out does not follow the close" |
 | T35 | `connection_tls.zig` | a stream that ends during the handshake keeps the connection open | "a session over TLS that is cut or ended at each byte comes to the same end or says nothing false" |
+| T36 | `client_certificate.zig` | a new certificate leaves the key of the one before | "a certificate goes with its own key, and an error leaves no key" |
+| T37 | `client_certificate.zig` | a wipe leaves an RSA key | "a certificate goes with its own key, and an error leaves no key" |
+| T38 | `client_certificate.zig` | a wipe leaves a P-256 key | "a certificate goes with its own key, and an error leaves no key" |
+| T39 | `client_certificate.zig` | an RSA key is refused | "a client logs in with its certificate, and the server says why it refuses one" |
+| T40 | `session.zig` | a session that shows a certificate says that it needs no more output | "a client with a certificate needs an output that holds it" |
+| T41 | `session.zig` | the records that show a certificate are not written | "a client logs in with its certificate, and the server says why it refuses one" |
+| T42 | `limits.zig` | a client shows three certificates at most | "the most certificates of the most bytes log in, and more are refused" |
+| T43 | `limits.zig` | the certificates of a client have one byte less | "the most certificates of the most bytes log in, and more are refused" |
+| T44 | `client_certificate.zig` | a client shows its own certificate alone, without the one that signed it | "a client logs in with its certificate, and the server says why it refuses one" |
 
 ## connection
 
-Run on 2026-12-22, with `zig build test-connection` and `zig build test-connection_test`, and N142 to N243 on
+Run on 2026-12-22, with `zig build test-connection` and `zig build test-connection_test`, and N142 to N245 on
 2026-12-24. Each one was caught. Where several tests fail, the table names one. N187, N189 and N207 fail in
 `zig build test-pool_test`.
 
@@ -715,6 +726,8 @@ Run on 2026-12-22, with `zig build test-connection` and `zig build test-connecti
 | N241 | `write_cursor.zig` | a statement does not ask for the types that it names | "a request is the same however little the output holds, and the server describes a statement first" |
 | N242 | `write_cursor.zig` | a load does not ask for the types that it names | "each scenario comes to what it expects" |
 | N243 | `write_cursor.zig` | the query with the names stays when the statement does not fit | "a request is the same however little the output holds, and the server describes a statement first" |
+| N244 | `connection_tls.zig` | a login with a certificate starts with an output that is too short | "a client with a certificate needs an output that holds it" |
+| N245 | `connection_tls.zig` | a handshake goes on while the output does not hold the certificate | "a client with a certificate needs an output that holds it" |
 
 Rows N34 and later were run on 2026-12-23, for what the pool needs of a connection. N1 to N33 were run again
 that day. N45, N66 and N71 need `zig build test-pool_test`, because only a pool makes such a request.
@@ -724,7 +737,7 @@ test-pool_test`, and so do N80, N81, N87 and N102.
 
 ## pool
 
-Run on 2026-12-23, with `zig build test-pool` and `zig build test-pool_test`, and Q323 to Q380 on 2026-12-24. Each one
+Run on 2026-12-23, with `zig build test-pool` and `zig build test-pool_test`, and Q323 to Q396 on 2026-12-24. Each one
 was caught. Where several tests fail, the table names one.
 
 | Id | File | Change | The test that fails |
@@ -1108,6 +1121,22 @@ was caught. Where several tests fail, the table names one.
 | Q378 | `pool_options.zig` | the output need not hold the query with the names of a statement | "the output holds the query for the types that a statement names" |
 | Q379 | `pool_options.zig` | the output need not hold the query with the names of a load | "the output holds the queries of a load" |
 | Q380 | `rows.zig` | a column of SQL that is known at run time can have any type | "a column of SQL that is known at run time is read by its index and its type" |
+| Q381 | `client_identity.zig` | a new certificate takes the memory of one that a handshake reads | "a handshake keeps its certificate until it is over" |
+| Q382 | `client_identity.zig` | a session that has started still holds its certificate | "a new certificate takes the place of one that has expired, and the sessions go on" |
+| Q383 | `client_identity.zig` | the key of the certificate before stays in the memory | "a new certificate takes the place of one that has expired, and the sessions go on" |
+| Q384 | `client_identity.zig` | new handshakes show the certificate from before | "a new certificate takes the place of one that has expired, and the sessions go on" |
+| Q385 | `client_identity.zig` | a connection does not remember which certificate it shows | "a handshake keeps its certificate until it is over" |
+| Q386 | `client_identity.zig` | a pool that has closed takes a key | "a new certificate takes the place of one that has expired, and the sessions go on" |
+| Q387 | `pool_state.zig` | an `init` that fails leaves the key in the memory | "a certificate that cannot work fails before the first connection" |
+| Q388 | `pool_state.zig` | a pool that has closed keeps the key | "each session and each cancel shows the certificate" |
+| Q389 | `pool.zig` | the output of a cancel does not hold the certificate | "each session and each cancel shows the certificate" |
+| Q390 | `config.zig` | a certificate goes with cleartext | "a login with a certificate needs one, and TLS" |
+| Q391 | `config.zig` | `Auth.certificate` needs no certificate | "a login with a certificate needs one, and TLS" |
+| Q392 | `config.zig` | `Auth.certificate` goes with a Unix socket | "a login with a certificate needs one, and TLS" |
+| Q393 | `connection_url.zig` | a URL has `sslcert` without `sslkey` | "a URL names a certificate and its key, or none of them" |
+| Q394 | `connection_url.zig` | a URL with `sslcert` and no password means `.trust` | "a URL names a certificate and its key, or none of them" |
+| Q395 | `client_identity.zig` | the pool keeps the slices of the program | "each session and each cancel shows the certificate" |
+| Q396 | `client_identity.zig` | a certificate that is refused takes the place of the one before | "a new certificate takes the place of one that has expired, and the sessions go on" |
 
 ## io
 
@@ -1248,6 +1277,7 @@ With the change, the comparison of `bench/competitors/` failed on such a machine
 | D129 | `schema_versions.zig` | a run that loses the race for the table fails | "a table that another run made at the same time is read again" |
 | D130 | `schema_versions.zig` | a run that finds the table of another one fails | "a table that another run made at the same time is read again" |
 | D131 | `schema_versions.zig` | a run that finds the type of another one's table fails | "a table that another run made at the same time is read again" |
+| D132 | `client.zig` | `set_client_certificate` does nothing | "a client shows its certificate, and takes another one while it runs" |
 
 ## Real servers
 

@@ -3,16 +3,20 @@
 //!
 //! - `session.zig` holds the session.
 //! - `anchors.zig` reads the certificates that a program trusts.
+//! - `client_certificate.zig` reads the one that a program shows, and its key.
 const stdx = @import("stdx");
 const anchors = @import("anchors.zig");
+const client_certificate = @import("client_certificate.zig");
 const session = @import("session.zig");
 
 pub const constants = @import("constants.zig");
 pub const limits = @import("limits.zig");
 pub const Alert = session.Alert;
 pub const Anchor = anchors.Anchor;
+pub const ClientCertificate = client_certificate.ClientCertificate;
 pub const Error = session.Error;
 pub const Failure = session.Failure;
+pub const Identity = client_certificate.Identity;
 pub const Opened = session.Opened;
 pub const Options = session.Options;
 pub const Pin = session.Pin;

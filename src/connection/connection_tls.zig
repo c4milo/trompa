@@ -12,7 +12,7 @@ const Connection = connection_module.Connection;
 /// the handshake.
 pub fn begin(self: *Connection, session: *tls.Session, startup_bytes: usize) error{NoSpaceLeft}!void {
     assert(self.input.buffer.len > tls.limits.record_bytes_max + wire.constants.header_bytes);
-    const least = @max(tls.sealed_bytes_max(startup_bytes), wire.constants.tls_request_bytes + tls.limits.flight_bytes_max);
+    const least = @max(tls.sealed_bytes_max(startup_bytes), wire.constants.tls_request_bytes + session.flight_bytes());
     if (self.output.buffer.len < least) return error.NoSpaceLeft;
     assert(self.replication == null or self.output.buffer.len >= tls.sealed_bytes_max(limits.replication_command_bytes_max));
     self.session = session;
@@ -47,7 +47,7 @@ pub fn shake_hands(self: *Connection) void {
     const session = self.session.?;
     // The answer to the server needs space, which comes with `sent`.
     const space = self.output.record_space();
-    if (space.len >= tls.limits.flight_bytes_max) {
+    if (space.len >= session.flight_bytes()) {
         const progress = session.shake_hands(self.input.records(), space) catch return self.close(.tls);
         self.input.take_record(progress.taken, "");
         self.output.keep_records(progress.written);

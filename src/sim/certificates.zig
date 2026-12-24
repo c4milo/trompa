@@ -7,6 +7,12 @@ const tls = stdx.crypto.tls;
 /// The root that signed them, but for `impostor` and `self_signed`.
 pub const root = @embedFile("certificates/root.pem");
 
+/// The key of `for_a_client` in its older form, a block `EC PRIVATE KEY`.
+pub const sec1_key = @embedFile("certificates/for_a_client.sec1.key.pem");
+
+/// The key of `client_rsa` in its older form, a block `RSA PRIVATE KEY`.
+pub const pkcs1_key = @embedFile("certificates/client_rsa.pkcs1.key.pem");
+
 /// The name of the server that they are for.
 pub const host: []const u8 = "db.test";
 
@@ -33,14 +39,18 @@ pub const Name = enum {
     self_signed,
     signed_by_server,
     for_a_client,
+    client_rsa,
+    client_long,
+    client_expired,
+    client_impostor,
 
-    fn chain(self: Name) []const u8 {
+    pub fn chain(self: Name) []const u8 {
         return switch (self) {
             inline else => |name| @embedFile("certificates/" ++ @tagName(name) ++ ".pem"),
         };
     }
 
-    fn key(self: Name) []const u8 {
+    pub fn key(self: Name) []const u8 {
         return switch (self) {
             inline else => |name| @embedFile("certificates/" ++ @tagName(name) ++ ".key.pem"),
         };

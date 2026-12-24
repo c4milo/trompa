@@ -58,6 +58,9 @@ pub const notification_bytes_max: usize = 4 + (channel_bytes_max + 1) + 8000;
 /// The longest token. PostgreSQL takes 65,535 bytes in one message of a login: `PG_MAX_AUTH_TOKEN_LENGTH` of auth.h.
 pub const token_bytes_max: usize = 65_535 - connection_limits.token_overhead_bytes_max;
 
+/// The certificates of the client: the one that new handshakes show, and the one before it.
+pub const identities_max: usize = 2;
+
 /// The most entries that the log of a pool holds.
 pub const log_entries_max: usize = 4096;
 

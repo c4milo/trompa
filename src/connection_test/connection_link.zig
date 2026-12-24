@@ -66,6 +66,9 @@ pub const Options = struct {
         server: sim.tls_server.Options,
         trust: tls.Trust,
         unix_seconds: u64 = sim.certificates.valid_at,
+        /// What the client shows to a server that asks for a certificate.
+        identity: ?*const tls.Identity = null,
+        output_bytes: usize = limits.tls_output_bytes_max,
     };
 
     /// What a program knows of the login. Its count of iterations is low, because each test logs in again.
@@ -94,7 +97,7 @@ pub const Link = struct {
     key_cache: scram.KeyCache = .{},
     demand: connection.TokenDemand = .{},
     input: [tls.limits.record_bytes_max + input_bytes]u8 = undefined,
-    output: [limits.tls_output_bytes_max]u8 = undefined,
+    output: [limits.certificate_output_bytes_max]u8 = undefined,
     now_ns: u64 = 0,
     sent_late: usize = 0,
     submitted: usize = 0,
@@ -131,7 +134,7 @@ pub const Link = struct {
         const is_secure = self.options.tls != null;
         self.connection = .init(&.{
             .input = self.input[0..if (is_secure) self.input.len else input_bytes],
-            .output = self.output[0..if (is_secure) self.output.len else self.options.output_bytes],
+            .output = self.output[0..if (options.tls) |known| known.output_bytes else options.output_bytes],
             .statements = &fixtures.statements,
             .hears_notifications = self.options.hears_notifications,
             .hears_notices = self.options.hears_notices,
@@ -156,6 +159,7 @@ pub const Link = struct {
             .start = if (known.server.is_direct) .direct else .request,
             .unix_seconds = known.unix_seconds,
             .memory = &self.handshake,
+            .identity = known.identity,
         });
         return .{ .tls = &self.session };
     }

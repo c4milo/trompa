@@ -41,7 +41,7 @@ pub const Credential = struct {
     pub fn init(memory: []u8, auth: *const config.Auth) Credential {
         var self: Credential = .{ .memory = memory };
         const password = switch (auth.*) {
-            .trust => return self,
+            .trust, .certificate => return self,
             .scram => |*login| login.password,
             .token => null,
         };

@@ -9,6 +9,7 @@ const tls = @import("tls");
 const value = @import("value");
 const config_module = @import("config.zig");
 const connection_slot = @import("connection_slot.zig");
+const client_identity = @import("client_identity.zig");
 const credential_module = @import("credential.zig");
 const event_module = @import("event.zig");
 const listen_module = @import("pool_listen.zig");
@@ -35,6 +36,8 @@ pub const InitError = config_module.InitError;
 pub const Tls = config_module.Tls;
 pub const PasswordError = credential_module.PasswordError;
 pub const TokenError = credential_module.TokenError;
+pub const CertificateError = client_identity.Error;
+pub const ClientCertificate = tls.ClientCertificate;
 pub const TokenForm = config_module.TokenForm;
 pub const ConnectCause = connection_slot.ConnectCause;
 pub const SessionSetting = config_module.SessionSetting;
@@ -87,7 +90,7 @@ pub fn Pool(comptime options: Options) type {
     const handshakes_count = primary_handshakes + replica_handshakes + replicators + options.cancels;
     const input_bytes = options.message_bytes + tls.limits.record_bytes_max;
     const cancel_input_bytes = tls.limits.record_bytes_max + limits.cancel_message_bytes_max;
-    const cancel_output_bytes = tls.limits.flight_bytes_max + limits.cancel_message_bytes_max;
+    const cancel_output_bytes = tls.limits.flight_bytes_max + tls.limits.shown_bytes_max + limits.cancel_message_bytes_max;
     return struct {
         const Self = @This();
 
@@ -107,6 +110,7 @@ pub fn Pool(comptime options: Options) type {
             replicated_columns: [options_module.replicated_columns(options)]u16,
             log_entries: [options.log_entries]LogEntry,
             credential: [@max(options.token_bytes, scram.limits.password_bytes_max)]u8,
+            identities: [limits.identities_max]tls.Identity,
         },
 
         const request_bytes = std.mem.alignForward(usize, options.request_bytes, @alignOf(u32));
@@ -144,6 +148,7 @@ pub fn Pool(comptime options: Options) type {
                 .requests = &self.internal.requests,
                 .log_entries = &self.internal.log_entries,
                 .credential = &self.internal.credential,
+                .identities = &self.internal.identities,
             }, &self.internal.connections, config, crypto);
         }
 
@@ -286,6 +291,12 @@ pub fn Pool(comptime options: Options) type {
         /// null, it keeps the token until the server refuses it.
         pub fn set_token(self: *Self, token: []const u8, valid_until_ns: ?u64) TokenError!void {
             return self.internal.state.set_token(token, options.token_bytes, valid_until_ns);
+        }
+
+        /// Changes the certificate that each handshake shows from now on, before the last one expires. The sessions that run go
+        /// on. The pool copies both texts. A P-256 key takes some microseconds, and one of RSA up to half a second.
+        pub fn set_client_certificate(self: *Self, certificate: ClientCertificate) CertificateError!void {
+            return client_identity.replace(&self.internal.state, &certificate);
         }
 
         pub fn status(self: *const Self) Status {

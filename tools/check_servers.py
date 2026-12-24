@@ -24,6 +24,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROGRAM = os.path.join(ROOT, "zig-out", "bin", "server_check")
 VALIDATOR = os.path.join(ROOT, "tools", "server_check", "token_validator.c")
 CERTIFICATES = os.path.join(ROOT, "src", "sim", "certificates")
+ROOT_CERTIFICATE = os.path.join(CERTIFICATES, "root.pem")
 HOST_NAME = "db.test"
 PASSWORD = "pencil"
 # The first versions with protocol 3.2 and with TLS from the first byte.
@@ -43,6 +44,8 @@ local all by_peer peer map=anyone
 local all by_password scram-sha-256
 local all all trust
 hostssl all clear_text 127.0.0.1/32 password
+hostssl all by_certificate 127.0.0.1/32 cert map=by_name
+hostssl all db.test 127.0.0.1/32 scram-sha-256 clientcert=verify-full
 hostssl all all 127.0.0.1/32 scram-sha-256
 hostssl replication all 127.0.0.1/32 scram-sha-256
 hostnossl app app 127.0.0.1/32 scram-sha-256
@@ -57,8 +60,12 @@ max_slot_wal_keep_size = '48MB'
 """
 # 32 MB of log, which belongs to no table.
 BUSY = "SELECT count(pg_logical_emit_message(false, 'busy', repeat('x', 1048576))) FROM generate_series(1, 32)"
-# `peer` compares the user with that of the machine, and this map takes each one.
-PEERS = "anyone /^.*$ by_peer\n"
+# `peer` compares the user with that of the machine, and the first map takes each one. The second one is for the common
+# name of the certificates.
+USER_NAMES = """
+anyone /^.*$ by_peer
+by_name db.test by_certificate
+"""
 # PgBouncer in front of a server. It has two sessions, as many as the pool of the checks has connections.
 POOLER = """
 [databases]
@@ -82,13 +89,17 @@ pool_mode = {mode}
 EXTENSIONS = ("hstore", "vector")
 # What makes PgBouncer take the settings that some checks use.
 TRACKED = "track_extra_parameters = IntervalStyle, statement_timeout, idle_in_transaction_session_timeout"
-# The users of `server_check login` and `server_check socket`.
+# What makes PgBouncer refuse a client that shows no certificate.
+CERTIFIED = f"client_tls_sslmode = verify-full\nclient_tls_ca_file = {ROOT_CERTIFICATE}"
+# The users of `server_check login`, `server_check socket` and `server_check certificates`.
 USERS = f"""
 CREATE ROLE by_peer LOGIN;
 CREATE ROLE by_password LOGIN PASSWORD '{PASSWORD}';
 CREATE ROLE asked_password LOGIN PASSWORD '{PASSWORD}';
 CREATE ROLE clear_text LOGIN PASSWORD '{PASSWORD}';
 CREATE ROLE bearer LOGIN;
+CREATE ROLE by_certificate LOGIN;
+CREATE ROLE "db.test" LOGIN PASSWORD '{PASSWORD}';
 """
 
 
@@ -119,12 +130,13 @@ class Server:
         with open(os.path.join(self.data, "pg_hba.conf"), "w") as file:
             file.write((OAUTH_RULE if self.has_oauth else "") + RULES)
         with open(os.path.join(self.data, "pg_ident.conf"), "w") as file:
-            file.write(PEERS)
+            file.write(USER_NAMES)
         if self.has_oauth:
             with open(os.path.join(self.data, "postgresql.conf"), "a") as file:
                 file.write(f"oauth_validator_libraries = '{self.build_validator()}'\n")
         with open(os.path.join(self.data, "postgresql.conf"), "a") as file:
             file.write(LOGICAL)
+            file.write(f"ssl_ca_file = '{ROOT_CERTIFICATE}'\n")
         self.set_certificate()
         self.start()
         self.execute("CREATE DATABASE app", USERS)
@@ -257,7 +269,7 @@ def check(server, *arguments, orders=None, **more):
     """Runs one part of the checks. Each line of its output is an order, whose name `orders` holds."""
     return run_part(arguments, orders, environment(
         PGHOST=HOST_NAME, PGHOSTADDR="127.0.0.1", PGPORT=str(server.port), PGUSER="app", PGDATABASE="app", PGPASSWORD=PASSWORD,
-        PGSSLROOTCERT=os.path.join(CERTIFICATES, "root.pem"), **more))
+        PGSSLROOTCERT=ROOT_CERTIFICATE, **more))
 
 
 def check_socket(server, user, **password):
@@ -307,6 +319,8 @@ def check_poolers(server):
         results += [pooler.check(part) for part in ("tables", "types", "named_types", "copies", "schema", "polled", "idle")]
     with Pooler(server, "session", TRACKED) as pooler:
         results += [pooler.check(part) for part in ("tables", "requests", "channels")]
+    with Pooler(server, "session", CERTIFIED) as pooler:
+        results.append(pooler.check("certificates", "pooler"))
     return results
 
 
@@ -362,6 +376,7 @@ def check_version(programs):
             results += check_extensions(primary)
             logins = ("asked_password", "clear_text") + (("bearer",) if version >= OAUTH_VERSION else ())
             results += [check(primary, "login", kind) for kind in logins]
+            results.append(check(primary, "certificates", "server"))
             results += [check(primary, "settings"), *(check(primary, "refused_settings", what) for what in REFUSED)]
             results += [check_socket(primary, "app"), check_socket(primary, "by_peer"), check_socket(primary, "by_password", PGPASSWORD=PASSWORD)]
             results.append(check(primary, "losses", orders={"restart": primary.restart_after_kill}))

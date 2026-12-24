@@ -18,6 +18,7 @@ const connect = @import("pool_connect.zig");
 const connection_slot = @import("connection_slot.zig");
 const ConnectionSet = @import("connection_set.zig").ConnectionSet;
 const Connections = @import("connections.zig").Connections;
+const client_identity = @import("client_identity.zig");
 const credential_module = @import("credential.zig");
 const event_module = @import("event.zig");
 const limits = @import("limits.zig");
@@ -63,6 +64,7 @@ pub const Memory = struct {
     requests: []RequestSlot,
     log_entries: []log_module.LogEntry,
     credential: []u8,
+    identities: []tls.Identity,
 };
 
 /// Which connections are for what. That of a listener and that of a replication are in none of these.
@@ -89,6 +91,8 @@ pub const State = struct {
     crypto: stdx.crypto.Context,
     credential: credential_module.Credential,
     keys: scram.KeyCache = .{},
+    /// Which of `Memory.identities` a new handshake shows. Null for a pool that has no certificate.
+    identity: ?u8 = null,
     reconnect: Reconnect,
     replicas: ReplicaChoice,
     replicator: replicate.Replicator,
@@ -135,6 +139,8 @@ pub const State = struct {
         for (slots[memory.queue_count - memory.replica_count .. memory.queue_count]) |*slot| slot.role = .replica;
         if (memory.replicator) |index| slots[index].role = .replication;
         for (memory.requests, 0..) |_, index| self.unused.push(memory.requests, @intCast(index));
+        try client_identity.init(self);
+        errdefer client_identity.wipe(self);
         try connect.check_start(self);
     }
 
@@ -146,7 +152,7 @@ pub const State = struct {
 
     pub fn set_token(self: *State, token: []const u8, bytes_max: usize, valid_until_ns: ?u64) credential_module.TokenError!void {
         const form = switch (self.config.auth) {
-            .trust, .scram => return error.LoginTakesNoToken,
+            .trust, .certificate, .scram => return error.LoginTakesNoToken,
             .token => |*auth| auth.form,
         };
         try credential_module.check_token(form, token, bytes_max);
@@ -457,6 +463,7 @@ pub const State = struct {
         self.keys.wipe();
         self.credential.wipe();
         self.credential.ask = .none;
+        client_identity.wipe(self);
     }
 
     pub fn is_closed(self: *const State) bool {

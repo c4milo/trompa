@@ -10,6 +10,11 @@ pub const protocols = [_][]const u8{"postgresql"};
 pub const header_bytes: usize = stdx.crypto.tls.plaintext_offset;
 pub const record_overhead_bytes: usize = header_bytes + 1 + 16;
 
+/// What the message Certificate has beside the certificates: its head, and what goes around each one of them
+/// (RFC 9846 §4.5.1).
+pub const certificate_head_bytes: usize = 4 + 1 + 3;
+pub const certificate_entry_bytes: usize = 3 + 2;
+
 /// The record that changes the keys. It goes out before what it is sealed with.
 pub const key_update_bytes: usize = stdx.crypto.tls.key_update_record_len;
 
