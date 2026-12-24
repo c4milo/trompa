@@ -13,7 +13,10 @@ const credential_module = @import("credential.zig");
 const event_module = @import("event.zig");
 const listen_module = @import("pool_listen.zig");
 const log_module = @import("log.zig");
+const options_module = @import("pool_options.zig");
 const pool_state = @import("pool_state.zig");
+const pool_status = @import("pool_status.zig");
+const replicate_module = @import("pool_replicate.zig");
 const request_slot = @import("request_slot.zig");
 const scram = @import("scram");
 const submit_module = @import("pool_submit.zig");
@@ -38,6 +41,8 @@ pub const Operation = connection_slot.Operation;
 pub const OperationId = connection_slot.OperationId;
 pub const Result = connection_slot.Result;
 pub const BeginOptions = event_module.BeginOptions;
+pub const Change = connection.Change;
+pub const ChangeError = connection.ChangeError;
 pub const CopyOptions = event_module.CopyOptions;
 pub const CopyReader = connection.CopyReader;
 pub const Done = event_module.Done;
@@ -51,101 +56,34 @@ pub const EndCause = log_module.EndCause;
 pub const LogEntry = log_module.LogEntry;
 pub const Notification = connection.Notification;
 pub const Now = event_module.Now;
+pub const Options = options_module.Options;
 pub const Position = core.Position;
+pub const ReplicateError = event_module.ReplicateError;
+pub const ReplicateOptions = event_module.ReplicateOptions;
+pub const ReplicationStatus = replicate_module.ReplicationStatus;
 pub const RequestOptions = event_module.RequestOptions;
 pub const ServerRole = event_module.ServerRole;
 pub const Span = event_module.Span;
 pub const SubmitError = event_module.SubmitError;
 pub const Transaction = event_module.Transaction;
-pub const ConnectFailure = pool_state.ConnectFailure;
-pub const Status = pool_state.Status;
-pub const ReplicaStatus = pool_state.ReplicaStatus;
+pub const ConnectFailure = pool_status.ConnectFailure;
+pub const Status = pool_status.Status;
+pub const ReplicaStatus = pool_status.ReplicaStatus;
 pub const CopyWriter = connection.CopyWriter;
 pub const CopyWriterError = connection.CopyWriterError;
 pub const Rows = @import("rows.zig").Rows;
 pub const RowsError = @import("rows.zig").Error;
 
-/// The sizes of a pool. They are known when the program compiles, so its memory can be static.
-pub const Options = struct {
-    /// Each `Statement` that the program submits by its type.
-    statements: []const type = &.{},
-    /// Those to the primary.
-    connections: usize = 8,
-    /// Those to read-only replicas, for the requests with `.server = .replica`. Each one takes a server of
-    /// `Config.endpoints` that is a standby.
-    replica_connections: usize = 0,
-    /// The requests that the pool holds, those that wait and those that run. A transaction takes one more, for
-    /// its end.
-    requests: usize = 64,
-    /// The parameters of one request, with the SQL when it is known only at run time.
-    request_bytes: usize = 8192,
-    /// The longest message of the server that is kept whole, such as a row.
-    message_bytes: usize = 65_536,
-    /// What one connection keeps for its socket. It holds the longest statement with its parameters.
-    output_bytes: usize = 32_768,
-    /// The connections that log in at one time. A pool with fewer connections has no more than those. As many connections
-    /// to replicas can log in beside them.
-    handshakes: usize = 2,
-    /// The connections that carry a cancel at one time. Another cancel waits.
-    cancels: usize = 1,
-    /// Whether the pool has one more connection, for `listen`. No other request runs there.
-    listener: bool = false,
-    /// The entries of the log that wait for `take_log`. When they are full, new ones are dropped and counted. With zero,
-    /// the pool has no log.
-    log_entries: usize = 64,
-    /// The longest token that `set_token` takes.
-    token_bytes: usize = 8192,
-
-    fn check(comptime self: Options) void {
-        if (self.connections == 0 or self.connections + self.replica_connections > limits.connections_max) @compileError("trompa: a pool has from 1 to `connections_max` connections, with those to replicas");
-        if (self.requests == 0 or self.requests > limits.requests_max) @compileError("trompa: a pool has from 1 to `requests_max` requests");
-        if (self.cancels == 0 or self.cancels > limits.cancels_max) @compileError("trompa: a pool has from 1 to `cancels_max` cancels");
-        if (self.log_entries > limits.log_entries_max) @compileError("trompa: a log has `log_entries_max` entries at most");
-        if (self.handshakes == 0) @compileError("trompa: a pool has a handshake at least");
-        if (self.statements.len > connection.limits.statements_max) @compileError("trompa: a pool has `statements_max` statements at most");
-        if (self.request_bytes < limits.begin_bytes_max) @compileError("trompa: `request_bytes` must hold a BEGIN");
-        if (self.message_bytes < connection.limits.error_field_bytes_max) @compileError("trompa: `message_bytes` must hold an error of the server");
-        if (self.listener) self.check_listener();
-        self.check_output();
-    }
-
-    fn check_output(comptime self: Options) void {
-        var sql_bytes_max: usize = 0;
-        for (self.statements) |S| sql_bytes_max = @max(sql_bytes_max, S.description.sql.len);
-        const longest = sql_bytes_max + self.request_bytes + connection.limits.statement_overhead_bytes_max;
-        const least = output_bytes_least(@max(longest, scram.limits.message_bytes_max));
-        if (self.output_bytes < least) @compileError(std.fmt.comptimePrint("trompa: `output_bytes` must be {d} for these statements", .{least}));
-        if (self.token_bytes == 0 or self.token_bytes > limits.token_bytes_max) @compileError("trompa: a token has from 1 to `token_bytes_max` bytes");
-        const token_least = output_bytes_least(self.token_bytes + connection.limits.token_overhead_bytes_max);
-        if (self.output_bytes < token_least) @compileError(std.fmt.comptimePrint("trompa: `output_bytes` must be {d} for a token of `token_bytes`, or `token_bytes` must be less", .{token_least}));
-    }
-
-    fn check_listener(comptime self: Options) void {
-        if (!self.listener) @compileError("trompa: `listen` needs a pool with `.listener = true`");
-        if (self.request_bytes < limits.channel_request_bytes_max) @compileError("trompa: `request_bytes` must hold the longest LISTEN");
-        if (self.message_bytes < limits.notification_bytes_max) @compileError("trompa: `message_bytes` must hold the longest notification");
-    }
-
-    /// The place of the connection that listens, behind those of the queue.
-    fn listener_index(comptime self: Options) ?u8 {
-        return if (self.listener) self.connections + self.replica_connections else null;
-    }
-};
-
-/// The output that holds messages of `bytes` bytes. They go out together.
-fn output_bytes_least(bytes: usize) usize {
-    return tls.sealed_bytes_max(bytes) + tls.limits.flight_bytes_max;
-}
-
 /// A pool. It does not move after `init`, and `init` needs no other memory. docs/design.md §4 says what each call
 /// promises.
 pub fn Pool(comptime options: Options) type {
     options.check();
-    const sessions = options.connections + options.replica_connections + @intFromBool(options.listener);
+    const replicators: usize = @intFromBool(options.replicated.len > 0);
+    const sessions = options.queue_count() + @intFromBool(options.listener) + replicators;
     const connections = sessions + options.cancels;
     const primary_rooms: usize = @min(options.handshakes, options.connections);
     const replica_rooms: usize = @min(options.handshakes, options.replica_connections);
-    const rooms_count = primary_rooms + replica_rooms + options.cancels;
+    const rooms_count = primary_rooms + replica_rooms + replicators + options.cancels;
     const input_bytes = options.message_bytes + tls.limits.record_bytes_max;
     const cancel_input_bytes = tls.limits.record_bytes_max + limits.cancel_message_bytes_max;
     const cancel_output_bytes = tls.limits.flight_bytes_max + limits.cancel_message_bytes_max;
@@ -164,6 +102,8 @@ pub fn Pool(comptime options: Options) type {
             is_room_used: [rooms_count]bool,
             requests: [options.requests]RequestSlot,
             request_memory: [options.requests][request_bytes + constants.buffer_gap_bytes]u8 align(@alignOf(u32)),
+            links: [options.replicated.len]connection.TableLink,
+            replicated_columns: [options.replicated_columns()]u16,
             log_entries: [options.log_entries]LogEntry,
             credential: [@max(options.token_bytes, scram.limits.password_bytes_max)]u8,
         },
@@ -188,11 +128,15 @@ pub fn Pool(comptime options: Options) type {
             for (self.internal.connections[0..sessions], &self.internal.inputs, &self.internal.outputs) |*slot, *input, *output| slot.* = .init(input, output[0..options.output_bytes]);
             for (self.internal.connections[sessions..], &self.internal.cancel_inputs, &self.internal.cancel_outputs) |*slot, *input, *output| slot.* = .init(input, output);
             for (&self.internal.requests, &self.internal.request_memory, 0..) |*slot, *memory, index| slot.* = .init(index, memory[0..request_bytes]);
+            replicate_module.init_links(options.replicated, &self.internal.links, &self.internal.replicated_columns);
             return self.internal.state.init(&.{
                 .statements = &statements,
                 .cancels = options.cancels,
-                .listener = comptime options.listener_index(),
+                .queue_count = options.queue_count(),
                 .replica_count = options.replica_connections,
+                .listener = comptime options.listener_index(),
+                .replicator = comptime options.replicator_index(),
+                .links = &self.internal.links,
                 .rooms = &self.internal.rooms,
                 .replica_rooms = replica_rooms,
                 .is_room_used = &self.internal.is_room_used,
@@ -260,6 +204,19 @@ pub fn Pool(comptime options: Options) type {
         pub fn listen(self: *Self, channel: []const u8, listen_options: *const ListenOptions, now_ns: u64) ListenError!Handle {
             comptime options.check_listener();
             return listen_module.listen(&self.internal.state, channel, listen_options, now_ns);
+        }
+
+        /// Gives the program each committed change of the tables in `Options.replicated`, until `cancel` or `close`. A program
+        /// that has the final event of its last replication can start the next. What that event holds is not valid after this.
+        pub fn replicate(self: *Self, replicate_options: *const ReplicateOptions, now_ns: u64) ReplicateError!Handle {
+            comptime options.check_replicated();
+            return replicate_module.replicate(&self.internal.state, replicate_options, now_ns);
+        }
+
+        /// The program has stored each change up to this position of a commit, so the server needs to keep none of them. It
+        /// changes nothing once the replication has ended.
+        pub fn confirm(self: *Self, handle: Handle, position: Position) error{UnknownPosition}!void {
+            return replicate_module.confirm(&self.internal.state, handle, position);
         }
 
         /// Starts a transaction. The program must end it once, with `commit`, `rollback` or `abandon`.
@@ -331,7 +288,7 @@ pub fn Pool(comptime options: Options) type {
         }
 
         pub fn status(self: *const Self) Status {
-            return self.internal.state.status();
+            return pool_status.status(&self.internal.state);
         }
 
         /// Whether an endpoint is a name, so that the caller must run `resolve`.
@@ -377,7 +334,7 @@ pub fn Pool(comptime options: Options) type {
 }
 
 fn check_load(comptime output_bytes: usize, comptime S: type) void {
-    const least = output_bytes_least(S.sql.len + connection.limits.statement_overhead_bytes_max);
+    const least = options_module.output_bytes_least(S.sql.len + connection.limits.statement_overhead_bytes_max);
     if (output_bytes < least) @compileError("trompa: `output_bytes` is too small for this load");
 }
 
@@ -432,5 +389,6 @@ test {
     _ = @import("replica_choice.zig");
     _ = @import("pool_replica.zig");
     _ = @import("pool_position.zig");
+    _ = replicate_module;
     _ = @import("rows.zig");
 }

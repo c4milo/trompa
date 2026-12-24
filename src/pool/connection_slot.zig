@@ -49,6 +49,14 @@ pub const Result = union(enum) {
     failed,
 };
 
+/// What a connection is for. The first two take the requests for a server of that kind.
+pub const Role = enum {
+    primary,
+    replica,
+    /// It has the changes of `Pool.replicate`, and no request.
+    replication,
+};
+
 /// Why a connection could not start.
 pub const ConnectCause = enum {
     /// The name has no address.
@@ -74,6 +82,8 @@ pub const ConnectCause = enum {
     not_primary,
     /// The connection is for a replica, and the server is no standby.
     not_replica,
+    /// The connection is for a replication that cannot go on. The final event of the replication says why.
+    replication,
 };
 
 /// An event that waits for the program. `order` is its place among all events of the pool.
@@ -83,8 +93,8 @@ pub const Stash = struct { event: event.Event, request: Index, is_final: bool, o
 pub const Held = struct { request: Index, outcome: core.Outcome, rows_affected: u64 };
 
 pub const ConnectionSlot = struct {
-    /// Which server the connection is for. One that carries a cancel goes where the canceled one is.
-    role: event.ServerRole = .primary,
+    /// One that carries a cancel goes where the canceled one is, and its role says nothing.
+    role: Role = .primary,
     phase: enum { closed, resolving, connecting, open, closing } = .closed,
     connection: Connection = undefined,
     session: tls.Session = undefined,
@@ -148,6 +158,8 @@ pub const ConnectionSlot = struct {
         rollback,
         /// A LISTEN or an UNLISTEN. The first of `running` is the request that it is for.
         command,
+        /// The changes of a replication, for as long as the connection has a session.
+        replication,
     } = .none,
     stash: ?Stash = null,
     rows: Rows = undefined,

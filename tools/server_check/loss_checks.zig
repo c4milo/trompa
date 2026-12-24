@@ -90,7 +90,7 @@ pub fn value_of(client: anytype, comptime S: type, handle: trompa.Handle) !?@Fie
             },
             .done => return value,
             .failed => return null,
-            .copy_writable, .copy_data, .listening, .notification, .credential_wanted => return error.UnexpectedEvent,
+            .copy_writable, .copy_data, .listening, .notification, .credential_wanted, .replicating, .change => return error.UnexpectedEvent,
         }
     }
     return error.Stuck;

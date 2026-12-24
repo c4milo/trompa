@@ -239,7 +239,7 @@ fn rows_of(event: trompa.Event, handle: trompa.Handle) !*trompa.Rows {
     if (event.handle != handle) return error.OtherRequest;
     return switch (event.kind) {
         .rows => |rows| rows,
-        .done, .copy_writable, .copy_data, .listening, .notification, .credential_wanted => error.NoRow,
+        .done, .copy_writable, .copy_data, .listening, .notification, .credential_wanted, .replicating, .change => error.NoRow,
         .failed => |failure| {
             @import("client.zig").print_failure(&failure);
             return error.UnexpectedEnd;

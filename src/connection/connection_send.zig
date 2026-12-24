@@ -3,6 +3,7 @@ const assert = @import("std").debug.assert;
 const core = @import("core");
 const wire = @import("wire");
 const connection_module = @import("connection.zig");
+const connection_replication = @import("connection_replication.zig");
 const progress = @import("progress.zig");
 const progress_copy = @import("progress_copy.zig");
 const Connection = connection_module.Connection;
@@ -19,7 +20,9 @@ pub fn add(self: *Connection, request: *const Request) void {
 
 /// Writes what the output has room for. A request waits here while the one before it is described.
 pub fn fill(self: *Connection) void {
-    if (self.phase == .ready and self.written_count == self.queue_count and self.copy_refusal == .none) return;
+    if (self.phase == .ready and self.written_count == self.queue_count and self.copy_refusal == .none) {
+        return if (self.replication) |replication| connection_replication.fill(self, replication);
+    }
     write(self, null);
 }
 

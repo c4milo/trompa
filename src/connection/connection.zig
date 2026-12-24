@@ -6,6 +6,7 @@
 //! - `connection_send.zig` writes the requests, `connection_receive.zig` takes the server's messages, and
 //!   `connection_tls.zig` starts and ends TLS. `connection_copy.zig` moves the data of a COPY from the client, and
 //!   `connection_end.zig` ends the requests.
+//! - `connection_replication.zig` serves a replication, which takes the place of the requests.
 //! - `progress.zig` holds the rules of one request, and `write_cursor.zig` writes its messages.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -15,6 +16,7 @@ const value = @import("value");
 const wire = @import("wire");
 const connection_copy = @import("connection_copy.zig");
 const connection_end = @import("connection_end.zig");
+const connection_replication = @import("connection_replication.zig");
 const connection_tls = @import("connection_tls.zig");
 const receive = @import("connection_receive.zig");
 const request_module = @import("request.zig");
@@ -27,21 +29,27 @@ const Output = @import("output.zig").Output;
 const Progress = progress.Progress;
 const WriteCursor = write_cursor.WriteCursor;
 
+pub const constants = @import("constants.zig");
 pub const limits = @import("limits.zig");
 pub const progress = @import("progress.zig");
 pub const progress_copy = @import("progress_copy.zig");
+pub const replication_place = @import("replication/replication_place.zig");
+pub const Change = @import("change.zig").Change;
+pub const ChangeError = @import("change.zig").ChangeError;
 pub const Parameters = request_module.Parameters;
 pub const Part = request_module.Part;
 pub const Request = request_module.Request;
 pub const CopyReader = @import("rows.zig").CopyReader;
 pub const CopyWriter = @import("copy_writer.zig").CopyWriter;
 pub const CopyWriterError = @import("copy_writer.zig").Error;
+pub const Replication = @import("replication/replication.zig").Replication;
 pub const Rows = @import("rows.zig").Rows;
 pub const Notice = wire.report.Report;
 pub const Notification = wire.session.Notification;
 pub const Severity = wire.report.Severity;
 pub const ServerError = server_error.ServerError;
 pub const StoredError = server_error.StoredError;
+pub const TableLink = @import("replication/replication_table.zig").TableLink;
 pub const whole_characters = server_error.whole_characters;
 pub const Login = session_start.Login;
 pub const TokenDemand = session_start.TokenDemand;
@@ -107,6 +115,10 @@ pub const Event = union(enum) {
     notice: Notice,
     /// A statement of the oldest request ran, and its transaction goes on. Only a bundle has this event.
     part_ended: PartEnded,
+    /// The server sends its changes from now on. Only a connection with a replication has this event and the next one.
+    replicating,
+    /// A change of a table, or the start or the end of a transaction.
+    change: *const Change,
     /// The oldest request has ended. It gets this event once, and no other event after it.
     ended: Ended,
     /// The connection takes and gives nothing more. It comes once, after the end of each request.
@@ -152,6 +164,9 @@ pub const Options = struct {
     /// Whether notifications are for the program, and whether notices are. If not, they are dropped.
     hears_notifications: bool = false,
     hears_notices: bool = false,
+    /// What the connection is for, when it takes no requests. The output then holds
+    /// `limits.replication_command_bytes_max`, which is sealed with TLS.
+    replication: ?*Replication = null,
 };
 
 pub const Connection = struct {
@@ -176,6 +191,9 @@ pub const Connection = struct {
     /// The answer to a COPY that the program did not ask for as one.
     copy_refusal: enum { none, alone, with_sync } = .none,
     copy_writer: CopyWriter = .{},
+    replication: ?*Replication = null,
+    /// The caller's clock, in microseconds since 2000-01-01. Only a replication tells it to the server.
+    clock_us: i64 = 0,
 
     start: session_start.SessionStart = .{},
     settings: session_start.Settings = .{},
@@ -208,7 +226,15 @@ pub const Connection = struct {
 
     pub fn init(options: *const Options) Connection {
         assert(options.statements.len <= limits.statements_max);
-        return .{ .input = .init(options.input), .output = .init(options.output), .statements = options.statements, .hears_notifications = options.hears_notifications, .hears_notices = options.hears_notices };
+        assert(options.replication == null or options.output.len >= limits.replication_command_bytes_max);
+        return .{
+            .input = .init(options.input),
+            .output = .init(options.output),
+            .statements = options.statements,
+            .hears_notifications = options.hears_notifications,
+            .hears_notices = options.hears_notices,
+            .replication = options.replication,
+        };
     }
 
     /// Starts the session. The caller has a stream of bytes to the server.
@@ -246,7 +272,7 @@ pub const Connection = struct {
     /// Sends a request after those that the connection has. The caller sends a second one only in the
     /// transaction of the first, or when one of the two reads the server's position.
     pub fn submit(self: *Connection, request: *const Request) void {
-        assert(self.phase == .ready);
+        assert(self.phase == .ready and self.replication == null);
         assert(self.queue_count < self.queue.len);
         request.check();
         if (self.queue_count > 0) {
@@ -284,6 +310,20 @@ pub const Connection = struct {
         assert(self.is_deriving());
         self.start.derive();
         send.fill(self);
+    }
+
+    /// Sends the server what the program has stored, as soon as the socket has taken what is before it. When
+    /// `asks_for_reply` is true, the server answers at once.
+    pub fn send_status(self: *Connection, asks_for_reply: bool) void {
+        const replication = self.replication.?;
+        replication.tell(asks_for_reply);
+        connection_replication.fill(self, replication);
+    }
+
+    /// Writes the places that the program confirmed since the last status, as one, when the socket has taken what is before
+    /// them.
+    pub fn send_confirmed(self: *Connection) void {
+        connection_replication.fill(self, self.replication.?);
     }
 
     /// Whether the session has ended all its requests and can take one.
@@ -325,7 +365,9 @@ pub const Connection = struct {
 
     pub fn received(self: *Connection, count: usize) void {
         // The bytes can come after the connection closed for another cause.
-        if (!self.is_closing()) self.input.received(count);
+        if (self.is_closing()) return;
+        self.input.received(count);
+        if (self.replication) |replication| replication.is_heard = true;
     }
 
     /// The stream ended or failed. The messages that arrived before still count.
@@ -365,9 +407,10 @@ pub const Connection = struct {
     }
 
     /// Whether the socket has all that the connection wrote, and nothing follows from that. The program can write more into
-    /// a COPY once the socket has the data before it.
+    /// a COPY once the socket has the data before it, and a replication can have a place to tell.
     pub fn is_sent(self: *const Connection) bool {
-        return self.phase == .ready and self.output.is_empty() and self.copy_writer.internal.phase == .none;
+        const can_have_more = self.copy_writer.internal.phase != .none or self.replication != null;
+        return self.phase == .ready and self.output.is_empty() and !can_have_more;
     }
 
     /// Whether `next` has nothing to do. A pool asks each of its connections on each turn, and most of them wait for the
@@ -419,6 +462,7 @@ comptime {
 }
 
 test {
+    _ = @import("change.zig");
     _ = @import("connection_copy.zig");
     _ = @import("connection_end.zig");
     _ = @import("connection_receive.zig");
@@ -428,6 +472,12 @@ test {
     _ = @import("output.zig");
     _ = @import("progress.zig");
     _ = @import("progress_test.zig");
+    _ = @import("replication/replication.zig");
+    _ = @import("replication/replication_answer.zig");
+    _ = @import("replication/replication_command.zig");
+    _ = @import("replication/replication_place.zig");
+    _ = @import("replication/replication_stream.zig");
+    _ = @import("replication/replication_table.zig");
     _ = @import("server_error.zig");
     _ = @import("copy_writer.zig");
     _ = @import("rows.zig");

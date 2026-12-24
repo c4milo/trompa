@@ -218,7 +218,7 @@ pub fn cancel(state: *State, handle: Handle, now_ns: u64) bool {
 /// request has ended.
 pub fn more(state: *State, handle: Handle) bool {
     const slot = state.find(@intFromEnum(handle)) orelse return false;
-    if (slot.phase != .sent) return slot.phase == .queued or slot.phase == .listening;
+    if (slot.phase != .sent) return slot.phase == .queued or slot.phase == .listening or slot.phase == .replicating;
     const index = RequestSlot.index_of(slot.id);
     const connection = state.connections.change(slot.connection.?);
     if (connection.paused_by == index) connection.paused_by = null;

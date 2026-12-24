@@ -106,7 +106,7 @@ pub fn lose(state: *State) void {
         switch (slot.phase) {
             .sent, .listening => {},
             .queued => if (slot.stop == null) continue else state.commands.remove(state.memory.requests, @intCast(index)),
-            .free, .open, .ending, .ended => continue,
+            .free, .open, .ending, .replicating, .ended => continue,
         }
         const cause: ?core.Cause = if (state.is_closing) .closed else slot.stop;
         if (cause) |reason| state.end_request(@intCast(index), reason, .not_committed) else ask(state, @intCast(index));

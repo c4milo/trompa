@@ -36,3 +36,15 @@ pub const settings_max: usize = 8;
 
 /// The digits of a timeout in milliseconds, which is a `u32`.
 pub const timeout_digits_max: usize = 10;
+
+/// The longest name of a slot, of a publication, of a schema or of a table: NAMEDATALEN of PostgreSQL, less the zero byte.
+pub const name_bytes_max: usize = 63;
+
+/// The longest command that starts a replication. A name can have a second byte for each of its own.
+pub const replication_command_bytes_max: usize = 1024;
+
+/// A name with its schema.
+pub const table_name_bytes_max: usize = 2 * name_bytes_max + 1;
+
+/// The longest text of a position, which has two halves of eight digits. A timeline is shorter.
+pub const position_digits_max: usize = 17;

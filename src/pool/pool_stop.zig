@@ -3,6 +3,7 @@ const assert = @import("std").debug.assert;
 const core = @import("core");
 const connect = @import("pool_connect.zig");
 const listen = @import("pool_listen.zig");
+const replicate = @import("pool_replicate.zig");
 const request_slot = @import("request_slot.zig");
 const Index = request_slot.Index;
 const RequestSlot = request_slot.RequestSlot;
@@ -43,7 +44,7 @@ fn expire_requests(state: *State) void {
 fn is_timed(slot: *const RequestSlot) bool {
     return switch (slot.phase) {
         .free, .ended => false,
-        .queued, .sent, .ending, .listening => true,
+        .queued, .sent, .ending, .listening, .replicating => true,
         .open => slot.transaction.loss == null,
     };
 }
@@ -72,6 +73,7 @@ pub fn stop_request(state: *State, index: Index, cause: core.Cause) void {
             listen.stop(state, index, cause);
             drop_rows(state, state.memory.listener.?);
         },
+        .replicating => replicate.stop(state, index, cause),
         .open, .ending => {
             if (slot.connection) |connection| stop_running(state, connection, cause);
             lose_transaction(state, slot, cause);
@@ -149,8 +151,8 @@ fn stop_connection(state: *State, index: u8) void {
     if (slot.cancel == .none and slot.running_count > 0 and slot.connection.cancel_key() != null) slot.cancel = .wanted;
 }
 
-/// The program gets no more rows of a request that it stopped.
-fn drop_rows(state: *State, index: u8) void {
+/// The program gets no more events of a request that it stopped, but for the final one.
+pub fn drop_rows(state: *State, index: u8) void {
     const slot = state.connections.change(index);
     if (slot.paused_by) |request| if (state.memory.requests[request].stop != null) {
         slot.paused_by = null;
@@ -167,6 +169,7 @@ pub fn end_all(state: *State) void {
     for (state.memory.requests, 0..) |*slot, index| switch (slot.phase) {
         .free, .ended, .sent, .listening => {},
         .open, .ending => lose_transaction(state, slot, .closed),
+        .replicating => replicate.stop(state, @intCast(index), .closed),
         .queued => if (slot.waits_in == null) {
             leave_queue(state, slot);
             state.end_request(@intCast(index), .closed, .not_committed);

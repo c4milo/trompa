@@ -249,6 +249,7 @@ pub const Link = struct {
                     self.notifications += 1;
                 },
                 .notice => |*notice| try self.take_notice(notice),
+                .replicating, .change => return error.UnexpectedEvent,
                 .part_ended => |ended| try self.take_part_end(&ended),
                 .ended => |ended| try self.take_end(&ended),
                 .closed => |closed| {

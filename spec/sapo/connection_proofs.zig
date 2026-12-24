@@ -11,6 +11,8 @@ const progress_module = connection.progress;
 const Progress = progress_module.Progress;
 const Received = progress_module.Received;
 const Sent = progress_module.Sent;
+const Place = connection.replication_place.Place;
+const Server = connection.replication_place.Server;
 
 fn any_valid() Progress {
     const progress = sapo.any(Progress);
@@ -146,4 +148,48 @@ pub fn proof_a_stopped_copy_takes_no_data() void {
     const step = progress.receive(sapo.any(Received)) catch return;
     sapo.assert(step != .take_data, "no data goes out");
     sapo.assert(!progress.has_copied or progress.is_copying, "the server has no end of the data");
+}
+
+// How far a replication is. The proof takes any place that is valid and any one call, so it holds after any calls.
+
+/// The code compares positions and does nothing else with them. Sixteen of them give each order of the seven that a proof
+/// takes.
+fn any_position() core.Position {
+    return @enumFromInt(sapo.any(u4));
+}
+
+/// The program has confirmed no more than what came.
+fn is_valid_place(place: *const Place) bool {
+    return place.given.includes(place.confirmed);
+}
+
+fn change_place(place: *Place) void {
+    switch (sapo.any(enum { confirm, give, see, start })) {
+        .confirm => {
+            const position = any_position();
+            const came = place.given.includes(position);
+            sapo.assert(place.confirm(position) == came, "a program confirms what came, and nothing else");
+        },
+        .give => place.give(any_position()),
+        .see => place.see(any_position()),
+        .start => {
+            const server: Server = .{ .slot = any_position(), .end = any_position(), .shared = any_position() };
+            if (!place.can_start(&server)) return;
+            const from = place.start(&server);
+            sapo.assert(server.end.includes(from), "no session starts behind the log of its server");
+        },
+    }
+}
+
+pub fn proof_a_server_hears_only_what_the_program_stored() void {
+    var place: Place = .{ .is_first = sapo.any(bool), .confirmed = any_position(), .given = any_position(), .seen = any_position(), .said = any_position() };
+    sapo.assume(is_valid_place(&place));
+    const stored = place.confirmed;
+    change_place(&place);
+    sapo.assert(is_valid_place(&place), "the place stays valid");
+    sapo.assert(place.confirmed.includes(stored), "a program never takes back what it stored");
+    const said = place.say();
+    sapo.assert(said.includes(place.confirmed), "the server hears of each commit that the program stored");
+    sapo.assert(place.confirmed.includes(place.given) or said == place.confirmed, "a commit that is not stored holds the slot");
+    sapo.assert(place.said.includes(said), "the client knows what it said");
 }

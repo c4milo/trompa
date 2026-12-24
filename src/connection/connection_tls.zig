@@ -3,6 +3,8 @@ const assert = @import("std").debug.assert;
 const tls = @import("tls");
 const wire = @import("wire");
 const connection_module = @import("connection.zig");
+const limits = @import("limits.zig");
+const connection_replication = @import("connection_replication.zig");
 const send = @import("connection_send.zig");
 const Connection = connection_module.Connection;
 
@@ -12,6 +14,7 @@ pub fn begin(self: *Connection, session: *tls.Session, startup_bytes: usize) err
     assert(self.input.buffer.len > tls.limits.record_bytes_max + wire.constants.header_bytes);
     const least = @max(tls.sealed_bytes_max(startup_bytes), wire.constants.tls_request_bytes + tls.limits.flight_bytes_max);
     if (self.output.buffer.len < least) return error.NoSpaceLeft;
+    assert(self.replication == null or self.output.buffer.len >= tls.sealed_bytes_max(limits.replication_command_bytes_max));
     self.session = session;
     if (session.start == .direct) return start_handshake(self);
     var writer = self.output.writer().?;
@@ -95,6 +98,7 @@ pub fn end(self: *Connection, says_terminate: bool) []const u8 {
 
 fn write_terminate(self: *Connection) void {
     var writer = self.output.writer() orelse return;
+    if (self.replication) |replication| connection_replication.write_last_status(self, replication, &writer) catch return;
     wire.client.terminate(&writer) catch return;
     self.output.keep(&writer);
     _ = self.output.give() catch self.output.drop_waiting();

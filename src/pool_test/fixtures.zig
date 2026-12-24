@@ -5,6 +5,7 @@ const pool = @import("pool");
 const sim = @import("sim");
 const value = @import("value");
 const copy_fixtures = @import("copy_fixtures.zig");
+const replication_fixtures = @import("connection_test").replication_fixtures;
 const Answer = sim.Answer;
 const Statement = value.Statement;
 
@@ -205,6 +206,20 @@ pub const listening: pool.Options = .{
     .handshakes = 1,
 };
 
+/// A pool that replicates. It listens too, so that each connection which takes no request has its place.
+pub const replicating: pool.Options = .{
+    .statements = statements,
+    .connections = 1,
+    .listener = true,
+    .replicated = &.{ replication_fixtures.Items, replication_fixtures.Tags },
+    .requests = 6,
+    .request_bytes = 256,
+    .message_bytes = pool.limits.notification_bytes_max,
+    .output_bytes = 8192,
+    .token_bytes = token_bytes,
+    .handshakes = 1,
+};
+
 /// The channels of the tests. The second one needs its quotes.
 pub const channels = [_][]const u8{ "changes", "Jobs \"new\"", "third" };
 
@@ -229,6 +244,7 @@ pub const other_session: u32 = 99;
 pub const random: pool.Options = .{
     .statements = statements,
     .listener = true,
+    .replicated = &.{ replication_fixtures.Items, replication_fixtures.Tags },
     .connections = 3,
     .requests = 12,
     .request_bytes = 256,

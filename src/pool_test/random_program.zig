@@ -15,6 +15,7 @@ const Ledger = ledger_module.Ledger;
 const Host = @import("network.zig").Host;
 const Network = @import("network.zig").Network;
 const RandomPool = @import("random_pool.zig").RandomPool;
+const RandomReplication = @import("random_replication.zig").RandomReplication;
 const ThoroughPool = @import("random_pool.zig").ThoroughPool;
 const Request = ledger_module.Request;
 const RequestOptions = pool_module.RequestOptions;
@@ -36,6 +37,7 @@ pub const Program = struct {
     ledger: Ledger,
     log: LogCheck,
     source: Source,
+    replication: RandomReplication,
 
     /// With `is_thorough`, each turn of the pool looks at each connection.
     pub fn init(self: *Program, seed: u64, is_thorough: bool, trusted: *Trusted) !void {
@@ -44,10 +46,12 @@ pub const Program = struct {
         self.ledger = .{};
         self.log = .{};
         self.source = .{};
+        self.replication = .{};
         self.counter = .{};
         self.thorough = .{ .pool = &self.pool };
         self.network.init(if (is_thorough) .of(ThoroughPool, &self.thorough) else .of(RandomPool, &self.pool), fixtures.answers);
         self.network.draw = .init(seed +% std.math.maxInt(u32));
+        RandomReplication.serve(&self.network.database.log);
         self.network.watcher = .{ .context = self, .on_cancel = on_cancel };
         self.draw_faults();
         self.draw_config();
@@ -378,6 +382,11 @@ pub const Program = struct {
                 try self.source.take_wanted(&self.log, at_ns);
                 continue;
             }
+            if (event.handle == self.replication.handle) {
+                self.ledger.note(&event, at_ns);
+                try self.replication.take(&event, &self.network.database.log, at_ns);
+                continue;
+            }
             try self.ledger.take(&event, &self.network.database, at_ns);
             if (event.kind == .copy_writable) try self.give_data(event.handle, event.kind.copy_writable);
         }
@@ -413,6 +422,11 @@ pub const Program = struct {
         return status.idle == sizes.connections and status.replicas.idle == replicas_max;
     }
 
+    fn is_settled(self: *Program) bool {
+        const database = &self.network.database;
+        return self.ledger.is_settled(database) and self.replication.is_settled(&database.log) and self.is_healed();
+    }
+
     /// Runs until each request has ended and each connection is idle.
     pub fn settle(self: *Program) !void {
         const until_ns = self.now() + limits.settle_ns_max;
@@ -420,9 +434,10 @@ pub const Program = struct {
         for (0..limits.rounds_max) |_| {
             try self.take_events();
             try self.source.answer(&self.pool, &self.log);
+            try self.replication.confirm(&self.pool);
             self.ask_for_more();
             self.network.is_quiet = false;
-            if (self.ledger.is_settled(&self.network.database) and self.is_healed()) return;
+            if (self.is_settled()) return;
             if (self.now() == until_ns) return error.NeverSettled;
             _ = try self.network.step(until_ns);
         }
@@ -445,6 +460,8 @@ pub const Program = struct {
     /// Nothing is left of the pool but the transactions that the program did not end.
     pub fn check(self: *Program) !void {
         try self.ledger.check(&self.network.database, self.config.cancel_wait_ns);
+        try self.replication.check(&self.network.database.log);
+        try testing.expectEqual(.none, self.replication.handle);
         var open: usize = 0;
         for (self.ledger.all_transactions()) |*transaction| open += @intFromBool(transaction.state == .open);
         for (self.pool.state().memory.requests) |*slot| {

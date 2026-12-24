@@ -35,6 +35,7 @@ fn count_connections(state: *const State) replica_choice.Counts {
             counts.held[slot.endpoint] += 1;
             counts.starting[slot.endpoint] += @intFromBool(slot.is_starting());
         },
+        .replication => {},
     };
     return counts;
 }

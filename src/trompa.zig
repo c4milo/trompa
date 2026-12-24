@@ -17,6 +17,8 @@ pub const SqlState = core.SqlState;
 pub const Statement = value.Statement;
 pub const Load = value.Load;
 pub const Notify = value.Notify;
+pub const Replicated = value.Replicated;
+pub const MaybeUnchanged = value.MaybeUnchanged;
 pub const Value = value.Value;
 pub const Array = value.Array;
 pub const Bytes = value.Bytes;
@@ -67,11 +69,13 @@ pub const RequestOptions = pool.RequestOptions;
 pub const BeginOptions = pool.BeginOptions;
 pub const CopyOptions = pool.CopyOptions;
 pub const ListenOptions = pool.ListenOptions;
+pub const ReplicateOptions = pool.ReplicateOptions;
 pub const Flow = pool.Flow;
 pub const Position = pool.Position;
 pub const ServerRole = pool.ServerRole;
 pub const SubmitError = pool.SubmitError;
 pub const ListenError = pool.ListenError;
+pub const ReplicateError = pool.ReplicateError;
 pub const Handle = pool.Handle;
 pub const Transaction = pool.Transaction;
 pub const Event = pool.Event;
@@ -87,8 +91,11 @@ pub const CopyWriter = pool.CopyWriter;
 pub const CopyWriterError = pool.CopyWriterError;
 pub const CopyReader = pool.CopyReader;
 pub const Notification = pool.Notification;
+pub const Change = pool.Change;
+pub const ChangeError = pool.ChangeError;
 pub const Status = pool.Status;
 pub const ReplicaStatus = pool.ReplicaStatus;
+pub const ReplicationStatus = pool.ReplicationStatus;
 pub const ConnectCause = pool.ConnectCause;
 pub const ConnectFailure = pool.ConnectFailure;
 
@@ -106,7 +113,7 @@ comptime {
 
 test "the root exports each name of docs/design.md §4 that a step has built, and nothing else" {
     const expected = [_][]const u8{
-        "Cause", "Outcome", "ServerError", "SqlState", "Statement", "Load", "Notify", "Value", "Array", "Bytes", "CalendarDay", "Date", "Inet", "Interval", "Json", "Jsonb", "LocalTimestamp", "Numeric", "Time", "Timestamp", "Uuid", "Pool", "PoolOptions", "Config", "ConnectionUrl", "Endpoint", "UnixSocket", "Address", "Auth", "TokenForm", "Tls", "InitError", "PasswordError", "TokenError", "tls", "stored_password", "RequestOptions", "BeginOptions", "CopyOptions", "ListenOptions", "Flow", "Position", "ServerRole", "SubmitError", "ListenError", "Handle", "Transaction", "Event", "Done", "Failure", "Span", "LogEntry", "EndCause", "Severity", "Rows", "RowsError", "CopyWriter", "CopyWriterError", "CopyReader", "Notification", "Status", "ReplicaStatus", "ConnectCause", "ConnectFailure", "Now", "Operation", "OperationId", "Result",
+        "Cause", "Outcome", "ServerError", "SqlState", "Statement", "Load", "Notify", "Replicated", "MaybeUnchanged", "Value", "Array", "Bytes", "CalendarDay", "Date", "Inet", "Interval", "Json", "Jsonb", "LocalTimestamp", "Numeric", "Time", "Timestamp", "Uuid", "Pool", "PoolOptions", "Config", "ConnectionUrl", "Endpoint", "UnixSocket", "Address", "Auth", "TokenForm", "Tls", "InitError", "PasswordError", "TokenError", "tls", "stored_password", "RequestOptions", "BeginOptions", "CopyOptions", "ListenOptions", "ReplicateOptions", "Flow", "Position", "ServerRole", "SubmitError", "ListenError", "ReplicateError", "Handle", "Transaction", "Event", "Done", "Failure", "Span", "LogEntry", "EndCause", "Severity", "Rows", "RowsError", "CopyWriter", "CopyWriterError", "CopyReader", "Notification", "Change", "ChangeError", "Status", "ReplicaStatus", "ReplicationStatus", "ConnectCause", "ConnectFailure", "Now", "Operation", "OperationId", "Result",
     };
     const declarations = @typeInfo(@This()).@"struct".decls;
     try std.testing.expectEqual(expected.len, declarations.len);

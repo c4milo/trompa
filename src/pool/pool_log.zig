@@ -59,6 +59,7 @@ fn retry_wait(state: *const State, slot: *const ConnectionSlot) u64 {
     const retry_at_ns = switch (slot.role) {
         .primary => state.reconnect.retry_at_ns,
         .replica => state.replicas.endpoints[slot.endpoint].retry_at_ns,
+        .replication => state.replicator.reconnect.retry_at_ns,
     };
     return retry_at_ns -| state.now.monotonic_ns;
 }
@@ -71,7 +72,7 @@ fn end_cause(state: *const State, slot: *const ConnectionSlot, cause: connection
         .tls => .tls,
         .encoding, .unusable => .unusable,
         .deadline => if (slot.is_probe_lost) .no_answer else .timeout,
-        .closed => if (state.is_closing) .closed else if (slot.is_retired) .retired else .age,
+        .closed => if (state.is_closing or slot.role == .replication) .closed else if (slot.is_retired) .retired else .age,
         // They end a session before it starts.
         .authentication, .version, .tls_refused => unreachable,
     };
@@ -91,10 +92,14 @@ pub fn on_notice(state: *State, index: u8, notice: *const connection_module.Noti
     add(state, index, .{ .notice = notice.severity }, .init(notice.state, notice.message));
 }
 
+pub fn on_replication_late(state: *State, index: u8, kept_bytes: u64, limit_bytes: u64) void {
+    add(state, index, .{ .replication_late = .{ .kept_bytes = kept_bytes, .limit_bytes = limit_bytes } }, null);
+}
+
 /// A connection has the request.
 pub fn on_sent(state: *const State, index: u8, request: *RequestSlot) void {
     const span = &request.span;
-    // A LISTEN goes out again after each reconnect.
+    // A LISTEN and a replication go out again after each reconnect.
     if (span.sent_ns == null) span.sent_ns = state.now.monotonic_ns;
     const slot = state.connections.get(index);
     span.endpoint = slot.endpoint;

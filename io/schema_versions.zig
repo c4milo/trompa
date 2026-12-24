@@ -121,8 +121,8 @@ fn take_event(state: *State, client: anytype, texts: *const Texts, event: *const
         },
         .done => return take_done(state, client, texts),
         .failed => |*failure| return take_failure(state, client, texts, failure),
-        // They are events of a COPY, of a channel and of no request.
-        .copy_writable, .copy_data, .listening, .notification, .credential_wanted => unreachable,
+        // They are events of a COPY, of a channel, of a replication and of no request.
+        .copy_writable, .copy_data, .listening, .notification, .replicating, .change, .credential_wanted => unreachable,
     }
 }
 

@@ -19,6 +19,19 @@ pub const connection_age_ns_default: u64 = 30 * 60 * nanoseconds_per_second;
 pub const backoff_ns_min_default: u64 = nanoseconds_per_second / 10;
 pub const backoff_ns_max_default: u64 = 10 * nanoseconds_per_second;
 
+/// How often the pool tells the server of a replication how far the program is. This keeps a slot whose tables are quiet from
+/// holding back the log.
+pub const replication_status_ns: u64 = 10 * nanoseconds_per_second;
+/// The server can say nothing while it reads a long transaction of other tables. PostgreSQL's own `wal_receiver_timeout` has
+/// the same default.
+pub const replication_silence_ns_default: u64 = 60 * nanoseconds_per_second;
+/// The log has an entry when a slot keeps more than one part in so many of what the server allows.
+pub const replication_late_divisor: u64 = 2;
+
+pub const microseconds_per_second: i64 = 1_000_000;
+/// The clock of PostgreSQL starts on 2000-01-01.
+pub const unix_seconds_of_2000: i64 = 946_684_800;
+
 /// The time of a session that no server hears of. stdx refuses zero, which a program without a clock gives.
 pub const unix_seconds_unread: u64 = 1;
 

@@ -10,6 +10,7 @@ const limits = @import("limits.zig");
 const listen = @import("pool_listen.zig");
 const pool_log = @import("pool_log.zig");
 const position = @import("pool_position.zig");
+const replicate = @import("pool_replicate.zig");
 const request_slot = @import("request_slot.zig");
 const stop = @import("pool_stop.zig");
 const ConnectionSlot = connection_slot.ConnectionSlot;
@@ -47,6 +48,8 @@ fn serve(state: *State, index: u8) void {
         serve_transaction(state, index, slot, owner);
     } else if (slot.is_available()) {
         if (state.is_listener(index)) listen.serve(state, slot) else give_work(state, index, slot);
+    } else if (slot.own == .replication) {
+        slot.connection.send_confirmed();
     }
 }
 
@@ -55,7 +58,8 @@ fn give_work(state: *State, index: u8, slot: *ConnectionSlot) void {
     const now_ns = state.now.monotonic_ns;
     slot.is_retired = slot.is_retired or connect.is_promoted(slot);
     if (slot.is_retired or now_ns >= slot.retire_at_ns) return slot.close(.closed, now_ns);
-    const request = state.queue_of(slot.role).pop(state.memory.requests) orelse return probe_idle(state, slot);
+    const role: event_module.ServerRole = if (slot.role == .replica) .replica else .primary;
+    const request = state.queue_of(role).pop(state.memory.requests) orelse return probe_idle(state, slot);
     const next = &state.memory.requests[request];
     next.connection = index;
     if (next.is_transaction()) {
@@ -183,6 +187,8 @@ fn on_event(state: *State, index: u8, slot: *ConnectionSlot, event: *const conne
         .copy_data => |*reader| on_copy_data(state, index, slot, reader),
         .notification => |*notification| listen.on_notification(state, slot, notification),
         .notice => |*notice| pool_log.on_notice(state, index, notice),
+        .replicating => replicate.on_replicating(state, index),
+        .change => |change| replicate.on_change(state, index, change),
         .part_ended => |*ended| on_part_ended(state, index, slot, ended),
         .ended => |*ended| on_ended(state, index, slot, ended),
         .closed => |*closed| connect.on_closed(state, index, closed),
@@ -216,7 +222,7 @@ fn on_rows(state: *State, index: u8, slot: *ConnectionSlot, rows: *const connect
 /// Keeps an event of a request that goes on until the program takes it.
 pub fn stash_event(state: *State, index: u8, request: Index, kind: Event.Kind) void {
     const running = &state.memory.requests[request];
-    assert((running.phase == .sent or running.phase == .listening));
+    assert(running.phase == .sent or running.phase == .listening or running.phase == .replicating);
     pool_log.on_answer(state, running);
     state.connections.stash(index, &.{ .request = request, .is_final = false, .order = state.next_order(), .event = .{ .handle = @enumFromInt(running.id), .token = running.token, .kind = kind } });
 }
@@ -252,7 +258,7 @@ fn on_part_ended(state: *State, index: u8, slot: *ConnectionSlot, ended: *const 
 /// Keeps the final event of a request until the program takes it.
 pub fn give_end(state: *State, index: u8, request: Index, kind: Event.Kind) void {
     const ended = &state.memory.requests[request];
-    assert(ended.phase == .sent);
+    assert(ended.phase == .sent or ended.phase == .replicating);
     ended.phase = .ended;
     pool_log.on_request_ended(state, ended, if (kind == .done) kind.done.rows_affected else 0);
     state.connections.stash(index, &.{ .request = request, .is_final = true, .order = state.next_order(), .event = .{ .handle = @enumFromInt(ended.id), .token = ended.token, .kind = kind } });
@@ -269,6 +275,8 @@ fn on_ended(state: *State, index: u8, slot: *ConnectionSlot, ended: *const conne
             .probe => {},
             .rollback => slot.owes_rollback = false,
             .command => listen.on_ended(state, slot, ended),
+            // It has no end but that of its session.
+            .replication => unreachable,
         }
         slot.end_wait();
     } else if (slot.running_count > 0) {
@@ -353,6 +361,8 @@ fn cause_of(request: *const RequestSlot, cause: core.Cause, ended: *const connec
         .server => if (ended.server.?.sqlstate == .query_canceled) reason else cause,
         .connection, .deadline, .transaction_aborted => reason,
         .canceled, .type_mismatch, .row_too_large, .transaction_left_open, .copy, .protocol, .closed => cause,
+        // They end a replication, and never a request.
+        .unlisted_table, .no_publication, .unlimited_log, .slot_lost => unreachable,
     };
 }
 

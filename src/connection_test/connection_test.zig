@@ -4,6 +4,8 @@ const value = @import("value");
 
 /// The fuzzer runs more of its seeds.
 pub const random = @import("connection_random_test.zig");
+/// The tests of a pool have the same tables and the same program.
+pub const replication_fixtures = @import("replication_fixtures.zig");
 
 comptime {
     // This runs the comptime block of `value`, which the C of stdx needs.
@@ -21,5 +23,6 @@ test {
     _ = @import("connection_cancel_test.zig");
     _ = @import("connection_listen_test.zig");
     _ = @import("connection_notice_test.zig");
+    _ = @import("connection_replication_test.zig");
     _ = random;
 }

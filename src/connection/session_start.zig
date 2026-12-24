@@ -65,6 +65,8 @@ pub const Options = struct {
     application_name: []const u8 = "",
     /// The server ends a statement that takes longer. Zero sets no limit.
     statement_timeout_ms: u32 = 0,
+    /// Whether the session is for a replication. The server then takes its commands beside SQL.
+    replicates: bool = false,
     /// The oldest version of the protocol that the session accepts.
     protocol_min: u32 = wire.constants.protocol_3_0,
 };
@@ -181,8 +183,10 @@ pub const SessionStart = struct {
             .{ .name = "client_encoding", .value = "UTF8" },
             .{ .name = "application_name", .value = options.application_name },
             .{ .name = "statement_timeout", .value = timeout },
+            // libpqrcv_connect in libpqwalreceiver.c. It is the last one, so that another session sends the others alone.
+            .{ .name = "replication", .value = "database" },
         };
-        return wire.client.startup(writer, self.version, &settings);
+        return wire.client.startup(writer, self.version, settings[0 .. settings.len - @intFromBool(!options.replicates)]);
     }
 
     /// Writes the startup message or the next one of the login, when it waits.
