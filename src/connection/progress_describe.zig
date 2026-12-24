@@ -25,7 +25,7 @@ pub fn start_of(self: *const Progress, part: u8) Expects {
 /// The server has described the types that a statement names. The statement comes next, or the columns of a load.
 pub fn on_names(self: *Progress, are_right: bool) Step {
     assert(self.expects == .names_columns);
-    self.are_names_right = are_right;
+    self.are_names_right = self.are_names_right and are_right;
     self.expects = if (self.copy == .load) .parse else .close;
     return .go_on;
 }

@@ -97,6 +97,10 @@ pub const Declared = enum(u8) {
     select_less,
     select_address,
     select_changed_address,
+    select_retyped_address,
+    select_shorter_address,
+    select_longer_address,
+    select_asking_address,
     select_missing_address,
     select_other_address,
 };

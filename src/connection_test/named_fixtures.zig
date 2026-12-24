@@ -28,12 +28,19 @@ fn Address(comptime name: []const u8) type {
 }
 
 fn Select(comptime name: []const u8) type {
-    return value.Statement("SELECT " ++ name ++ " WHERE feeling = $1", struct { feeling: Mood }, struct { address: Address(name), feelings: ?value.Array(Mood) });
+    return value.Statement("SELECT " ++ name ++ " WHERE feeling = $1", struct { feeling: Mood }, struct { feelings: ?value.Array(Mood), address: Address(name) });
 }
 
 const SelectAddress = Select("address");
 /// In the database, its attributes have their names in the other order.
 const SelectChanged = Select("changed_address");
+/// In the database, one of its attributes has another type.
+const SelectRetyped = Select("retyped_address");
+/// In the database, it has one attribute less, and one more.
+const SelectShorter = Select("shorter_address");
+const SelectLonger = Select("longer_address");
+/// The server says that the query with the names has a parameter.
+const SelectAsking = Select("asking_address");
 const SelectMissing = Select("missing_address");
 /// The column of the statement has another type than the one of the name.
 const SelectOther = Select("other_address");
@@ -41,7 +48,7 @@ pub const LoadMoods = value.Load("moods", struct { id: i64, name: ?Mood });
 const LoadOther = value.Load("other_moods", struct { id: i64, name: ?Mood });
 
 /// In the order of the last places of `fixtures.Declared`.
-pub const statements = [_]value.Description{ SelectAddress.description, SelectChanged.description, SelectMissing.description, SelectOther.description };
+pub const statements = [_]value.Description{ SelectAddress.description, SelectChanged.description, SelectRetyped.description, SelectShorter.description, SelectLonger.description, SelectAsking.description, SelectMissing.description, SelectOther.description };
 
 const int8_id: u32 = 20;
 const text_id: u32 = 25;
@@ -50,19 +57,22 @@ const mood_array_id: u32 = mood_id - 1;
 const address_id: u32 = 24_766;
 const other_id: u32 = 24_800;
 
-const mood_name: Column = .{ .name = "mood", .type_id = mood_id };
-const mood_array_name: Column = .{ .name = "mood", .type_id = mood_array_id };
-const address_name: Column = .{ .name = "address", .type_id = address_id };
-const names = [_]Column{ mood_name, address_name, .{ .name = "street", .type_id = text_id }, .{ .name = "feeling", .type_id = mood_id }, mood_array_name };
-const changed_names = [_]Column{ mood_name, address_name, .{ .name = "feeling", .type_id = text_id }, .{ .name = "street", .type_id = mood_id }, mood_array_name };
-const columns = [_]Column{ .{ .name = "address", .type_id = address_id }, .{ .name = "feelings", .type_id = mood_array_id } };
-const other_columns = [_]Column{ .{ .name = "address", .type_id = other_id }, columns[1] };
+const street: Column = .{ .name = "street", .type_id = text_id };
+const feeling: Column = .{ .name = "feeling", .type_id = mood_id };
+const first_names = [_]Column{ .{ .name = "mood", .type_id = mood_id }, .{ .name = "mood", .type_id = mood_array_id }, .{ .name = "address", .type_id = address_id } };
+const names = first_names ++ [_]Column{ street, feeling };
+const changed_names = first_names ++ [_]Column{ .{ .name = "feeling", .type_id = text_id }, .{ .name = "street", .type_id = mood_id } };
+const retyped_names = first_names ++ [_]Column{ street, .{ .name = "feeling", .type_id = text_id } };
+const shorter_names = first_names ++ [_]Column{street};
+const longer_names = names ++ [_]Column{.{ .name = "number", .type_id = int8_id }};
+const columns = [_]Column{ .{ .name = "feelings", .type_id = mood_array_id }, .{ .name = "address", .type_id = address_id } };
+const other_columns = [_]Column{ columns[0], .{ .name = "address", .type_id = other_id } };
 const address = "\x00\x00\x00\x02\x00\x00\x00\x19\x00\x00\x00\x01a\x00\x00\x60\xb4\x00\x00\x00\x02ok";
 const load_columns = [_]Column{ .{ .name = "id", .type_id = int8_id }, .{ .name = "name", .type_id = mood_id } };
 const other_load_columns = [_]Column{ load_columns[0], .{ .name = "name", .type_id = other_id } };
 
 fn select(comptime S: type, comptime own_columns: []const Column) Answer {
-    return .{ .sql = S.description.sql, .parameter_type_ids = &.{mood_id}, .columns = own_columns, .rows = &.{&.{ address, null }}, .tag = "SELECT 1" };
+    return .{ .sql = S.description.sql, .parameter_type_ids = &.{mood_id}, .columns = own_columns, .rows = &.{&.{ null, address }}, .tag = "SELECT 1" };
 }
 
 pub const answers = [_]Answer{
@@ -70,11 +80,19 @@ pub const answers = [_]Answer{
     select(SelectAddress, &columns),
     .{ .sql = SelectChanged.description.names_sql, .columns = &changed_names },
     select(SelectChanged, &columns),
+    .{ .sql = SelectRetyped.description.names_sql, .columns = &retyped_names },
+    select(SelectRetyped, &columns),
+    .{ .sql = SelectShorter.description.names_sql, .columns = &shorter_names },
+    select(SelectShorter, &columns),
+    .{ .sql = SelectLonger.description.names_sql, .columns = &longer_names },
+    select(SelectLonger, &columns),
+    .{ .sql = SelectAsking.description.names_sql, .parameter_type_ids = &.{mood_id}, .columns = &names },
+    select(SelectAsking, &columns),
     .{ .sql = SelectMissing.description.names_sql, .failure = .{ .stage = .parse, .report = .{ .code = "42704", .message = "type \"missing_address\" does not exist" } } },
     select(SelectMissing, &columns),
     .{ .sql = SelectOther.description.names_sql, .columns = &names },
     select(SelectOther, &other_columns),
-    .{ .sql = LoadMoods.check.names_sql, .columns = &.{mood_name} },
+    .{ .sql = LoadMoods.check.names_sql, .columns = first_names[0..1] },
     .{ .sql = LoadMoods.check.sql, .columns = &load_columns },
     .{ .sql = LoadMoods.sql, .copy = .from_client, .columns = &load_columns, .writes = true },
     .{ .sql = LoadOther.check.sql, .columns = &other_load_columns },
@@ -99,7 +117,13 @@ pub const scenarios = [_]Scenario{
     },
     .{
         .name = "statements whose types in the database are not those of the program",
-        .requests = &.{ alone(&.{declared(.select_changed_address)}), alone(&.{declared(.select_changed_address)}), alone(&.{declared(.select_other_address)}), insert_b },
+        .requests = &.{ alone(&.{declared(.select_changed_address)}), alone(&.{declared(.select_changed_address)}), alone(&.{declared(.select_retyped_address)}), alone(&.{declared(.select_other_address)}), insert_b },
+        .output_bytes_least = limits.named_statement_bytes_max,
+        .expected = &.{ mismatched, mismatched, mismatched, mismatched, inserted },
+    },
+    .{
+        .name = "statements for whose names the server says less or more than there is",
+        .requests = &.{ alone(&.{declared(.select_shorter_address)}), alone(&.{declared(.select_longer_address)}), alone(&.{declared(.select_asking_address)}), insert_b },
         .output_bytes_least = limits.named_statement_bytes_max,
         .expected = &.{ mismatched, mismatched, mismatched, inserted },
     },

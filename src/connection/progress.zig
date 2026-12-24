@@ -286,7 +286,10 @@ pub const Progress = struct {
             },
             .bind_complete => return if (self.expects == .begin_bind) self.follow(.begin_bind, .begin_complete) else self.follow(.bind, .result),
             .parameters => |are_right| {
-                if (self.expects == .names_parameters) return self.follow(.names_parameters, .names_columns);
+                if (self.expects == .names_parameters) {
+                    self.are_names_right = are_right;
+                    return self.follow(.names_parameters, .names_columns);
+                }
                 self.are_parameters_right = are_right;
                 return self.follow(.parameters, .columns);
             },

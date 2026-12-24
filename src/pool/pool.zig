@@ -335,9 +335,7 @@ pub fn Pool(comptime options: Options) type {
 }
 
 fn check_load(comptime output_bytes: usize, comptime S: type) void {
-    const sql_bytes = @max(S.sql.len, S.check.sql.len + S.check.names_sql.len);
-    const least = options_module.output_bytes_least(sql_bytes + connection.limits.statement_overhead_bytes_max);
-    if (output_bytes < least) @compileError("trompa: `output_bytes` is too small for this load");
+    if (output_bytes < options_module.load_output_bytes(S)) @compileError("trompa: `output_bytes` is too small for this load");
 }
 
 /// The place of a statement in `Options.statements`.

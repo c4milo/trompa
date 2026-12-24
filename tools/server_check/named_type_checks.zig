@@ -23,12 +23,12 @@ pub const checks = [_]request_checks.Check{
 pub const Extension = enum { hstore, vector };
 
 const types_sql =
-    \\CREATE SCHEMA shop;
+    \\CREATE SCHEMA town;
     \\CREATE TYPE opinion AS ENUM ('good', 'so so');
     \\CREATE DOMAIN email AS text CHECK (VALUE LIKE '%@%');
-    \\CREATE TYPE shop.address AS (street text, zip int4, mail email);
-    \\CREATE TYPE shop.person AS (name varchar(20), home shop.address, opinion opinion, "at" point);
-    \\CREATE TABLE visitor (id int8, person shop.person, opinion opinion, visits date[]);
+    \\CREATE TYPE town.address AS (street text, zip int4, mail email);
+    \\CREATE TYPE town.person AS (name varchar(20), home town.address, opinion opinion, "at" point);
+    \\CREATE TABLE visitor (id int8, person town.person, opinion opinion, visits date[]);
 ;
 
 const Opinion = enum {
@@ -40,7 +40,7 @@ const Address = struct {
     street: []const u8,
     zip: ?i32,
     mail: ?[]const u8,
-    pub const postgres_type = "shop.address";
+    pub const postgres_type = "town.address";
 };
 /// A type that the program reads and writes itself.
 const Point = struct {
@@ -65,7 +65,7 @@ const Person = struct {
     home: ?Address,
     opinion: ?Opinion,
     at: ?Point,
-    pub const postgres_type = "shop.person";
+    pub const postgres_type = "town.person";
 };
 const uses: usize = 2;
 const day: trompa.Date = .{ .unix_days = 20_810 };
@@ -128,7 +128,7 @@ const others_sql =
     \\CREATE TYPE longer AS (first int8, second text, third text);
 ;
 
-const Distance = trompa.Statement("SELECT $1 <-> '[1,2]' AS value", struct { to: trompa.Vector }, struct { value: f64 });
+const Distance = trompa.Statement("SELECT $1 <-> '[1,2]'::vector AS value", struct { to: trompa.Vector }, struct { value: f64 });
 
 const pairs = .{
     PairOf(Opinion), PairOf(Address), PairOf(Person), PairOf(Point), PairOf(HardwareAddress), PairOf(trompa.Hstore), PairOf(trompa.Vector), PairOf(trompa.HalfVector),
