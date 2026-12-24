@@ -33,7 +33,7 @@ THROUGHPUT_PANELS = {"one": ("one", False), "batch": ("batch", False), "many": (
 LATENCY_PANELS = {"one": ("one", False), "many": ("many", False), "one_tls": ("one", True)}
 
 # It goes up when a part is measured in another way. The chart of a release then marks no change of that part.
-METHOD = {"throughput": 1, "latency": 2}
+METHOD = {"throughput": 2, "latency": 3}
 
 # The rows of one load of the work `copy`.
 COPY_ROWS = 1000

@@ -40,7 +40,7 @@ jobs:
           sudo apt-get install -y -q postgresql-18 libpq-dev
       - name: Build
         env:
-          TREES: 0-now=HEAD
+          TREES: 0-old=46ba958 1-new=HEAD 2-stamp=HEAD+stamp:1
         run: |
           lscpu | grep "Model name\|L1\|L2"; uname -r
           mkdir -p out
@@ -50,20 +50,19 @@ jobs:
       - name: Install the Zig of pg.zig
         run: |
           name="zig-aarch64-linux-$PG_ZIG_VERSION"
-          curl -fsSL --retry 5 --retry-all-errors "https://ziglang.org/download/$PG_ZIG_VERSION/$name.tar.xz" -o "$RUNNER_TEMP/zig.tar.xz"
+          curl -fsSL --retry 8 --retry-all-errors "https://ziglang.org/download/$PG_ZIG_VERSION/$name.tar.xz" -o "$RUNNER_TEMP/zig.tar.xz"
           echo "$PG_ZIG_SHA256  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
           tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
           echo "PG_ZIG_ZIG=$RUNNER_TEMP/$name/zig" >> "$GITHUB_ENV"
       - name: Measure the latency
         run: |
           cc -O2 -o out/serve bench/lab/serve.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq -lpthread
-          mkdir -p zig-out/competitors/bin; cp out/0-now/bin/* zig-out/competitors/bin/
+          mkdir -p zig-out/competitors/bin; cp out/1-new/bin/* zig-out/competitors/bin/
           here="$PWD/out"
           (cd bench/competitors/pg_zig && "$PG_ZIG_ZIG" build --prefix "$here/pgzig")
           echo "== addresses"; cat /etc/hosts; getent ahosts localhost; lsmod | grep -E "conntrack|nf_|iptable|nft" || true
           sudo iptables -S; sudo iptables -t nat -S; sudo ip6tables -S; sudo ip6tables -t nat -S
           (for _ in $(seq 60); do sleep 1; ss -tnp | grep _client | awk '{print $5, $6}' | sort | uniq -c; done | sort | uniq -c | sort -rn | head -40 > seen.txt) &
-          python3 bench/lab/address.py /usr/lib/postgresql/18/bin 7 "trompa-4=$here/0-now/bin/trompa_client" "trompa-6=env,PGHOSTADDR=::1,$here/0-now/bin/trompa_client" \
-            "libpq-4=$here/libpq_client" "libpq-6=env,PGHOSTADDR=::1,$here/libpq_client" \
-            "pg.zig=$here/pgzig/bin/pg_zig_client" "pg.zig-4=env,PGHOST=127.0.0.1,$here/pgzig/bin/pg_zig_client" "pg.zig-6=env,PGHOST=ip6-localhost,$here/pgzig/bin/pg_zig_client"
+          python3 bench/lab/latency.py /usr/lib/postgresql/18/bin 7 "old=$here/0-old/bin/trompa_client" "new=$here/1-new/bin/trompa_client" "stamp=$here/2-stamp/bin/trompa_client" \
+            "libpq=$here/libpq_client" "pg.zig=$here/pgzig/bin/pg_zig_client" "raw-thread=env,RAW=t,$here/serve" "raw-ring=env,RAW=u,$here/serve"
           cat seen.txt

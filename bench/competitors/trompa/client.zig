@@ -294,58 +294,40 @@ const Server = struct {
     client: *Client,
     descriptor: rotor.Descriptor,
     input: [limits.requests_max]Message,
-    output: [2 * limits.requests_max]Message,
-    /// The answers in `output`, of which the loop sends the first `sending`.
-    waiting: usize,
-    sending: usize,
     has_ended: bool,
 
-    const Kind = enum(u64) { receive = 1, send = 2 };
+    const receive_token: u64 = 1;
 
     fn run(self: *Server, client: *Client, descriptor: rotor.Descriptor) !void {
-        self.* = .{ .client = client, .descriptor = descriptor, .input = undefined, .output = undefined, .waiting = 1, .sending = 0, .has_ended = false };
+        self.* = .{ .client = client, .descriptor = descriptor, .input = undefined, .has_ended = false };
         // The first message says that the program is ready.
-        self.output[0] = .{ .sequence = 0, .key = 0 };
+        self.answer(&.{ .sequence = 0, .key = 0 });
         try self.receive();
         // The load generator ends the program: it closes its end.
         while (!self.has_ended) {
-            while (try client.take()) |answer| {
-                self.output[self.waiting] = answer;
-                self.waiting += 1;
-            }
-            try self.send();
+            while (try client.take()) |message| self.answer(&message);
             for (try client.tick()) |event| if (!client.inner.apply(event)) try self.apply(event);
         }
     }
 
     fn receive(self: *Server) !void {
-        const operation: rotor.Operation = .receive(@intFromEnum(Kind.receive), self.descriptor, std.mem.sliceAsBytes(&self.input));
+        const operation: rotor.Operation = .receive(receive_token, self.descriptor, std.mem.sliceAsBytes(&self.input));
         if (self.client.loop.submit(&.{operation}, &.{}) != 1) return error.LoopFull;
     }
 
-    fn send(self: *Server) !void {
-        if (self.sending > 0 or self.waiting == 0) return;
-        self.sending = self.waiting;
-        const operation: rotor.Operation = .send(@intFromEnum(Kind.send), self.descriptor, std.mem.sliceAsBytes(self.output[0..self.sending]));
-        if (self.client.loop.submit(&.{operation}, &.{}) != 1) return error.LoopFull;
+    /// Writes at once, as each of the other programs does.
+    fn answer(self: *Server, message: *const Message) void {
+        const count = std.posix.system.write(self.descriptor, std.mem.asBytes(message), @sizeOf(Message));
+        if (count != @sizeOf(Message)) self.has_ended = true;
     }
 
     fn apply(self: *Server, event: rotor.Event) !void {
+        assert(event.user_data == receive_token);
         const bytes: usize = @intCast(try event.outcome());
         assert(bytes % @sizeOf(Message) == 0);
         const count = bytes / @sizeOf(Message);
-        switch (@as(Kind, @enumFromInt(event.user_data))) {
-            .send => {
-                assert(count == self.sending);
-                self.waiting -= count;
-                self.sending = 0;
-                @memmove(self.output[0..self.waiting], self.output[count..][0..self.waiting]);
-            },
-            .receive => {
-                self.has_ended = count == 0;
-                for (self.input[0..count]) |request| try self.client.submit(request.sequence, request.key);
-                if (!self.has_ended) try self.receive();
-            },
-        }
+        self.has_ended = count == 0;
+        for (self.input[0..count]) |request| try self.client.submit(request.sequence, request.key);
+        if (!self.has_ended) try self.receive();
     }
 };
