@@ -19,48 +19,25 @@ env:
 
 jobs:
   measure:
-    name: clients, machine ${{ matrix.machine }}
-    runs-on: ${{ matrix.machine == 5 && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        machine: [1, 2, 3, 4]
+    name: PgBouncer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - uses: ./.github/actions/zig
-      - name: Install PostgreSQL 18 and libpq
+      - name: Install PostgreSQL 18 and PgBouncer
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q postgresql-common
           echo 'create_main_cluster = false' | sudo tee /etc/postgresql-common/createcluster.conf
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y -q postgresql-18 libpq-dev
+          sudo apt-get install -y -q postgresql-18 pgbouncer
+          sudo systemctl stop pgbouncer || true
       - name: Build
-        env:
-          TREES: 0-new=ff3f8b6
         run: |
-          lscpu | grep "Model name\|L1\|L2"; uname -r
-          mkdir -p out
-          bash bench/lab/trees.sh $TREES
-          cc -O2 -o out/libpq_client bench/competitors/libpq/client.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
-      - name: Measure
-        run: |
-          cc -O2 -o out/raw bench/lab/raw.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
-          export RAW_SQL='SELECT id, email, name, is_active, created_at FROM bench_users WHERE id = $1'
-          export MANY_SQL='SELECT id, email, name, is_active, created_at FROM bench_users WHERE id >= $1 ORDER BY id LIMIT 100'
-          names=()
-          add() { # <name> <RAW> <RAW_CODE> <RAW_CODE_RUN> <RAW_DATA>
-            printf '#!/bin/sh\nRAW=%s RAW_CODE=%s RAW_CODE_RUN=%s RAW_DATA=%s exec "%s" "$@" 2>/dev/null\n' "$2" "$3" "$4" "$5" "$PWD/out/raw" > "out/$1"
-            chmod +x "out/$1"; names+=("$1=out/$1")
-          }
-          add raw-epoll x 0 0 0
-          add raw-ring um 0 0 0
-          add raw-ring-code20 um 320 8 0
-          add raw-ring-code35 um 560 8 0
-          add raw-ring-code35-data5 um 560 8 80
-          add raw-epoll-code20 x 320 8 0
-          add raw-epoll-code35 x 560 8 0
-          python3 bench/receive_cost/clients.py /usr/lib/postgresql/18/bin 15 1 one -- new=out/0-new/bin/trompa_client "epoll=env ROTOR_BACKEND=epoll out/0-new/bin/trompa_client" "${names[@]}" libpq=out/libpq_client
+          git worktree add --detach ../tree "${{ inputs.only }}"
+          cd ../tree && zig build examples
+      - name: Try
+        run: BIN=$PWD/../tree/zig-out/bin bash bench/lab/pooler.sh
