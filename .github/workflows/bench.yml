@@ -67,6 +67,15 @@ jobs:
           echo "$PG_ZIG_SHA256  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
           tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
           echo "PG_ZIG_ZIG=$RUNNER_TEMP/$name/zig" >> "$GITHUB_ENV"
+      - name: Download the packages of pg.zig
+        # One of these downloads fails at times, and Zig does not try again. The last try says why.
+        working-directory: bench/competitors/pg_zig
+        run: |
+          for _ in 1 2 3 4; do
+            if "$PG_ZIG_ZIG" build --fetch; then exit 0; fi
+            sleep 10
+          done
+          "$PG_ZIG_ZIG" build --fetch
       - name: Build the programs, and run them in turns
         env:
           QUICK: ${{ inputs.quick && '--quick' || '' }}
