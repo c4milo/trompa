@@ -40,27 +40,20 @@ jobs:
           sudo apt-get install -y -q postgresql-18 libpq-dev
       - name: Build
         env:
-          TREES: 0-new=ff3f8b6 1-libc=bff605ef6bcad592670814581d4cd604bbae3d71
+          TREES: 0-new=ff3f8b6 1-nosve=ff3f8b6@neoverse_n1
         run: |
           lscpu | grep "Model name\|L1\|L2"; uname -r
           mkdir -p out
           bash bench/lab/trees.sh $TREES
           cc -O2 -o out/libpq_client bench/competitors/libpq/client.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
-      - name: Install the Zig of pg.zig
-        run: |
-          name="zig-aarch64-linux-$PG_ZIG_VERSION"
-          curl -fsSL --retry 8 --retry-all-errors "https://ziglang.org/download/$PG_ZIG_VERSION/$name.tar.xz" -o "$RUNNER_TEMP/zig.tar.xz"
-          echo "$PG_ZIG_SHA256  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
-          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
-          echo "PG_ZIG_ZIG=$RUNNER_TEMP/$name/zig" >> "$GITHUB_ENV"
       - name: Measure
         run: |
-          sudo apt-get install -y -q strace
-          zig build-exe -OReleaseSafe bench/lab/clock.zig -femit-bin=out/clock && out/clock
-          zig build-exe -OReleaseSafe -lc bench/lab/clock.zig -femit-bin=out/clockc && out/clockc
-          strace -c out/clock 2>&1 | grep -E "clock_gettime|total" || true
-          mkdir -p zig-out/competitors/bin; cp out/0-new/bin/* zig-out/competitors/bin/
-          here="$PWD/out"
-          for _ in 1 2 3 4 5 6; do (cd bench/competitors/pg_zig && "$PG_ZIG_ZIG" build --prefix "$here/pgzig") && break; sleep 20; done
-          python3 bench/lab/calls.py /usr/lib/postgresql/18/bin "new=$here/0-new/bin/trompa_client" "libc=$here/1-libc/bin/trompa_client" "libpq=$here/libpq_client"
-          python3 bench/lab/both.py /usr/lib/postgresql/18/bin 8 one,many "new=$here/0-new/bin/trompa_client" "libc=$here/1-libc/bin/trompa_client" "libpq=$here/libpq_client" "pg.zig=$here/pgzig/bin/pg_zig_client"
+          cc -O2 -o out/raw bench/lab/raw.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
+          export RAW_SQL='SELECT id, email, name, is_active, created_at FROM bench_users WHERE id = $1'
+          export MANY_SQL='SELECT id, email, name, is_active, created_at FROM bench_users WHERE id >= $1 ORDER BY id LIMIT 100'
+          names=()
+          for v in 0 1; do
+            printf '#!/bin/sh\nif [ "$2" = many ]; then export RAW_SQL="$MANY_SQL"; fi\nRAW=x RAW_SVE=%s exec "%s" "$@" 2>/dev/null\n' "$v" "$PWD/out/raw" > "out/raw-$v"
+            chmod +x "out/raw-$v"; names+=("raw-sve$v=out/raw-$v")
+          done
+          python3 bench/receive_cost/clients.py /usr/lib/postgresql/18/bin 15 1 one many -- new=out/0-new/bin/trompa_client nosve=out/1-nosve/bin/trompa_client "${names[@]}" libpq=out/libpq_client "libpq-nosve=env GLIBC_TUNABLES=glibc.cpu.name=generic out/libpq_client"

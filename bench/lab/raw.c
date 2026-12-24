@@ -49,7 +49,14 @@ static void make_library(void) {
     }
     __builtin___clear_cache(sled, sled + bytes);
 }
+static int uses_sve;
+#if defined(__aarch64__)
+__attribute__((target("+sve"), noinline)) static void use_sve(void) { __asm__ volatile(".arch_extension sve\n ptrue p0.b\n mov z0.b, p0/z, #1" ::: "z0", "p0"); }
+#else
+static void use_sve(void) {}
+#endif
 static void act_as_library(void) {
+    if (uses_sve) use_sve();
     if (code_lines) ((void (*)(void))(sled + place(0)))();
     char *own = touched + (size_t)(turn++ % N) * data_lines * data_stride;
     for (int i = 0; i < data_lines; i++) { char *at = own + (size_t)i * data_stride; if (i & 1) *at = (char)i; else seen = *at; }
@@ -154,6 +161,7 @@ static void ring_run(int *fds, double seconds, const char *raw) {
 int main(int argc, char **argv) {
     const char *raw = getenv("RAW"); if (!raw) raw = "";
     int batch = !!strchr(raw, 'b'), timed = !!strchr(raw, 't'), small = !!strchr(raw, 's'), quiet = !!strchr(raw, 'k');
+    uses_sve = number("RAW_SVE", 0);
     double seconds = argc > 4 ? atof(argv[4]) : 1;
     int e = epoll_create1(0), fds[N];
     build(!!strchr(raw, 'd'));
