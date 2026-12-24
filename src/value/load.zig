@@ -4,6 +4,7 @@ const std = @import("std");
 const core = @import("core");
 const field = @import("field.zig");
 const limits = @import("limits.zig");
+const named_type = @import("named_type.zig");
 const scalar = @import("scalar.zig");
 const statement = @import("statement.zig");
 const Description = statement.Description;
@@ -12,7 +13,8 @@ const TypeId = @import("type_id.zig").TypeId;
 /// Fills a table with rows of the struct `RowStruct`. The name of each field is the name of its column. `table` is
 /// SQL text, such as `shop.items`.
 pub fn Load(comptime table: []const u8, comptime RowStruct: type) type {
-    const column_fields = statement.fields_of(RowStruct, "column", field.parameter_type_ids, limits.columns_max);
+    const named = named_type.names_in(&.{RowStruct});
+    const column_fields = statement.fields_of(RowStruct, "column", field.parameter_type_ids, limits.columns_max, named);
     comptime check_load(table, column_fields.len);
     const columns = comptime names_of(&column_fields);
     return struct {
@@ -24,6 +26,8 @@ pub fn Load(comptime table: []const u8, comptime RowStruct: type) type {
             .sql = "SELECT " ++ columns ++ " FROM " ++ table,
             .parameters = &.{},
             .columns = &column_fields,
+            .named = named,
+            .names_sql = named_type.query_of(named),
         };
 
         /// Writes a row in the binary format of COPY: the count of its fields, then each as its length and its
@@ -76,10 +80,10 @@ test "a load writes its own SQL, with each name in quotes" {
 test "a load takes the columns whose binary form it writes" {
     const columns = LoadItems.check.columns;
     try testing.expectEqual(@as(usize, 3), columns.len);
-    try testing.expect(columns[0].accepts(@intFromEnum(TypeId.int8)));
+    try testing.expect(columns[0].accepts(@intFromEnum(TypeId.int8), &.{}));
     // A time is also eight bytes, and it would take the number without an error.
-    try testing.expect(!columns[0].accepts(@intFromEnum(TypeId.timestamptz)));
-    try testing.expect(columns[2].accepts(@intFromEnum(TypeId.int4_array)));
+    try testing.expect(!columns[0].accepts(@intFromEnum(TypeId.timestamptz), &.{}));
+    try testing.expect(columns[2].accepts(@intFromEnum(TypeId.int4_array), &.{}));
 }
 
 test "a row is the count of its fields and each field, or nothing" {

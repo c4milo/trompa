@@ -7,6 +7,13 @@ pub const parameters_max: usize = 64;
 /// The most columns of a statement. PostgreSQL allows 1,664 in a result.
 pub const columns_max: usize = 64;
 
+/// The most types of a statement whose ids only the database knows. An array of such a type is one more.
+pub const named_types_max: usize = 32;
+
+/// The most columns of the query that asks for those ids: one for each of the types, and one for each attribute of a composite
+/// type.
+pub const named_columns_max: usize = 128;
+
 /// The most digits after the decimal point of a `numeric`. It is PostgreSQL's own limit (numeric.c,
 /// NUMERIC_DSCALE_MAX).
 pub const numeric_scale_max: u16 = 0x3fff;

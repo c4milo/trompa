@@ -30,3 +30,6 @@ pub const replicated_text_bytes_max: usize = 8;
 
 /// The connections of one replication. The first one can be lost.
 pub const sessions_max: usize = 4;
+
+/// The longest statement of `named_fixtures.zig` with the query that names its types. Both go out together.
+pub const named_statement_bytes_max: usize = 200;

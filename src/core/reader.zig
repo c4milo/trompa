@@ -35,6 +35,11 @@ pub const Reader = struct {
         return std.mem.readInt(Int, bytes[0..width], .big);
     }
 
+    /// The next floating-point number of 16, 32 or 64 bits, whose most significant byte is first.
+    pub fn float(self: *Reader, comptime Float: type) Error!Float {
+        return @bitCast(try self.int(@Int(.unsigned, @bitSizeOf(Float))));
+    }
+
     /// The next string, without the zero byte that ends it.
     pub fn string(self: *Reader) Error![]const u8 {
         const left = self.left;
@@ -100,6 +105,15 @@ test "a reader takes each field in order and ends at the last byte" {
     try testing.expectError(error.Malformed, reader.finish());
     try testing.expectEqualSlices(u8, &.{ 7, 8 }, try reader.take(2));
     try reader.finish();
+}
+
+test "a reader takes a floating-point number of each size" {
+    var reader = Reader.init("\x3e\x00" ++ "\xbf\x80\x00\x00" ++ "\x3f\xf8\x00\x00\x00\x00\x00\x00" ++ "\x3e");
+    try testing.expectEqual(1.5, try reader.float(f16));
+    try testing.expectEqual(-1, try reader.float(f32));
+    try testing.expectEqual(1.5, try reader.float(f64));
+    try testing.expectError(error.Malformed, reader.float(f16));
+    try testing.expectEqualStrings("\x3e", reader.left);
 }
 
 test "a read past the end fails and takes nothing" {

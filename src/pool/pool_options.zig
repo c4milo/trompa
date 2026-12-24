@@ -3,6 +3,7 @@ const std = @import("std");
 const connection = @import("connection");
 const scram = @import("scram");
 const tls = @import("tls");
+const value = @import("value");
 const limits = @import("limits.zig");
 
 /// The sizes of a pool. They are known when the program compiles, so its memory can be static.
@@ -57,10 +58,7 @@ pub fn check(comptime options: Options) void {
 }
 
 fn check_output(comptime options: Options) void {
-    var sql_bytes_max: usize = 0;
-    for (options.statements) |S| sql_bytes_max = @max(sql_bytes_max, S.description.sql.len);
-    const longest = sql_bytes_max + options.request_bytes + connection.limits.statement_overhead_bytes_max;
-    const least = output_bytes_least(@max(longest, scram.limits.message_bytes_max));
+    const least = output_bytes_least(@max(statement_bytes_max(options), scram.limits.message_bytes_max));
     if (options.output_bytes < least) @compileError(std.fmt.comptimePrint("trompa: `output_bytes` must be {d} for these statements", .{least}));
     if (options.token_bytes == 0 or options.token_bytes > limits.token_bytes_max) @compileError("trompa: a token has from 1 to `token_bytes_max` bytes");
     const token_least = output_bytes_least(options.token_bytes + connection.limits.token_overhead_bytes_max);
@@ -103,7 +101,43 @@ pub fn replicated_columns(comptime options: Options) usize {
     for (options.replicated) |Table| count += connection.TableLink.columns_len(&Table.table);
     return count;
 }
+
+/// The bytes of the longest statement. It goes out with its parameters, or with the query for the types that it names.
+fn statement_bytes_max(comptime options: Options) usize {
+    var longest: usize = options.request_bytes;
+    for (options.statements) |S| longest = @max(longest, S.description.sql.len + @max(options.request_bytes, S.description.names_sql.len));
+    return longest + connection.limits.statement_overhead_bytes_max;
+}
+
+/// The output that holds the start of a load: the COPY, or the queries for its columns and for the types that it names.
+pub fn load_output_bytes(comptime S: type) usize {
+    const sql_bytes = @max(S.sql.len, S.check.sql.len + S.check.names_sql.len);
+    return output_bytes_least(sql_bytes + connection.limits.statement_overhead_bytes_max);
+}
+
 /// The output that holds messages of `bytes` bytes. They go out together.
 pub fn output_bytes_least(bytes: usize) usize {
     return tls.sealed_bytes_max(bytes) + tls.limits.flight_bytes_max;
+}
+
+// Tests.
+
+const testing = std.testing;
+const Mood = value.Binary("a_type_whose_name_is_longer_than_the_statement");
+
+test "the output holds the query for the types that a statement names" {
+    const Select = value.Statement("SELECT 1", struct {}, struct { mood: Mood });
+    const names_bytes = Select.description.names_sql.len;
+    const statement_bytes = Select.description.sql.len + connection.limits.statement_overhead_bytes_max;
+    try testing.expect(names_bytes > Select.description.sql.len);
+    inline for (.{ names_bytes - 1, names_bytes, names_bytes + 1 }) |request_bytes| {
+        try testing.expectEqual(statement_bytes + @max(request_bytes, names_bytes), comptime statement_bytes_max(.{ .statements = &.{Select}, .request_bytes = request_bytes }));
+    }
+}
+
+test "the output holds the queries of a load" {
+    const Load = value.Load("a", struct { b: Mood });
+    const sql_bytes = Load.check.sql.len + Load.check.names_sql.len;
+    try testing.expect(sql_bytes > Load.sql.len);
+    try testing.expectEqual(output_bytes_least(sql_bytes + connection.limits.statement_overhead_bytes_max), load_output_bytes(Load));
 }

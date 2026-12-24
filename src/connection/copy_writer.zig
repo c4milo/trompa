@@ -30,6 +30,7 @@ pub const Error = error{
     TimeOutOfRange,
     NumericOutOfRange,
     InetPrefixTooLong,
+    VectorTooLong,
 };
 
 /// Writes into the free space of the connection's send buffer, whose size is `output_bytes` of the pool's options. The

@@ -38,6 +38,11 @@ fn has_proof_of_no_commit(progress: *const Progress, last: Received) bool {
     return last == .ready and last.ready != .idle and !progress.is_in_transaction;
 }
 
+/// The parts of a request that has this many.
+fn parts_of(part_count: u8) progress_module.Parts {
+    return .{ .mask = @intCast((@as(u32, 1) << @intCast(part_count)) - 1) };
+}
+
 pub fn proof_a_new_request_is_valid() void {
     const options = sapo.any(Progress.Options);
     sapo.assume(options.part_count <= progress_module.Parts.bit_length);
@@ -50,6 +55,8 @@ pub fn proof_a_new_request_is_valid() void {
     sapo.assume(options.kind == .statements or options.is_in_transaction == (options.kind == .commit or options.kind == .rollback));
     const is_alone = options.part_count == 1 and !options.is_bundle and both.count() == 0;
     sapo.assume(options.copy == .none or (options.kind == .statements and is_alone));
+    const with_names = if (options.copy == .load) parts_of(options.part_count) else options.unprepared;
+    sapo.assume(options.named.subsetOf(with_names));
     const progress: Progress = .init(&options);
     sapo.assert(progress.is_valid(), "a new request is valid");
 }
@@ -138,6 +145,19 @@ pub fn proof_the_short_way_of_a_plain_request_is_the_long_one() void {
     sapo.assert(step.ended.rows == same.ended.rows and step.ended.part == same.ended.part, "both count the same");
     sapo.assert(step.ended.is_session_usable == same.ended.is_session_usable, "both leave the same session");
     sapo.assert(step.ended.is_transaction_open == same.ended.is_transaction_open, "both leave the same transaction");
+}
+
+/// The connection keeps a statement for its later uses only once the server showed each type of it to be right.
+pub fn proof_a_statement_is_prepared_only_with_its_types() void {
+    var progress = any_valid();
+    const before = progress;
+    const message = sapo.any(Received);
+    const step = progress.receive(message) catch return;
+    if (step != .prepared) return;
+    sapo.assert(before.stage == .describing and before.expects == .columns, "the columns are the last answer about a statement");
+    sapo.assert(before.are_names_right and before.are_parameters_right, "its names and its parameters are right");
+    sapo.assert(message == .columns and message.columns, "and so are its columns");
+    sapo.assert(progress.are_names_right, "the next statement starts anew");
 }
 
 /// A statement of a transaction says that it ran only after the server's result, and with no error before it.

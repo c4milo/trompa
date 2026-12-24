@@ -335,8 +335,7 @@ pub fn Pool(comptime options: Options) type {
 }
 
 fn check_load(comptime output_bytes: usize, comptime S: type) void {
-    const least = options_module.output_bytes_least(S.sql.len + connection.limits.statement_overhead_bytes_max);
-    if (output_bytes < least) @compileError("trompa: `output_bytes` is too small for this load");
+    if (output_bytes < options_module.load_output_bytes(S)) @compileError("trompa: `output_bytes` is too small for this load");
 }
 
 /// The place of a statement in `Options.statements`.
@@ -386,6 +385,7 @@ test {
     _ = listen_module;
     _ = log_module;
     _ = request_slot;
+    _ = @import("pool_options.zig");
     _ = @import("reconnect.zig");
     _ = @import("replica_choice.zig");
     _ = @import("pool_replica.zig");

@@ -18,6 +18,8 @@ const script: Progress.Options = .{ .kind = .script };
 const copy: Progress.Options = .{ .kind = .statements, .part_count = 1, .copy = .stream };
 const load: Progress.Options = .{ .kind = .statements, .part_count = 1, .copy = .load };
 
+const with_names: Progress.Options = .{ .kind = .statements, .part_count = 1, .unprepared = bits(&.{0}), .named = bits(&.{0}) };
+
 const done: Received = .{ .complete = .{ .command = .other, .rows = 1 } };
 const done_commit: Received = .{ .complete = .{ .command = .commit, .rows = 0 } };
 const done_rollback: Received = .{ .complete = .{ .command = .rollback, .rows = 0 } };
@@ -30,6 +32,10 @@ const in_failed: Received = .{ .ready = .failed };
 const whole: Sent = .{ .is_whole = true };
 const cut: Sent = .{ .is_whole = false };
 const with_commit: Sent = .{ .is_whole = true, .is_commit_whole = true };
+
+/// What the server says of the types that a statement names, and then of the statement itself.
+const names_answers: usize = 3;
+const described = [_]Received{ .close_complete, .parse_complete, .{ .parameters = true }, .{ .columns = true } };
 
 /// A load whose table has the right columns.
 const load_begins = [_]Received{ .parse_complete, .{ .parameters = true }, .{ .columns = true }, .parse_complete, .bind_complete };
@@ -126,7 +132,6 @@ fn bits(comptime parts: []const usize) Parts {
 test "a statement runs only once each one of its batch is described" {
     var progress: Progress = .init(&.{ .kind = .statements, .is_in_transaction = true, .begins = true, .part_count = 3, .unprepared = bits(&.{ 0, 2 }), .dynamic = bits(&.{1}) });
     try testing.expectEqual(.go_on, try receive_all(&progress, &.{ .parse_complete, .bind_complete, done }));
-    const described = [_]Received{ .close_complete, .parse_complete, .{ .parameters = true }, .{ .columns = true } };
     try testing.expectEqual(Step{ .prepared = 0 }, try receive_all(&progress, &described));
     try testing.expectEqual(Step{ .prepared = 2 }, try receive_all(&progress, &described));
     try testing.expectEqual(.run, try progress.receive(in_transaction));
@@ -135,6 +140,35 @@ test "a statement runs only once each one of its batch is described" {
     const end = (try progress.receive(in_transaction)).ended;
     try testing.expectEqual(core.Outcome.in_transaction, end.outcome);
     try testing.expectEqual(2, end.rows);
+}
+
+fn described_with_names(are_right: bool) [names_answers + described.len]Received {
+    return [_]Received{ .parse_complete, .{ .parameters = true }, .{ .columns = are_right } } ++ described;
+}
+
+test "the types that a statement names come before the statement, and a wrong one keeps it from running" {
+    const options: Progress.Options = .{ .kind = .statements, .part_count = 2, .unprepared = bits(&.{ 0, 1 }), .named = bits(&.{0}) };
+    var progress: Progress = .init(&options);
+    try testing.expectEqual(Step{ .prepared = 0 }, try receive_all(&progress, &described_with_names(true)));
+    try testing.expectEqual(Step{ .prepared = 1 }, try receive_all(&progress, &described));
+    try testing.expectEqual(.run, try progress.receive(idle));
+    progress = .init(&options);
+    try testing.expectEqual(.go_on, try receive_all(&progress, &described_with_names(false)));
+    // The next statement has no fault, so it is prepared.
+    try testing.expectEqual(Step{ .prepared = 1 }, try receive_all(&progress, &described));
+    const end = (try progress.receive(idle)).ended;
+    try testing.expectEqual(core.Cause.type_mismatch, end.cause);
+    try testing.expectEqual(0, end.part);
+}
+
+test "the types that a load names come before its columns, and a wrong one stops it" {
+    const options: Progress.Options = .{ .kind = .statements, .part_count = 1, .copy = .load, .named = bits(&.{0}) };
+    for ([_]bool{ true, false }) |are_right| {
+        var progress: Progress = .init(&options);
+        _ = try receive_all(&progress, described_with_names(are_right)[0..names_answers]);
+        try testing.expectEqual(.go_on, try receive_all(&progress, load_begins[0..names_answers]));
+        try testing.expectEqual(@as(?core.Cause, if (are_right) null else .type_mismatch), progress.cause);
+    }
 }
 
 test "a statement with a wrong type is not prepared, and nothing runs" {
@@ -165,6 +199,10 @@ test "a message that the state does not allow breaks the protocol" {
         .{ .options = statement, .messages = &.{ .bind_complete, done }, .last = done },
         .{ .options = statement, .messages = &.{failed}, .last = done },
         .{ .options = .{ .kind = .statements, .part_count = 1, .unprepared = bits(&.{0}) }, .messages = &.{ .close_complete, .parse_complete, .{ .parameters = true }, .{ .columns = true } }, .last = in_transaction },
+        .{ .options = .{ .kind = .statements, .part_count = 1, .unprepared = bits(&.{0}) }, .last = .parse_complete },
+        .{ .options = with_names, .last = .close_complete },
+        .{ .options = with_names, .messages = &.{.parse_complete}, .last = .{ .columns = true } },
+        .{ .options = with_names, .messages = &.{ .parse_complete, .{ .parameters = true } }, .last = .close_complete },
         .{ .options = commit, .last = idle },
         .{ .options = commit, .last = done },
         .{ .options = commit, .last = .row },

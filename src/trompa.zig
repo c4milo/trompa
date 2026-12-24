@@ -21,18 +21,30 @@ pub const Replicated = value.Replicated;
 pub const MaybeUnchanged = value.MaybeUnchanged;
 pub const Value = value.Value;
 pub const Array = value.Array;
+pub const Binary = value.Binary;
 pub const Bytes = value.Bytes;
 pub const CalendarDay = value.CalendarDay;
 pub const Date = value.Date;
+pub const HalfVector = value.HalfVector;
+pub const Hstore = value.Hstore;
 pub const Inet = value.Inet;
 pub const Interval = value.Interval;
 pub const Json = value.Json;
 pub const Jsonb = value.Jsonb;
 pub const LocalTimestamp = value.LocalTimestamp;
+pub const Multirange = value.Multirange;
 pub const Numeric = value.Numeric;
+pub const Range = value.Range;
 pub const Time = value.Time;
 pub const Timestamp = value.Timestamp;
 pub const Uuid = value.Uuid;
+pub const Vector = value.Vector;
+
+// What a type of the program's own reads and writes its bytes with (docs/design.md §11, "Types that a database made").
+pub const BinaryReader = core.Reader;
+pub const BinaryWriter = core.Writer;
+pub const ReadError = value.ReadError;
+pub const WriteError = value.WriteError;
 
 pub const Pool = pool.Pool;
 pub const PoolOptions = pool.Options;
@@ -114,7 +126,7 @@ comptime {
 
 test "the root exports each name of docs/design.md §4 that a step has built, and nothing else" {
     const expected = [_][]const u8{
-        "Cause", "Outcome", "ServerError", "SqlState", "Statement", "Load", "Notify", "Replicated", "MaybeUnchanged", "Value", "Array", "Bytes", "CalendarDay", "Date", "Inet", "Interval", "Json", "Jsonb", "LocalTimestamp", "Numeric", "Time", "Timestamp", "Uuid", "Pool", "PoolOptions", "Config", "ConnectionUrl", "Endpoint", "UnixSocket", "SessionSetting", "Address", "Auth", "TokenForm", "Tls", "InitError", "PasswordError", "TokenError", "tls", "stored_password", "RequestOptions", "BeginOptions", "CopyOptions", "ListenOptions", "ReplicateOptions", "Flow", "Position", "ServerRole", "SubmitError", "ListenError", "ReplicateError", "Handle", "Transaction", "Event", "Done", "Failure", "Span", "LogEntry", "EndCause", "Severity", "Rows", "RowsError", "CopyWriter", "CopyWriterError", "CopyReader", "Notification", "Change", "ChangeError", "Status", "ReplicaStatus", "ReplicationStatus", "ConnectCause", "ConnectFailure", "Now", "Operation", "OperationId", "Result",
+        "Cause", "Outcome", "ServerError", "SqlState", "Statement", "Load", "Notify", "Replicated", "MaybeUnchanged", "Value", "Array", "Binary", "Bytes", "CalendarDay", "Date", "HalfVector", "Hstore", "Inet", "Interval", "Json", "Jsonb", "LocalTimestamp", "Multirange", "Numeric", "Range", "Time", "Timestamp", "Uuid", "Vector", "BinaryReader", "BinaryWriter", "ReadError", "WriteError", "Pool", "PoolOptions", "Config", "ConnectionUrl", "Endpoint", "UnixSocket", "SessionSetting", "Address", "Auth", "TokenForm", "Tls", "InitError", "PasswordError", "TokenError", "tls", "stored_password", "RequestOptions", "BeginOptions", "CopyOptions", "ListenOptions", "ReplicateOptions", "Flow", "Position", "ServerRole", "SubmitError", "ListenError", "ReplicateError", "Handle", "Transaction", "Event", "Done", "Failure", "Span", "LogEntry", "EndCause", "Severity", "Rows", "RowsError", "CopyWriter", "CopyWriterError", "CopyReader", "Notification", "Change", "ChangeError", "Status", "ReplicaStatus", "ReplicationStatus", "ConnectCause", "ConnectFailure", "Now", "Operation", "OperationId", "Result",
     };
     const declarations = @typeInfo(@This()).@"struct".decls;
     try std.testing.expectEqual(expected.len, declarations.len);

@@ -6,6 +6,7 @@ const core = @import("core");
 const sim = @import("sim");
 const value = @import("value");
 const copy_fixtures = @import("copy_fixtures.zig");
+const named_fixtures = @import("named_fixtures.zig");
 const Answer = sim.Answer;
 const Part = connection.Part;
 const Request = connection.Request;
@@ -36,6 +37,8 @@ pub const Scenario = struct {
     is_session_lost: bool = false,
     /// The data of each COPY from the client.
     given: []const copy_fixtures.Given = &.{},
+    /// What an output must hold for the longest statement, when that is more than for the other scenarios.
+    output_bytes_least: usize = 0,
 
     /// Whether the program asks for a COPY as one.
     pub fn is_copy(self: *const Scenario) bool {
@@ -54,7 +57,9 @@ const text_id: u32 = 25;
 const Item = struct { id: i64, name: ?[]const u8 };
 
 /// The statements that the program declares. `Declared` names their places.
-pub const statements = [_]value.Description{
+pub const statements = own_statements ++ named_fixtures.statements;
+
+const own_statements = [_]value.Description{
     value.Statement("INSERT a", struct { id: i64 }, struct {}).description,
     value.Statement("INSERT b", struct {}, struct {}).description,
     value.Statement("INSERT c", struct {}, struct {}).description,
@@ -90,6 +95,14 @@ pub const Declared = enum(u8) {
     select_changed,
     select_more,
     select_less,
+    select_address,
+    select_changed_address,
+    select_retyped_address,
+    select_shorter_address,
+    select_longer_address,
+    select_asking_address,
+    select_missing_address,
+    select_other_address,
 };
 
 const one = "\x00\x00\x00\x00\x00\x00\x00\x01";
@@ -104,7 +117,7 @@ fn unique_violation(stage: sim.script.Stage) sim.script.Failure {
 
 const insert_long = "INSERT f INTO a_table_with_a_longer_name";
 
-pub const answers = statement_answers ++ copy_fixtures.answers;
+pub const answers = statement_answers ++ copy_fixtures.answers ++ named_fixtures.answers;
 
 /// What a session that listens hears of `notify`. The simulated server gives this number to its first session.
 pub const notification: connection.Notification = .{ .process_id = (sim.server.Options{}).process_id, .channel = "changes", .payload = "item 1" };
@@ -210,7 +223,7 @@ pub const refused_begin: Expected = .{ .cause = .server, .outcome = .not_committ
 pub const void_commit: Expected = .{ .cause = .transaction_aborted, .outcome = .not_committed, .warning = core.SqlState.from_text("25P01").? };
 const aborted: Expected = .{ .cause = .transaction_aborted, .outcome = .not_committed, .sqlstate = .in_failed_sql_transaction };
 
-pub const scenarios = statement_scenarios ++ copy_fixtures.scenarios;
+pub const scenarios = statement_scenarios ++ copy_fixtures.scenarios ++ named_fixtures.scenarios;
 
 const statement_scenarios = [_]Scenario{
     .{

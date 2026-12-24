@@ -1,6 +1,7 @@
 //! What a connection writes of its requests, and when (docs/design.md §6).
 const assert = @import("std").debug.assert;
 const core = @import("core");
+const value = @import("value");
 const wire = @import("wire");
 const connection_module = @import("connection.zig");
 const connection_replication = @import("connection_replication.zig");
@@ -67,18 +68,29 @@ fn write_copy_refusal(self: *Connection, writer: *core.Writer) core.Writer.Error
     self.copy_refusal = .none;
 }
 
+/// The parts of a request that the server describes, each for its own reason (`progress.zig`).
+const Sets = struct {
+    unprepared: progress.Parts = .initEmpty(),
+    dynamic: progress.Parts = .initEmpty(),
+    named: progress.Parts = .initEmpty(),
+
+    fn add_unprepared(self: *Sets, index: usize, statement: *const value.Description) void {
+        self.unprepared.set(index);
+        self.named.setValue(index, statement.named.len > 0);
+    }
+};
+
 /// What the server must do for a request. A request that waits behind another one is planned again
 /// before it is written, because the other can prepare its statements.
 fn plan(self: *const Connection, request: *const Request) Pending {
-    var unprepared: progress.Parts = .initEmpty();
-    var dynamic: progress.Parts = .initEmpty();
+    var sets: Sets = .{};
     for (request.parts, 0..) |*part, index| switch (part.statement) {
         .declared => |statement| {
             assert(statement < self.statements.len);
-            if (!self.prepared.isSet(statement)) unprepared.set(index);
+            if (!self.prepared.isSet(statement)) sets.add_unprepared(index, &self.statements[statement]);
         },
-        .dynamic => dynamic.set(index),
-        .copy => {},
+        .dynamic => sets.dynamic.set(index),
+        .copy => |*copy| if (copy.check) |check| sets.named.setValue(index, check.named.len > 0),
     };
     return .{
         .request = request,
@@ -88,11 +100,12 @@ fn plan(self: *const Connection, request: *const Request) Pending {
             .begins = request.begin != null,
             .is_bundle = request.is_bundle,
             .part_count = @intCast(request.parts.len),
-            .unprepared = unprepared,
-            .dynamic = dynamic,
+            .unprepared = sets.unprepared,
+            .dynamic = sets.dynamic,
+            .named = sets.named,
             .copy = if (request.copy()) |copy| if (copy.check == null) .stream else .load else .none,
         }),
-        .cursor = .init(request, unprepared, self.is_spoiled and request.kind == .commit),
+        .cursor = .init(request, sets.unprepared, self.is_spoiled and request.kind == .commit),
     };
 }
 

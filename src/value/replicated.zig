@@ -35,8 +35,8 @@ pub const Table = struct {
 /// the program wants.
 pub fn Replicated(comptime table_name: []const u8, comptime KeyStruct: type, comptime RowStruct: type) type {
     const names = comptime split_name(table_name);
-    const key_fields = statement.fields_of(KeyStruct, "column of a key", field.column_type_ids, limits.columns_max);
-    const row_fields = statement.fields_of(RowStruct, "column", column_type_ids, limits.columns_max);
+    const key_fields = statement.fields_of(KeyStruct, "column of a key", field.column_type_ids, limits.columns_max, &.{});
+    const row_fields = statement.fields_of(RowStruct, "column", column_type_ids, limits.columns_max, &.{});
     comptime if (row_fields.len == 0) @compileError("trompa: a replicated table needs a column");
     return struct {
         pub const Key = KeyStruct;
@@ -122,8 +122,8 @@ test "a table has its two names and the types of its columns" {
     try testing.expectEqualStrings("shop.items", Items.table.full_name);
     try testing.expectEqualStrings("public.jobs", Replicated("jobs", struct {}, struct { id: i64 }).table.full_name);
     try testing.expectEqual(@as(usize, 1), Items.table.key.len);
-    try testing.expect(Items.table.row[1].accepts(@intFromEnum(TypeId.varchar)));
-    try testing.expect(!Items.table.row[1].accepts(@intFromEnum(TypeId.int8)));
+    try testing.expect(Items.table.row[1].accepts(@intFromEnum(TypeId.varchar), &.{}));
+    try testing.expect(!Items.table.row[1].accepts(@intFromEnum(TypeId.int8), &.{}));
 }
 
 test "a value that did not change is not NULL, and only one type can say it" {

@@ -79,7 +79,7 @@ pub const WriteCursor = struct {
                     if (self.part == request.parts.len) self.next = .sync;
                 },
                 .check => {
-                    if (request.copy().?.check) |check| try write_check(writer, check.sql);
+                    if (request.copy().?.check) |check| try write_check(writer, check);
                     self.next = .copy;
                 },
                 .copy => {
@@ -136,7 +136,7 @@ pub const WriteCursor = struct {
             return;
         };
         const index = request.parts[part].statement.declared;
-        try write_description(writer, index, statements[index].sql);
+        try write_description(writer, index, &statements[index]);
         self.unprepared.unset(part);
     }
 };
@@ -152,11 +152,12 @@ const names_quota: u32 = 1_000;
 
 /// Prepares a statement and asks for its types. The name can be in use when its types were wrong before,
 /// or after the server lost the plan. So a Close goes first, which is no error for a name that is free.
-fn write_description(writer: *Writer, index: u8, sql: []const u8) Error!void {
+fn write_description(writer: *Writer, index: u8, statement: *const value.Description) Error!void {
     const start = writer.index;
     errdefer writer.index = start;
+    if (statement.named.len > 0) try write_unnamed(writer, statement.names_sql);
     try no_zero(wire.client.close_statement(writer, names[index]));
-    try no_zero(wire.client.parse(writer, names[index], sql, &.{}));
+    try no_zero(wire.client.parse(writer, names[index], statement.sql, &.{}));
     try no_zero(wire.client.describe_statement(writer, names[index]));
 }
 
@@ -191,9 +192,15 @@ fn write_begin(writer: *Writer, sql: []const u8) Error!void {
     try wire.client.execute(writer);
 }
 
-fn write_check(writer: *Writer, sql: []const u8) Error!void {
+fn write_check(writer: *Writer, check: *const value.Description) Error!void {
     const start = writer.index;
     errdefer writer.index = start;
+    if (check.named.len > 0) try write_unnamed(writer, check.names_sql);
+    try write_unnamed(writer, check.sql);
+}
+
+/// Asks what a query gives, without a name for it. It never runs. After an error, the caller drops what this wrote.
+fn write_unnamed(writer: *Writer, sql: []const u8) Error!void {
     try no_zero(wire.client.parse(writer, "", sql, &.{}));
     try no_zero(wire.client.describe_statement(writer, ""));
 }
@@ -244,7 +251,11 @@ const testing = std.testing;
 const tested_statements = [_]value.Description{
     value.Statement("SELECT 1", struct {}, struct {}).description,
     value.Statement("SELECT 2", struct {}, struct {}).description,
+    value.Statement("SELECT 3", struct {}, struct { mood: value.Binary("mood") }).description,
 };
+
+/// All but the first.
+const tested_unprepared = [_]usize{ 1, tested_statements.len - 1 };
 
 const int8_id: u32 = 20;
 
@@ -255,6 +266,7 @@ const tested: Request = .{
     .parts = &.{
         .{ .statement = .{ .declared = 0 } },
         .{ .statement = .{ .declared = 1 } },
+        .{ .statement = .{ .declared = tested_statements.len - 1 } },
         .{ .statement = .{ .dynamic = .{ .sql = "SELECT $1", .type_ids = &.{int8_id} } }, .parameters = .{ .count = 1, .bytes = "\x00\x00\x00\x01x" } },
     },
 };
@@ -262,7 +274,7 @@ const tested: Request = .{
 /// Writes `tested` into outputs of `size` bytes, one after the other, and returns all that they held.
 fn write_in_pieces(whole: []u8, size: usize) ![]const u8 {
     var unprepared: Parts = .empty;
-    unprepared.set(1);
+    for (tested_unprepared) |part| unprepared.set(part);
     var cursor: WriteCursor = .init(&tested, unprepared, false);
     var written: usize = 0;
     for (0..limits.write_steps_max) |_| {
@@ -285,10 +297,10 @@ test "a request is the same however little the output holds, and the server desc
         tags[count] = expected[at];
         at += 1 + std.mem.readInt(u32, expected[at + 1 ..][0..4], .big);
     }
-    // BEGIN, then the statement that is not prepared, then each statement.
-    try testing.expectEqualStrings("PBE" ++ "CPD" ++ "S" ++ "BE" ++ "BE" ++ "PDBE" ++ "S", tags[0..count]);
-    // The longest step is the last statement.
-    const longest = 61;
+    // BEGIN, then the statements that are not prepared, with the types that the second one names, then each statement.
+    try testing.expectEqualStrings("PBE" ++ "CPD" ++ "PDCPD" ++ "S" ++ "BE" ++ "BE" ++ "BE" ++ "PDBE" ++ "S", tags[0..count]);
+    // The longest step is the statement that names a type.
+    const longest = 77;
     for (longest..expected.len) |size| {
         var buffer: [1024]u8 = undefined;
         try testing.expectEqualSlices(u8, expected, try write_in_pieces(&buffer, size));

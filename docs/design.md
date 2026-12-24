@@ -1052,6 +1052,8 @@ Rules:
    such statement of the request, then one Sync, and it waits for the types. The Close frees a name that
    an earlier Parse took, and it is no error when the name is free. When an error says that the server no
    longer has the statement, or that its plan changed, the next use prepares it again.
+   A statement that names types of the database (§11) sends Parse and Describe of the query with those names before
+   its own, under the same Sync. The connection keeps the statement as prepared only when the names are right too.
 9. BEGIN goes out in the extended protocol, before the first statement and under the same Sync. When BEGIN
    fails, the server then skips the statements. A BEGIN in a query of its own could fail, and each
    statement after it would commit by itself.
@@ -1604,6 +1606,8 @@ measured, unless the reason says otherwise.
 | `statements_max` | 256 | one bit each on every connection |
 | `parameters_max` | 64 | the protocol allows 65,535 |
 | `columns_max` | 64 | PostgreSQL allows 1,664 in a result |
+| `named_types_max` | 32 | the types of one statement that have a name, with those inside a composite type |
+| `named_columns_max` | 128 | those types and their attributes, which are the columns of the query that names them |
 | `batch_statements_max` | 16 | bounds the results that one handle waits for |
 | `numeric_scale_max` | 16,383 | PostgreSQL's own limit for the decimals of a `numeric` |
 | `numeric_digits_max` | 11 | the digits of base 10,000 that an `i128` can fill |
@@ -1901,6 +1905,13 @@ Each step ends when its gate passes. `zig build test` runs the lint first in eve
 19. **Logical replication**, for 0.3.0. First the model, and `sim` with a log and its slot. Then the messages, the
     connection, the pool and the client. Gate: the every-byte test, sapo's proofs of the messages, random scripts from 10,000
     seeds in which a program that stores each change misses none, and the checks on PostgreSQL 15 to 19. Done on 2026-12-24.
+20. **Settings of a session**, for 0.4.0. Gate: `sim` refuses a setting and ends a session whose SQL fails, and real servers
+    show each setting in the session. Done on 2026-12-24, on 15.20, 16.16, 17.12, 18.7 and 19.0.
+21. **Connection poolers**, for 0.4.0. Gate: the checks of real servers run through PgBouncer, with its session and
+    transaction modes, and a program learns what PgBouncer refuses. Done on 2026-12-24.
+22. **Types that a database made**, for 0.4.0. First the values, then the names in the connection, the pool and the client.
+    Gate: the every-byte test, sapo's proofs of each new reader and of the names, and each kind of type on PostgreSQL 15 to
+    19, with `hstore` and pgvector. Done on 2026-12-24.
 
 Steps 1 to 5 and 8 and 9 let another program start against a server without TLS on a development
 machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any other use.
@@ -2043,6 +2054,16 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
 57. **A short way for plain requests, beside the general one.** One way for all requests is less code to read. But each query
     then ran through the code for errors, cancels, COPY, logins and replicas, and each step asked whether one of them was
     there. A processor also waits for code that it has not run for some time. The proof makes the second way safe.
+58. **The names of types go out with each statement, and not once for each session.** Other libraries read the catalog when a
+    session starts, and keep the ids. Then a type that a migration makes later is unknown until the program connects again.
+    The query with the names takes no round trip of its own, because the preparation waits for the server anyway.
+59. **A query that casts NULL, and no read of `pg_type`.** The catalog gives the ids too. But a read of it is a query that
+    runs, with rows to keep between two steps. The description of `SELECT NULL::name` gives the same facts and runs nothing.
+    The server also finds the name along the `search_path`, as it does in each statement.
+60. **The attributes are checked, and not only the name.** The value of a composite type says the types of its attributes,
+    but not their names. Two attributes of one type could then change places, and no error would say so.
+61. **`Binary` for a type that trompa does not know.** An error for each such column is stricter. But a program that only
+    stores or passes on the shape of a map needs its bytes alone, and it must not wait for a release of trompa.
 
 ## 16. The owner's rulings
 

@@ -49,6 +49,12 @@ pub const Writer = struct {
         std.mem.writeInt(Int, field[0..width], number, .big);
     }
 
+    /// Writes a floating-point number of 16, 32 or 64 bits, its most significant byte first.
+    pub fn float(self: *Writer, comptime Float: type, number: Float) Error!void {
+        const Bits = @Int(.unsigned, @bitSizeOf(Float));
+        try self.int(Bits, @bitCast(number));
+    }
+
     /// Writes a text and the zero byte that ends it.
     pub fn string(self: *Writer, text: []const u8) StringError!void {
         if (string_len(text) != null) return error.ZeroByteInText;
@@ -82,6 +88,20 @@ pub const Writer = struct {
         try self.int(i32, constants.null_length);
     }
 
+    /// Starts a value whose length is known only at its end. `end_value` takes what this returns.
+    pub fn start_value(self: *Writer) Error!usize {
+        try self.int(i32, 0);
+        return self.index;
+    }
+
+    /// Writes the length of the value that `start_value` started. It fails when the value is longer than PostgreSQL allows.
+    pub fn end_value(self: *Writer, start: usize) Error!void {
+        assert(start >= @sizeOf(i32) and start <= self.index);
+        const len = self.index - start;
+        if (len > limits.value_bytes_max) return error.NoSpaceLeft;
+        self.overwrite_int(i32, start - @sizeOf(i32), @intCast(len));
+    }
+
     /// Writes an integer over bytes that the writer has written, such as a length that comes before
     /// what it counts.
     pub fn overwrite_int(self: *Writer, comptime Int: type, index: usize, number: Int) void {
@@ -104,6 +124,16 @@ test "a writer writes each field in order" {
     try writer.put(&.{ 9, 8 });
     writer.overwrite_int(i32, 0, 0x01020304);
     try testing.expectEqualSlices(u8, &.{ 1, 2, 3, 4, 'a', 'b', 0, 0xff, 0xfe, 9, 8 }, writer.written());
+}
+
+test "a writer writes a floating-point number of each size" {
+    var buffer: [15]u8 = undefined;
+    var writer = Writer.init(&buffer);
+    try writer.float(f16, 1.5);
+    try writer.float(f32, -1);
+    try writer.float(f64, 1.5);
+    try testing.expectError(error.NoSpaceLeft, writer.float(f16, 1.5));
+    try testing.expectEqualStrings("\x3e\x00" ++ "\xbf\x80\x00\x00" ++ "\x3f\xf8\x00\x00\x00\x00\x00\x00", writer.written());
 }
 
 test "a write with no room fails and writes nothing" {
@@ -151,6 +181,29 @@ test "a value whose length no Int32 counts does not fit" {
     var writer = Writer.init(many[0 .. 2 * len]);
     try testing.expectError(error.NoSpaceLeft, writer.value(many[0..len]));
     try testing.expectEqual(0, writer.index);
+}
+
+test "a value that ends has its length before it, and one inside it has its own" {
+    var buffer: [16]u8 = undefined;
+    var writer = Writer.init(&buffer);
+    const whole = try writer.start_value();
+    try writer.int(u8, 1);
+    const part = try writer.start_value();
+    try writer.put("ab");
+    try writer.end_value(part);
+    try writer.end_value(whole);
+    try testing.expectEqualSlices(u8, "\x00\x00\x00\x07\x01\x00\x00\x00\x02ab", writer.written());
+}
+
+test "a value that ends too late does not fit" {
+    var bytes: [length_bytes]u8 = @splat(0);
+    const many: [*]u8 = &bytes;
+    // Only the length is written, so no byte behind it is read or written.
+    for ([_]usize{ limits.value_bytes_max, limits.value_bytes_max + 1 }) |len| {
+        var writer: Writer = .{ .buffer = many[0 .. length_bytes + len], .index = length_bytes + len };
+        const end = writer.end_value(length_bytes);
+        if (len == limits.value_bytes_max) try end else try testing.expectError(error.NoSpaceLeft, end);
+    }
 }
 
 test "an integer as a value is the same as its bytes as one" {
