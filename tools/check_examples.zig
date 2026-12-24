@@ -1,7 +1,7 @@
 //! Runs each example program against a simulated server on the loopback, and compares what it prints.
 //!
 //!     check_examples <backend> <root.pem> <one_query> <answer_later> <compare_and_swap> <load_items> <job_queue>
-//!         <logs_and_traces> <token_login> <read_from_replica> <follow_changes> <run_migrations>
+//!         <logs_and_traces> <token_login> <read_from_replica> <follow_changes> <run_migrations> <nearest_shops>
 //!         <token>
 //!
 //! The programs get the server from the environment, as they get a real one. The servers run on this thread, and
@@ -17,6 +17,10 @@ const text_id = 25;
 const int8_id = 20;
 const int4_id = 23;
 const timestamptz_id = 1184;
+const point_id = 600;
+/// The ids that this database gives to the types that it made.
+const vector_id = 16_400;
+const address_id = 16_410;
 
 const first_id = "\x00" ** 15 ++ "\x01";
 const second_id = "\x00" ** 15 ++ "\x02";
@@ -34,6 +38,8 @@ const item_data = "PGCOPY\n\xff\r\n\x00" ++ "\x00" ** 8 ++
     item_start ++ "\x02" ++ "\x00\x00\x00\x0arope, 10 m" ++ "\x00\x00\x00\x04\x00\x00\x00\x28" ++
     item_start ++ "\x03" ++ "\x00\x00\x00\x04bell" ++ "\x00\x00\x00\x04\x00\x00\x00\x00" ++ "\xff\xff";
 const item_start = "\x00\x03" ++ "\x00\x00\x00\x08" ++ "\x00" ** 7;
+/// A composite value has the count of its attributes, and the type of each before its value.
+const shop_address = "\x00\x00\x00\x02" ++ "\x00\x00\x00\x19" ++ "\x00\x00\x00\x08Calle 11" ++ "\x00\x00\x00\x17" ++ "\x00\x00\x00\x04\x00\x00\x00\x06";
 const script: []const sim.Answer = &.{
     .{
         .sql = "SELECT id, email, last_seen FROM users WHERE created_at >= $1 ORDER BY created_at LIMIT 20",
@@ -114,6 +120,24 @@ const script: []const sim.Answer = &.{
         .tag = "INSERT 0 1",
         .writes = true,
     },
+    // The ids of the types that the next statement names. The composite type has its attributes behind it.
+    .{
+        .sql = "SELECT NULL::point, NULL::vector, NULL::address, (NULL::address).*",
+        .columns = &.{
+            .{ .name = "point", .type_id = point_id },
+            .{ .name = "vector", .type_id = vector_id },
+            .{ .name = "address", .type_id = address_id },
+            .{ .name = "street", .type_id = text_id },
+            .{ .name = "number", .type_id = int4_id },
+        },
+    },
+    .{
+        .sql = "SELECT name, address, place FROM shops WHERE place <-> $1 < 2 ORDER BY taste <-> $2 LIMIT 3",
+        .parameter_type_ids = &.{ point_id, vector_id },
+        .columns = &.{ .{ .name = "name", .type_id = text_id }, .{ .name = "address", .type_id = address_id }, .{ .name = "place", .type_id = point_id } },
+        .rows = &.{&.{ "La Puerta Falsa", shop_address, "\x40\x12" ++ "\x00" ** 6 ++ "\xc0\x52\x80" ++ "\x00" ** 5 }},
+        .tag = "SELECT 1",
+    },
     // The database has the first migration of the program.
     .{
         .sql = "SELECT max(version)::int8 FROM schema_versions",
@@ -152,6 +176,7 @@ const outputs = [_][]const u8{
     "Ada\n",
     "put 1: anvil, 3 in stock\nsaved\n",
     "The database was at version 1, and is at version 2.\n",
+    "La Puerta Falsa, Calle 11 6, at 4.5 -74\n1 shops\n",
 };
 /// The program that finds its server by its name.
 const program_with_name = 1;

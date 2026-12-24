@@ -43,7 +43,7 @@ The name is Spanish for an elephant's trunk. The elephant is PostgreSQL's animal
 | Migrations | Your program holds its SQL migrations and applies the missing ones in order. Two copies can start together |
 | Notifications | LISTEN and NOTIFY, on a connection of its own that comes back after a loss |
 | Logical replication | Each committed change of your tables as a typed event, with a guard for the disk of the server |
-| Types | [23 types of PostgreSQL](#types), your own enums, arrays of all these, and NULL |
+| Types | [35 types of PostgreSQL](#types), arrays, NULL, and the [types that your database adds](#types-that-your-database-adds): enums, composite types, `hstore` and the vectors of pgvector |
 | Control | A timeout on each request, cancel, and a flow that waits until you ask for more rows |
 | Pool | A fixed count of connections, with health checks, reconnects and failover to another server. It also works through PgBouncer |
 | Replicas | Reads from read-only replicas, also right after a write that they must see |
@@ -219,6 +219,7 @@ Give each request a `token`, such as the index of its caller. Each event of the 
 | [read_from_replica.zig](examples/read_from_replica.zig) | A write on the primary, and a read from a replica that sees it |
 | [follow_changes.zig](examples/follow_changes.zig) | A search index that follows a table |
 | [run_migrations.zig](examples/run_migrations.zig) | Database migrations, before the program does anything else |
+| [nearest_shops.zig](examples/nearest_shops.zig) | A composite type, a vector of pgvector, and a type of the program's own |
 
 ### Settings of each connection
 
@@ -563,11 +564,75 @@ statement runs. A wrong type is an error, and never a wrong value.
 | `interval` | `trompa.Interval`, with months, days and microseconds |
 | `json`, `jsonb` | `trompa.Json`, `trompa.Jsonb`, with the text of the JSON |
 | `inet`, `cidr` | `trompa.Inet` |
+| `int4range`, `int8range`, `numrange`, `daterange`, `tsrange`, `tstzrange` | `trompa.Range(T)`, where `T` is the type of the bounds |
+| The multirange of each, such as `int4multirange` | `trompa.Multirange(T)` |
 | An enum of your own | A Zig `enum` with the same names |
 | An array of any of these | `trompa.Array(T)` in a row, and `[]const T` as a parameter |
 | A value that can be NULL | `?T` |
 
 [Section 11 of the design](docs/design.md#11-types) has the details, such as the largest value of each type.
+
+### Types that your database adds
+
+`CREATE TYPE` and `CREATE EXTENSION` add types to a database. Give your Zig type the name that SQL has for it, in
+`postgres_type`. For a composite type, write a struct with the same attributes in the same order:
+
+```zig
+const Address = struct {
+    street: []const u8,
+    number: ?i32,
+
+    pub const postgres_type = "address";
+};
+```
+
+Before the first use of a statement, trompa asks the server which type has this name and which attributes it has. When they
+are not those of your struct, the request fails with `type_mismatch`, and the statement does not run.
+
+| PostgreSQL | Zig |
+| --- | --- |
+| A composite type, or the rows of a table | A struct with `postgres_type` |
+| An enum | A Zig `enum`. With `postgres_type`, trompa also checks that it is this enum |
+| `vector`, `halfvec` of [pgvector](https://github.com/pgvector/pgvector) | `trompa.Vector`, `trompa.HalfVector` |
+| `hstore` | `trompa.Hstore` |
+| Any other type, as its bytes | `trompa.Binary("geometry")`, for example for PostGIS |
+| Any other type, as a type of your own | A struct with `postgres_type`, `from_postgres` and `to_postgres` |
+
+The two functions read and write PostgreSQL's binary form of the type. This is a `point`:
+
+```zig
+const Place = struct {
+    x: f64,
+    y: f64,
+
+    pub const postgres_type = "point";
+
+    pub fn from_postgres(bytes: []const u8) trompa.ReadError!Place {
+        var reader: trompa.BinaryReader = .init(bytes);
+        const place: Place = .{ .x = try reader.float(f64), .y = try reader.float(f64) };
+        try reader.finish();
+        return place;
+    }
+
+    pub fn to_postgres(place: *const Place, writer: *trompa.BinaryWriter) trompa.WriteError!void {
+        try writer.float(f64, place.x);
+        try writer.float(f64, place.y);
+    }
+};
+```
+
+Then use these types as any other one:
+
+```zig
+const NearestShops = trompa.Statement(
+    "SELECT name, address, place FROM shops WHERE place <-> $1 < 2 ORDER BY taste <-> $2 LIMIT 3",
+    struct { near: Place, taste: trompa.Vector },
+    struct { name: []const u8, address: Address, place: Place },
+);
+```
+
+A parameter such as `.taste = .from(&numbers)` makes a vector from a slice of `f32`. A vector in a row has `count`, `at` and
+`copy_to`. [nearest_shops.zig](examples/nearest_shops.zig) is the whole program.
 
 ## What an outcome means
 
@@ -603,8 +668,7 @@ design](docs/design.md#4-the-public-api) has the rules.
 
 - **You want a call that blocks until the rows arrive.** [pg.zig](https://github.com/karlseguin/pg.zig) and
   [libpq](https://www.postgresql.org/docs/current/libpq.html) have that.
-- **You read a type that is not [in the table](#types),** such as a range or a type of PostGIS. Cast it to `text`
-  in the SQL, or use another client.
+- **You want the shapes of PostGIS as Zig types.** trompa gives you their bytes, and does not read them.
 - **Your server logs in with GSSAPI or a client certificate.**
 - **Your program runs on Windows.** rotor has no backend for it.
 
