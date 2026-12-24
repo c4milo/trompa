@@ -1,7 +1,8 @@
 //! Runs each example program against a simulated server on the loopback, and compares what it prints.
 //!
 //!     check_examples <backend> <root.pem> <one_query> <answer_later> <compare_and_swap> <load_items> <job_queue>
-//!         <logs_and_traces> <token_login> <read_from_replica> <follow_changes> <token>
+//!         <logs_and_traces> <token_login> <read_from_replica> <follow_changes> <run_migrations>
+//!         <token>
 //!
 //! The programs get the server from the environment, as they get a real one. The servers run on this thread, and
 //! another one starts the programs and waits for them.
@@ -23,6 +24,7 @@ const record_place = 2;
 const advance_place = 3;
 const load_place = 4;
 const add_place = 7;
+const migration_place = script.len - 1;
 /// The program adds two jobs, each in a transaction of its own.
 const jobs_count = 2;
 const item_columns: []const sim.script.Column = &.{ .{ .name = "id", .type_id = int8_id }, .{ .name = "name", .type_id = text_id }, .{ .name = "stock", .type_id = int4_id } };
@@ -112,6 +114,15 @@ const script: []const sim.Answer = &.{
         .tag = "INSERT 0 1",
         .writes = true,
     },
+    // The database has the first migration of the program.
+    .{
+        .sql = "SELECT max(version)::int8 FROM schema_versions",
+        .columns = &.{.{ .name = "int8", .type_id = int8_id }},
+        .rows = &.{&.{"\x00" ** 7 ++ "\x01"}},
+        .tag = "SELECT 1",
+    },
+    .{ .sql = "INSERT INTO schema_versions (version) VALUES (2)", .tag = "INSERT 0 1", .writes = true },
+    .{ .sql = "ALTER TABLE users ADD COLUMN last_seen timestamptz", .tag = "ALTER TABLE", .writes = true },
 };
 /// What the log of the server has when a program replicates.
 const items: sim.replication_log.LogTable = .{
@@ -140,6 +151,7 @@ const outputs = [_][]const u8{
     "ada@example.com\n",
     "Ada\n",
     "put 1: anvil, 3 in stock\nsaved\n",
+    "The database was at version 1, and is at version 2.\n",
 };
 /// The program that finds its server by its name.
 const program_with_name = 1;
@@ -205,7 +217,7 @@ pub fn main(init: std.process.Init) !void {
     try serve(init.io, &shared);
     thread.join();
     try shared.result;
-    for ([_]usize{ record_place, advance_place, load_place }) |place| {
+    for ([_]usize{ record_place, advance_place, load_place, migration_place }) |place| {
         if (server.database.committed[place] != 1) return error.NotCommittedOnce;
     }
     if (server.database.committed[add_place] != jobs_count) return error.JobsNotAdded;

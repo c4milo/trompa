@@ -4,7 +4,7 @@ const modules = @import("modules.zig");
 const Import = std.Build.Module.Import;
 
 /// The example programs. `zig build examples` installs them, and a check runs each one.
-const examples = [_][]const u8{ "one_query", "answer_later", "compare_and_swap", "load_items", "job_queue", "logs_and_traces", "token_login", "read_from_replica", "follow_changes" };
+const examples = [_][]const u8{ "one_query", "answer_later", "compare_and_swap", "load_items", "job_queue", "logs_and_traces", "token_login", "read_from_replica", "follow_changes", "run_migrations" };
 
 /// Each Zig file of `examples/`. The README shows pieces of them alone (tools/readme_examples.zig).
 pub const example_files = [_][]const u8{
@@ -17,6 +17,7 @@ pub const example_files = [_][]const u8{
     "examples/logs_and_traces.zig",
     "examples/one_query.zig",
     "examples/read_from_replica.zig",
+    "examples/run_migrations.zig",
     "examples/token_login.zig",
     "examples/consumer/build.zig",
 };

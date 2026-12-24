@@ -217,6 +217,8 @@ Give each request a `token`, such as the index of its caller. Each event of the 
 | [logs_and_traces.zig](examples/logs_and_traces.zig) | What to give to your log and your tracer |
 | [token_login.zig](examples/token_login.zig) | A login with a token of an identity provider, and a new one when its time is over |
 | [read_from_replica.zig](examples/read_from_replica.zig) | A write on the primary, and a read from a replica that sees it |
+| [follow_changes.zig](examples/follow_changes.zig) | A search index that follows a table |
+| [run_migrations.zig](examples/run_migrations.zig) | Database migrations, before the program does anything else |
 
 ### Many rows at once
 
@@ -396,6 +398,44 @@ Then give the position to the read:
 You get one answer, and it has the write. The replica says how far it is in the round trip of the read, so this costs
 no time. A position is a number: you can keep it with the session of a user, for the reads of the next page.
 [read_from_replica.zig](examples/read_from_replica.zig) is a whole program.
+
+### Database migrations
+
+Your tables change over time. Write each change as a SQL file, and give the files to your program in their order:
+
+```zig
+const Migrations = trompa_rotor.SchemaVersions(&.{
+    @embedFile("migrations/1_create_users.sql"),
+    @embedFile("migrations/2_add_last_seen.sql"),
+}, .{});
+```
+
+When your program starts, it runs the migrations that the database does not have:
+
+```zig
+switch (try Migrations.run(&client, .migrate, .fromSeconds(60))) {
+    .version => |version| std.debug.print("The database was at version {d}, and is at version {d}.\n", .{ version.before, version.now }),
+    // A newer copy of the program has been here.
+    .newer => |version| {
+        std.debug.print("The database is at version {d}, and this program knows only {d}.\n", .{ version, Migrations.latest });
+        return error.ProgramTooOld;
+    },
+    // The migration changed nothing. Those before it stay.
+    .failed => |failed| {
+        const reason = if (failed.failure.server) |server| server.message else @tagName(failed.failure.cause);
+        std.debug.print("Migration {d} failed: {s}\n", .{ failed.version, reason });
+        return error.MigrationFailed;
+    },
+}
+```
+
+- **trompa keeps the version in a table**, `schema_versions`. A migration and its version commit together, so one that
+  fails changes nothing.
+- **Many copies of your program can start together.** Each migration runs once, and the other copies wait for it.
+- **There are no down migrations.** To undo a change, write a new migration. Never change one that a database has.
+
+[run_migrations.zig](examples/run_migrations.zig) is a whole program. [The design](docs/design.md#versions-of-a-schema)
+has each rule.
 
 ### Follow the changes of a table
 
