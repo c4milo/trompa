@@ -59,6 +59,16 @@ pub fn whole_len(input: []const u8, body_bytes_max: usize) ?usize {
     return constants.header_bytes + body_bytes;
 }
 
+/// The bytes of the rows that have arrived whole, from the one at the start of `input` up to a message that is none.
+pub fn whole_rows_len(input: []const u8, body_bytes_max: usize) usize {
+    var rest = input;
+    // Each pass takes a byte at least.
+    for (0..input.len) |_| {
+        rest = rest[whole_len(rest, body_bytes_max) orelse break ..];
+    }
+    return input.len - rest.len;
+}
+
 /// A row, and the bytes behind it.
 pub const Taken = struct { row: Row, rest: []const u8 };
 

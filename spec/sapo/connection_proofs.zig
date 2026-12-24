@@ -22,17 +22,17 @@ fn any_valid() Progress {
 
 /// Whether the messages so far show that the transaction of the request committed.
 fn has_proof_of_commit(progress: *const Progress, last: Received) bool {
-    if (progress.kind == .commit) return progress.has_commit;
+    if (progress.kind == .commit) return progress.unusual.has_commit;
     const is_idle = last == .ready and last.ready == .idle;
-    return is_idle and !progress.is_in_transaction and progress.stage == .running and !progress.has_error and !progress.has_rollback;
+    return is_idle and !progress.is_in_transaction and progress.stage == .running and !progress.unusual.has_error and !progress.unusual.has_rollback;
 }
 
 /// Whether the messages so far show that nothing of the request is in the database.
 fn has_proof_of_no_commit(progress: *const Progress, last: Received) bool {
     if (progress.kind == .rollback or progress.kind == .probe) return true;
-    if (progress.has_commit) return false;
-    if (progress.has_error or progress.stage == .describing) return true;
-    if (progress.kind == .commit and progress.has_rollback) return true;
+    if (progress.unusual.has_commit) return false;
+    if (progress.unusual.has_error or progress.stage == .describing) return true;
+    if (progress.kind == .commit and progress.unusual.has_rollback) return true;
     // The transaction is still open, and the end of the session rolls it back.
     return last == .ready and last.ready != .idle and !progress.is_in_transaction;
 }
@@ -79,7 +79,7 @@ pub fn proof_an_end_claims_only_what_the_server_showed() void {
         .unknown => {},
     }
     sapo.assert(end.is_session_usable or end.cause != null, "a request that leaves the session broken fails");
-    sapo.assert(!progress.has_error or end.cause != null, "a request with an error fails");
+    sapo.assert(!progress.unusual.has_error or end.cause != null, "a request with an error fails");
 }
 
 pub fn proof_a_lost_connection_claims_only_what_the_server_showed() void {
@@ -90,10 +90,10 @@ pub fn proof_a_lost_connection_claims_only_what_the_server_showed() void {
     const end = progress.end_at_loss(.connection, sent);
     const could_commit = if (progress.is_in_transaction and progress.kind == .statements) sent.is_commit_whole else sent.is_whole;
     switch (end.outcome) {
-        .committed => sapo.assert(progress.kind == .commit and progress.has_commit, "only the answer to COMMIT is a proof"),
+        .committed => sapo.assert(progress.kind == .commit and progress.unusual.has_commit, "only the answer to COMMIT is a proof"),
         .not_committed => sapo.assert(!could_commit or has_proof_of_no_commit(&progress, .row), "not_committed needs a proof, or a commit that never went out"),
         .in_transaction => sapo.assert(false, "no transaction outlives its connection"),
-        .unknown => sapo.assert(could_commit or progress.has_commit, "unknown is said only when the server could have committed"),
+        .unknown => sapo.assert(could_commit or progress.unusual.has_commit, "unknown is said only when the server could have committed"),
     }
     sapo.assert(end.cause != null and !end.is_session_usable, "the request fails");
 }
@@ -105,14 +105,14 @@ pub fn proof_a_part_ends_only_with_a_result_in_a_transaction() void {
     const step = progress.receive(message) catch return;
     if (step != .part_ended) return;
     sapo.assert(message == .complete or message == .empty_query, "a part ends with a result");
-    sapo.assert(progress.is_in_transaction and !progress.has_error, "its transaction goes on");
+    sapo.assert(progress.is_in_transaction and !progress.unusual.has_error, "its transaction goes on");
     sapo.assert(step.part_ended.part < progress.part_count, "the part is one of the request");
 }
 
 /// An error takes away the server's reason to go on, so only "ReadyForQuery" can follow it.
 pub fn proof_nothing_but_the_end_follows_an_error() void {
     var progress = any_valid();
-    sapo.assume(progress.has_error);
+    sapo.assume(progress.unusual.has_error);
     const message = sapo.any(Received);
     const step = progress.receive(message) catch return;
     sapo.assert(message == .ready or message == .failure, "no other message is taken");
@@ -123,13 +123,13 @@ pub fn proof_nothing_but_the_end_follows_an_error() void {
 /// once.
 pub fn proof_data_goes_only_to_a_copy_of_the_program() void {
     var progress = any_valid();
-    const has_copied = progress.has_copied;
+    const has_copied = progress.unusual.has_copied;
     const message = sapo.any(Received);
     const step = progress.receive(message) catch return;
     if (step != .take_data) return;
     sapo.assert(message == .copy_in and progress.copy != .none, "the server asked for the data of a COPY");
-    sapo.assert(progress.cause == null and !progress.has_error, "nothing is wrong before the first row");
-    sapo.assert(!progress.is_data_unwanted and !has_copied, "the program still has its data to give");
+    sapo.assert(progress.cause == null and !progress.unusual.has_error, "nothing is wrong before the first row");
+    sapo.assert(!progress.unusual.is_data_unwanted and !has_copied, "the program still has its data to give");
     sapo.assert(!progress_copy.is_sync_safe(&progress), "a Sync here could be lost");
 }
 
@@ -142,12 +142,12 @@ pub fn proof_the_program_keeps_a_copy_valid() void {
 /// A COPY that the program stopped before the end of its data takes none of it, whatever the server says next.
 pub fn proof_a_stopped_copy_takes_no_data() void {
     var progress = any_valid();
-    sapo.assume(progress.copy != .none and !progress.has_copied);
+    sapo.assume(progress.copy != .none and !progress.unusual.has_copied);
     const is_refusal_due = progress_copy.refuse(&progress);
-    sapo.assert(is_refusal_due or progress.is_data_unwanted, "the refusal goes out now, or once the server asks");
+    sapo.assert(is_refusal_due or progress.unusual.is_data_unwanted, "the refusal goes out now, or once the server asks");
     const step = progress.receive(sapo.any(Received)) catch return;
     sapo.assert(step != .take_data, "no data goes out");
-    sapo.assert(!progress.has_copied or progress.is_copying, "the server has no end of the data");
+    sapo.assert(!progress.unusual.has_copied or progress.unusual.is_copying, "the server has no end of the data");
 }
 
 // How far a replication is. The proof takes any place that is valid and any one call, so it holds after any calls.

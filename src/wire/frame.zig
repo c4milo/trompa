@@ -87,6 +87,17 @@ pub fn next(input: []const u8, body_bytes_max: usize) Error!Next {
     return .{ .frame = frame };
 }
 
+/// The bytes of the message at the start of `input`, when it has arrived whole. It does not look at the tag, and it says less
+/// than `next`: null for a message that is not whole, too long or malformed.
+pub fn whole_len(input: []const u8, body_bytes_max: usize) ?usize {
+    if (input.len < constants.header_bytes) return null;
+    const length = std.mem.readInt(i32, input[constants.tag_bytes..constants.header_bytes], .big);
+    if (length < constants.length_bytes) return null;
+    const body_bytes = @as(usize, @intCast(length)) - constants.length_bytes;
+    if (body_bytes > body_bytes_max or body_bytes > input.len - constants.header_bytes) return null;
+    return constants.header_bytes + body_bytes;
+}
+
 // Tests.
 
 const testing = std.testing;

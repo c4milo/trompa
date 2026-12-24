@@ -315,7 +315,8 @@ pub const Program = struct {
         request.wants_position = options.wants_position and is_commit;
         request.handle = if (is_commit) try self.pool.commit(transaction.id, &options, self.now()) else try self.pool.rollback(transaction.id, &options, self.now());
         transaction.state = if (is_commit) .committing else .rolled_back;
-        transaction.stops_at_ns = never;
+        // The cancel of its last statement can still be on its way when its time was over before this.
+        if (transaction.stops_at_ns > self.now()) transaction.stops_at_ns = never;
         self.ledger.add(&request);
     }
 
@@ -361,7 +362,9 @@ pub const Program = struct {
 
     fn make_standby(self: *Program, host: *Host) void {
         host.options.is_standby = true;
-        host.applied = self.draw.below(self.network.database.position + 1);
+        const applied = self.draw.below(self.network.database.position + 1);
+        // A server that goes back in the log starts again, so it has no session from before.
+        host.applied = if (self.network.has_session(host)) @max(host.applied, applied) else applied;
     }
 
     /// A standby applies more of the log.

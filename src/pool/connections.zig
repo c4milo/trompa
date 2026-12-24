@@ -35,6 +35,8 @@ pub const Connections = struct {
     unsteady: ConnectionSet = .{},
     /// The next time at which each one has work. That of one that changed counts for nothing.
     due_ns: [limits.sockets_max]u64 = @splat(never),
+    /// The first of those times.
+    first_due_ns: u64 = never,
 
     pub fn init(slots: []ConnectionSlot) Connections {
         assert(slots.len <= limits.sockets_max);
@@ -59,9 +61,9 @@ pub const Connections = struct {
     }
 
     /// Notes how a send ended. Most sends take all that the connection had, and then no one has to look at it.
-    pub fn complete_send(self: *Connections, index: usize, result: *const connection_slot.Result) void {
+    pub fn complete_send(self: *Connections, index: usize, count: ?usize) void {
         const slot = &self.internal[index];
-        slot.complete(.send, result);
+        slot.complete_send(count);
         if (!slot.is_sent()) _ = self.change(index);
     }
 
@@ -69,31 +71,41 @@ pub const Connections = struct {
         for (0..self.internal.len) |index| _ = self.change(index);
     }
 
-    /// The first time at which one of those that did not change has work.
-    pub fn next_due(self: *const Connections) u64 {
-        var least: u64 = never;
-        for (self.due_ns[0..self.internal.len]) |due_ns| least = @min(least, due_ns);
-        return least;
-    }
-
     /// Marks each one whose time has come.
     pub fn change_due(self: *Connections, now_ns: u64) void {
-        if (now_ns < self.next_due()) return;
+        if (now_ns < self.first_due_ns) return;
         for (0..self.internal.len) |index| {
             if (now_ns >= self.due_ns[index]) _ = self.change(index);
         }
     }
 
+    fn set_due(self: *Connections, index: usize, due_ns: u64) void {
+        const last_ns = self.due_ns[index];
+        self.due_ns[index] = due_ns;
+        if (due_ns <= self.first_due_ns) {
+            self.first_due_ns = due_ns;
+        } else if (last_ns == self.first_due_ns) {
+            self.find_first_due();
+        }
+    }
+
+    noinline fn find_first_due(self: *Connections) void {
+        self.first_due_ns = never;
+        for (self.due_ns[0..self.internal.len]) |due_ns| self.first_due_ns = @min(self.first_due_ns, due_ns);
+    }
+
     /// Notes which of those that changed can start, derive, or have a part in a cancel.
     pub fn note_changed(self: *Connections) void {
         var changed = self.changed;
-        while (changed.take_first()) |index| self.note(index);
+        while (changed.take_first()) |index| self.note(index, self.internal[index].is_steady());
     }
 
-    fn note(self: *Connections, index: usize) void {
+    fn note(self: *Connections, index: usize, is_steady: bool) void {
+        if (!is_steady or self.unsteady.has(index)) self.note_unsteady(index, is_steady);
+    }
+
+    noinline fn note_unsteady(self: *Connections, index: usize, is_steady: bool) void {
         const slot = &self.internal[index];
-        const is_steady = slot.is_steady();
-        if (is_steady and !self.unsteady.has(index)) return;
         self.unsteady.set(index, !is_steady);
         self.free.set(index, slot.is_free());
         self.deriving.set(index, slot.is_deriving());
@@ -103,22 +115,33 @@ pub const Connections = struct {
     /// Nothing of the connection waits for `turn` any more, until the next change or its next time.
     pub fn settle(self: *Connections, index: usize, idle_probe_ns: u64) void {
         const slot = &self.internal[index];
-        const is_available = slot.is_available();
-        self.note(index);
+        const is_steady = slot.is_steady();
+        self.note(index, is_steady);
+        const is_available = is_steady and slot.is_available();
         self.available.set(index, is_available);
-        self.due_ns[index] = slot.first_end_ns();
-        if (is_available) self.due_ns[index] = @min(self.due_ns[index], slot.idle_since_ns +| idle_probe_ns, slot.retire_at_ns);
+        const end_ns = slot.first_end_ns();
+        self.set_due(index, if (is_available) @min(end_ns, slot.idle_since_ns +| idle_probe_ns, slot.retire_at_ns) else end_ns);
         self.changed.remove(index);
         // Most connections have nothing to read here: they wait for the server, or for a request.
-        if (slot.is_quiet()) self.unread.remove(index);
+        if (is_steady and slot.connection.is_quiet()) self.unread.remove(index);
     }
 
     /// Keeps an event until the program takes it.
-    pub fn stash(self: *Connections, index: u8, event: *const Stash) void {
+    pub inline fn stash(self: *Connections, index: u8, event: Stash) void {
         const slot = self.change(index);
         assert(slot.stash == null);
-        slot.stash = event.*;
+        slot.stash = event;
         self.stashed.push(index);
+    }
+
+    /// Lets go of the event that the program took. Most connections have nothing to read behind the last event of a request.
+    pub fn end_stash(self: *Connections, index: usize) *ConnectionSlot {
+        const slot = &self.internal[index];
+        assert(slot.stash != null);
+        slot.stash = null;
+        self.changed.add(index);
+        if (!slot.connection.is_quiet()) self.unread.add(index);
+        return slot;
     }
 
     /// Drops an event that the program did not take.

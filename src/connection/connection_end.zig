@@ -28,7 +28,7 @@ pub fn pop(self: *Connection, end: *const progress.End) Ended {
     };
     self.queue_count -= 1;
     self.written_count -|= 1;
-    std.mem.copyForwards(Pending, self.queue[0..self.queue_count], self.queue[1..][0..self.queue_count]);
+    if (self.queue_count > 0) std.mem.copyForwards(Pending, self.queue[0..self.queue_count], self.queue[1..][0..self.queue_count]);
     return ended;
 }
 
@@ -44,7 +44,7 @@ fn is_void(self: *const Connection, pending: *const Pending) bool {
 
 fn has_error_of_oldest(self: *const Connection) bool {
     const is_told = self.phase != .closing or self.has_ended_by_close;
-    return self.queue[0].progress.has_error or (self.is_error_of_close and !is_told);
+    return self.queue[0].progress.unusual.has_error or (self.is_error_of_close and !is_told);
 }
 
 /// The end of the oldest request, or of the connection once no request is left.

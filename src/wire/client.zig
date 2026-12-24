@@ -169,6 +169,11 @@ pub fn execute(writer: *Writer) Writer.Error!void {
     try writer.put(&execute_message);
 }
 
+/// The two that end a request of one statement.
+pub fn execute_and_sync(writer: *Writer) Writer.Error!void {
+    try writer.put(&(execute_message ++ sync_message));
+}
+
 // Each statement that runs has these two, so they are made once.
 const execute_message = made(execute_fields, constants.header_bytes + 1 + @sizeOf(i32));
 const sync_message = made(sync_fields, constants.header_bytes);

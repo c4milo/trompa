@@ -412,6 +412,13 @@ pub const Network = struct {
         for (&self.sessions, &self.session_hosts) |*session, session_host| if (session.is_used and session_host == host) session.crash();
     }
 
+    pub fn has_session(self: *const Network, host: *const Host) bool {
+        for (&self.sessions, self.session_hosts) |*session, place| {
+            if (session.is_used and host == &self.hosts[place]) return true;
+        }
+        return false;
+    }
+
     /// Each server is gone at once, and starts again.
     pub fn crash(self: *Network) void {
         for (&self.sessions) |*session| if (session.is_used) session.crash();

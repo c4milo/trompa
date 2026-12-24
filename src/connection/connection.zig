@@ -16,6 +16,7 @@ const value = @import("value");
 const wire = @import("wire");
 const connection_copy = @import("connection_copy.zig");
 const connection_end = @import("connection_end.zig");
+const connection_plain = @import("connection_plain.zig");
 const connection_replication = @import("connection_replication.zig");
 const connection_tls = @import("connection_tls.zig");
 const receive = @import("connection_receive.zig");
@@ -273,6 +274,11 @@ pub const Connection = struct {
     /// transaction of the first, or when one of the two reads the server's position.
     pub fn submit(self: *Connection, request: *const Request) void {
         assert(self.phase == .ready and self.replication == null);
+        if (self.queue_count == 0 and connection_plain.submit(self, request)) return;
+        self.submit_any(request);
+    }
+
+    noinline fn submit_any(self: *Connection, request: *const Request) void {
         assert(self.queue_count < self.queue.len);
         request.check();
         if (self.queue_count > 0) {
@@ -423,8 +429,14 @@ pub const Connection = struct {
     /// the next call.
     pub fn next(self: *Connection) ?*const Event {
         if (self.is_quiet()) return null;
-        if (self.copy_writer.internal.is_given()) self.take_writer_back(self.copy_writer.internal.is_empty());
         if (self.rows_bytes > 0) self.drop_event();
+        if (connection_plain.is_plain(self)) if (connection_plain.next(self)) |event| return event;
+        return self.next_of_any();
+    }
+
+    /// The same for each request and each message. Its code is long, so it stays out of the way that most answers take.
+    noinline fn next_of_any(self: *Connection) ?*const Event {
+        if (self.copy_writer.internal.is_given()) self.take_writer_back(self.copy_writer.internal.is_empty());
         if (self.phase == .tls_requested) connection_tls.take_answer(self);
         if (self.phase == .tls_handshake) connection_tls.shake_hands(self);
         if (self.phase == .starting or self.phase == .ready) {
@@ -465,6 +477,7 @@ test {
     _ = @import("change.zig");
     _ = @import("connection_copy.zig");
     _ = @import("connection_end.zig");
+    _ = @import("connection_plain.zig");
     _ = @import("connection_receive.zig");
     _ = @import("connection_send.zig");
     _ = @import("connection_tls.zig");

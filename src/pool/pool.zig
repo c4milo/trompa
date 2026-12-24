@@ -312,7 +312,7 @@ pub fn Pool(comptime options: Options) type {
             return self.internal.state.turn(now, operations);
         }
 
-        pub fn complete(self: *Self, id: OperationId, result: *const Result, now: Now) void {
+        pub inline fn complete(self: *Self, id: OperationId, result: *const Result, now: Now) void {
             self.internal.state.complete(id, result, now.monotonic_ns);
         }
 
