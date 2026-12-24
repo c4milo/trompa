@@ -40,7 +40,7 @@ pub const checks = [_]Check{
 const Loaded = trompa.Load("loaded", struct { id: i64, name: ?[]const u8 = "a name", at: ?trompa.Timestamp = .infinity });
 
 /// Gives `count` rows to a load, and returns its end.
-fn load(client: *Client, handle: trompa.Handle, comptime S: type, count: usize, row_of: *const fn (index: usize) S.Row) !End {
+pub fn load(client: *Client, handle: trompa.Handle, comptime S: type, count: usize, row_of: *const fn (index: usize) S.Row) !End {
     var next: usize = 0;
     for (0..events_max) |_| {
         const writer = switch (try next_of(client, handle)) {

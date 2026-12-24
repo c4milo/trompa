@@ -76,7 +76,7 @@ jobs:
           echo 'create_main_cluster = false' | sudo tee /etc/postgresql-common/createcluster.conf
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get install -y postgresql-15 postgresql-16 postgresql-17 postgresql-18 postgresql-19 \
-            postgresql-server-dev-18 postgresql-server-dev-19 libssl-dev libkrb5-dev pgbouncer
+            postgresql-{15,16,17,18,19}-pgvector postgresql-server-dev-18 postgresql-server-dev-19 libssl-dev libkrb5-dev pgbouncer
           # The checks start their own.
           sudo systemctl disable --now pgbouncer
       - run: zig build server-check

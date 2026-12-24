@@ -1,8 +1,9 @@
 //! Each statement of the checks, for the list of the pool.
 const trompa = @import("trompa");
+const named_type_checks = @import("named_type_checks.zig");
 const type_checks = @import("type_checks.zig");
 
-pub const all = type_checks.statements ++ [_]type{ InsertItem, InsertLater, Sleep, Numbers, LongRow, Backend, IsOverSocket, Session, HasItem, CheckSetting, Copy, SleepAtCommit, IsWaiting, Sessions, CountLoaded, SumLoaded, IsEachType, EndListener, trompa.Notify };
+pub const all = type_checks.statements ++ named_type_checks.statements ++ [_]type{ InsertItem, InsertLater, Sleep, Numbers, LongRow, Backend, IsOverSocket, Session, HasItem, CheckSetting, Copy, SleepAtCommit, IsWaiting, Sessions, CountLoaded, SumLoaded, IsEachType, EndListener, trompa.Notify };
 
 /// `item` has a primary key that is checked at once.
 pub const InsertItem = trompa.Statement("INSERT INTO item (id) VALUES ($1)", struct { id: i64 }, struct {});

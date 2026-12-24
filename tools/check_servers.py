@@ -78,6 +78,8 @@ server_login_retry = 0.1
 logfile = {self.path}.log
 pool_mode = {mode}
 """
+# The extensions whose types trompa knows. A server can lack them.
+EXTENSIONS = ("hstore", "vector")
 # What makes PgBouncer take the settings that some checks use.
 TRACKED = "track_extra_parameters = IntervalStyle, statement_timeout, idle_in_transaction_session_timeout"
 # The users of `server_check login` and `server_check socket`.
@@ -285,6 +287,15 @@ def check_starts(server, version):
     ]
 
 
+def check_extensions(server):
+    """The types of those extensions that this server has."""
+    found = server.run("psql", "-h", server.sockets, "-p", str(server.port), "-U", "app", "-d", "app", "-Atc", "SELECT name FROM pg_available_extensions").split()
+    for name in EXTENSIONS:
+        if name not in found:
+            print(f"  no {name} here, so nothing checks its types", flush=True)
+    return [check(server, "extensions", name) for name in EXTENSIONS if name in found]
+
+
 def check_poolers(server):
     if POOLER_PROGRAM is None:
         print("  no PgBouncer here, so nothing runs through it", flush=True)
@@ -293,7 +304,7 @@ def check_poolers(server):
     with Pooler(server, "transaction") as pooler:
         results += [pooler.check("tables"), pooler.check("pooler", orders={"restart": server.restart_after_kill})]
     with Pooler(server, "transaction", TRACKED) as pooler:
-        results += [pooler.check(part) for part in ("tables", "types", "copies", "schema", "polled", "idle")]
+        results += [pooler.check(part) for part in ("tables", "types", "named_types", "copies", "schema", "polled", "idle")]
     with Pooler(server, "session", TRACKED) as pooler:
         results += [pooler.check(part) for part in ("tables", "requests", "channels")]
     return results
@@ -347,7 +358,8 @@ def check_version(programs):
         try:
             primary.create()
             results = check_starts(primary, version)
-            results += [check(primary, part) for part in ("tables", "types", "requests", "copies", "channels", "logs", "schema", "polled", "idle")]
+            results += [check(primary, part) for part in ("tables", "types", "named_types", "requests", "copies", "channels", "logs", "schema", "polled", "idle")]
+            results += check_extensions(primary)
             logins = ("asked_password", "clear_text") + (("bearer",) if version >= OAUTH_VERSION else ())
             results += [check(primary, "login", kind) for kind in logins]
             results += [check(primary, "settings"), *(check(primary, "refused_settings", what) for what in REFUSED)]
