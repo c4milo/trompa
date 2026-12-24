@@ -1044,6 +1044,18 @@ Rules:
 16. When the pool stops a COPY from the client, it sends `CopyFail` and a cancel. The server does not act on a
     cancel while it waits for data, and it does not see `CopyFail` while it waits for a lock.
 
+### The short way of a plain request
+
+Most requests are statements that run, with no error, no BEGIN and no COPY. Such a request is plain. The rules above cover
+it, and most of them have nothing to say about it. So a connection has a short way for it, which runs first:
+
+- **Out.** One statement that the server has prepared goes out in one step: its values, its Execute and its Sync.
+- **In.** The short way reads four messages: BindComplete, the rows, CommandComplete and ReadyForQuery. When a message is not
+  one of them, or says anything unusual, the general way has it.
+
+The short way is no second set of rules. It says no to all that it does not know, and it changes nothing then. A proof
+compares both ways for each plain state and each message: they lead to the same state and to the same claim (§13).
+
 One request: `queued`, then `sent`, then `ending`, then `ended` when `take` hands over its final event.
 Its slot is free at the `take` after that one.
 
@@ -1638,6 +1650,7 @@ message, and shows that the next state keeps it. So the invariant holds for a st
 - `committed` comes only after the server's own answer to the commit.
 - `not_committed` comes only after an error or a rollback, or when the commit never went out.
 - After an error, only `ReadyForQuery` can follow.
+- The short way of a plain request does what the general way does (§6).
 
 The TLA+ models cover what one process cannot see. The first is `spec/tla/commit_outcome/`. It holds a client with one
 connection, the server's process, a cancel on a connection of its own, and a network that breaks any of
@@ -1879,6 +1892,9 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
     another type gives a wrong value in the program and no error. The types are checked once for each session and table.
 56. **A key struct of its own.** The other way marks the key in the struct of the row. But the server sends the key alone for
     a delete, so the other fields of that row would have no value.
+57. **A short way for plain requests, beside the general one.** One way for all requests is less code to read. But each query
+    then ran through the code for errors, cancels, COPY, logins and replicas, and each step asked whether one of them was
+    there. A processor also waits for code that it has not run for some time. The proof makes the second way safe.
 
 ## 16. The owner's rulings
 

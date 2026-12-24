@@ -40,6 +40,9 @@ pub const WriteCursor = struct {
     /// Whether a commit must roll back, because a statement of its transaction did not run.
     rolls_back: bool = false,
 
+    /// That of a request which is one statement, once it is whole.
+    pub const at_end: WriteCursor = .{ .next = .end, .part = 1, .unprepared = .initEmpty() };
+
     pub fn init(request: *const Request, unprepared: Parts, rolls_back: bool) WriteCursor {
         assert(!rolls_back or request.kind == .commit);
         const after_begin = first_after_begin(request, unprepared);
@@ -170,6 +173,12 @@ fn write_part(writer: *Writer, part: *const request_module.Part) Error!void {
         .copy => unreachable,
     }
     try wire.client.execute(writer);
+}
+
+/// Writes all that a request of one prepared statement needs. After an error, the caller drops the writer.
+pub fn write_alone(writer: *Writer, part: *const request_module.Part) Error!void {
+    try write_bind(writer, names[part.statement.declared], &part.parameters);
+    try wire.client.execute_and_sync(writer);
 }
 
 /// BEGIN goes through the extended protocol. After an error there, the server drops the statements that

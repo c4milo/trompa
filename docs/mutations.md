@@ -43,7 +43,7 @@ Run on 2026-12-22, with `zig build test-core`, C11 to C24 on 2026-12-23, and C25
 ## wire
 
 Run on 2026-12-22, with `zig build test-wire`, W24 to W26 and W42 to W56 on 2026-12-23, and
-W57 to W83 on 2026-12-24. Each one was caught.
+W57 to W88 on 2026-12-24. Each one was caught.
 
 | Id | File | Change | What fails |
 | --- | --- | --- | --- |
@@ -128,6 +128,11 @@ W57 to W83 on 2026-12-24. Each one was caught.
 | W81 | `change.zig` | a table can have any replica identity | "a message that trompa does not ask for, or one that breaks its format, is refused" |
 | W82 | `change.zig` | a begin can have bytes after it | "a change that is cut anywhere, or that has a byte more, is refused" |
 | W83 | `change.zig` | an update can have bytes after it | "a change that is cut anywhere, or that has a byte more, is refused" |
+| W84 | `frame.zig` | `whole_len` takes a length that is shorter than itself | "a message that is whole has its length, and each other start of a stream has none" |
+| W85 | `frame.zig` | `whole_len` takes a message of which a part is missing | "a message that is whole has its length, and each other start of a stream has none" |
+| W86 | `frame.zig` | `whole_len` takes a body one byte over the limit | "a message that is whole has its length, and each other start of a stream has none" |
+| W87 | `client.zig` | the Sync goes out before the Execute | "the messages of a statement" |
+| W88 | `row.zig` | `whole_rows_len` counts what is behind the last whole row | "the rows that are whole end before a part of one, and before another message" |
 
 ## value
 
@@ -429,7 +434,7 @@ Run on 2026-12-23, with `zig build test-tls`, `zig build test-connection` and
 
 ## connection
 
-Run on 2026-12-22, with `zig build test-connection` and `zig build test-connection_test`, and N142 to N212 on
+Run on 2026-12-22, with `zig build test-connection` and `zig build test-connection_test`, and N142 to N227 on
 2026-12-24. Each one was caught. Where several tests fail, the table names one. N187, N189 and N207 fail in
 `zig build test-pool_test`.
 
@@ -647,6 +652,21 @@ Run on 2026-12-22, with `zig build test-connection` and `zig build test-connecti
 | N210 | `connection_replication.zig` | each warning ends the replication | "a notice, a warning or a setting can come between two changes" |
 | N211 | `connection_replication.zig` | the last words of a session do not say how far the program is | "a client that leaves tells the server of a quiet log" |
 | N212 | `connection_replication.zig` | an old server without the publication gives its own error | "no change is passed over when the publication is younger than the slot" |
+| N213 | `connection_plain.zig` | a statement of a transaction goes out by the short way | "the short way refuses each other request, and writes nothing" |
+| N214 | `connection_plain.zig` | two statements go out by the short way | "the short way refuses each other request, and writes nothing" |
+| N215 | `connection_plain.zig` | a statement that is not prepared goes out by the short way | "the short way refuses each other request, and writes nothing" |
+| N216 | `connection_plain.zig` | a statement goes out while the server still waits for the refusal of a COPY | "the short way refuses each other request, and writes nothing" |
+| N217 | `connection_plain.zig` | a failed transaction before it fails the next request | "a statement alone goes out by the short way as by the general one" |
+| N218 | `connection_plain.zig` | a transaction that the server lost is still lost at the next request | "a statement alone goes out by the short way as by the general one" |
+| N219 | `connection_plain.zig` | the bytes of a row that is too long are read as messages | "what is in a row that is too long is no message, whatever it looks like" |
+| N220 | `connection_plain.zig` | messages are read before the end of a statement that will not go out | "a statement that will not go out ends before the connection reads" |
+| N221 | `connection_plain.zig` | BindComplete can have a body | "an answer to a statement that has an unusual end says what is true" |
+| N222 | `connection_plain.zig` | the short way takes a ROLLBACK as any other command | "an answer to a statement that has an unusual end says what is true" |
+| N223 | `progress_plain.zig` | a request with an error gets its rows | "a row that nobody gets must be right too" |
+| N224 | `progress_plain.zig` | a statement that leaves a transaction open has committed | "an answer to a statement that has an unusual end says what is true" |
+| N225 | `progress_plain.zig` | the end of a request that failed has no cause | "a stream from the server is cut and ended at each byte" |
+| N226 | `input.zig` | the start of a TLS record is dropped with the last message | "a session starts with each kind of server, and direct TLS needs the name of the protocol" |
+| N227 | `connection_plain.zig` | the messages before the rows stay in the input | "each scenario comes to what it expects" |
 
 Rows N34 and later were run on 2026-12-23, for what the pool needs of a connection. N1 to N33 were run again
 that day. N45, N66 and N71 need `zig build test-pool_test`, because only a pool makes such a request.
@@ -656,7 +676,7 @@ test-pool_test`, and so do N80, N81, N87 and N102.
 
 ## pool
 
-Run on 2026-12-23, with `zig build test-pool` and `zig build test-pool_test`, and Q323 to Q349 on 2026-12-24. Each one
+Run on 2026-12-23, with `zig build test-pool` and `zig build test-pool_test`, and Q323 to Q352 on 2026-12-24. Each one
 was caught. Where several tests fail, the table names one.
 
 | Id | File | Change | The test that fails |
@@ -1167,7 +1187,7 @@ Run on 2026-12-23 against PostgreSQL 18.7, and S8 against 18.6, with `tools/chec
 
 ## The proofs
 
-Run on 2026-12-22, with `zig build verify -- <proof>`, P3, P4 and P22 to P31 on 2026-12-23, and P32 to P39 on
+Run on 2026-12-22, with `zig build verify -- <proof>`, P3, P4 and P22 to P31 on 2026-12-23, and P32 to P43 on
 2026-12-24. Each one was caught.
 
 | Id | File | Change | The proof that fails |
@@ -1211,6 +1231,10 @@ Run on 2026-12-22, with `zig build verify -- <proof>`, P3, P4 and P22 to P31 on 
 | P37 | `wire/replication.zig` | a keepalive can have bytes after it | `proof_what_a_server_streams_lies_in_its_body` |
 | P38 | `connection/replication/replication_place.zig` | a quiet log is confirmed before the commits are | `proof_a_server_hears_only_what_the_program_stored` |
 | P39 | `connection/replication/replication_place.zig` | a server whose log is too short is taken | `proof_a_server_hears_only_what_the_program_stored` |
+| P40 | `connection/progress_plain.zig` | the rows of the statements before this one are not counted | `proof_the_short_way_of_a_plain_request_is_the_long_one` |
+| P41 | `connection/progress_plain.zig` | the end of a request that failed has no cause | `proof_the_short_way_of_a_plain_request_is_the_long_one` |
+| P42 | `connection/progress_plain.zig` | a statement that ran leaves no sign of its result | `proof_the_short_way_of_a_plain_request_is_the_long_one` |
+| P43 | `wire/frame.zig` | `whole_len` takes no message that ends with the input | `proof_a_whole_message_is_a_frame` |
 
 Run them in the tree itself. In a copy of the tree with its `.zig-cache`, Zig can find the first tree's
 files, and the proof then passes.

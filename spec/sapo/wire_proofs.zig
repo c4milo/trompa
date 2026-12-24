@@ -59,6 +59,17 @@ pub fn proof_a_frame_lies_in_its_input_and_its_limit() void {
     }
 }
 
+/// The short question of a connection has the answer of `next`, for each tag that a server can send.
+pub fn proof_a_whole_message_is_a_frame() void {
+    const input = any_body();
+    const kept_bytes = sapo.any(usize);
+    sapo.assume(kept_bytes <= wire.limits.message_length_max);
+    const found = wire.frame.next(input, kept_bytes) catch |err| return sapo.assert(err == error.Malformed, "the only error");
+    const len = wire.frame.whole_len(input, kept_bytes);
+    sapo.assert((found == .frame) == (len != null), "a message is whole when it is a frame");
+    if (found == .frame) sapo.assert(found.frame.bytes() == len.?, "its length is that of the frame");
+}
+
 /// The place where a read of the socket ends changes no message: a part of the input gives the answer
 /// of the whole input, or it is incomplete.
 pub fn proof_a_cut_changes_no_frame() void {

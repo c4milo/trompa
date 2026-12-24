@@ -57,6 +57,19 @@ pub const Input = struct {
 
     /// Moves what is left to the start, and gives the room behind it.
     pub fn room(self: *Input) []u8 {
+        if (self.start == self.end and self.records_start == self.records_end) {
+            self.start = 0;
+            self.end = 0;
+            self.records_start = 0;
+            self.records_end = 0;
+        } else {
+            self.move_to_start();
+        }
+        const left = self.buffer[self.records_end..];
+        return if (self.channel == .answer) left[0..1] else left;
+    }
+
+    noinline fn move_to_start(self: *Input) void {
         const messages_left = self.end - self.start;
         const records_left = self.records_end - self.records_start;
         std.mem.copyForwards(u8, self.buffer[0..messages_left], self.buffer[self.start..self.end]);
@@ -65,8 +78,6 @@ pub const Input = struct {
         self.end = messages_left;
         self.records_start = messages_left;
         self.records_end = messages_left + records_left;
-        const left = self.buffer[self.records_end..];
-        return if (self.channel == .answer) left[0..1] else left;
     }
 
     /// The first `count` bytes of the last `room` have come.

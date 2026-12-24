@@ -170,7 +170,7 @@ fn on_error(self: *Connection, report: *const wire.report.Report) ?*const Event 
     if (report.severity != .failure) return on_fatal(self, report);
     if (self.phase == .starting or self.queue_count == 0) return on_fatal(self, report);
     const progress = &self.queue[0].progress;
-    if (!progress.has_error) self.server_error.store(report);
+    if (!progress.unusual.has_error) self.server_error.store(report);
     forget_statements(self, report);
     const kind: @FieldType(Received, "failure") = if (report.state == .in_failed_sql_transaction) .aborted_transaction else .other;
     _ = progress.receive(.{ .failure = kind }) catch return violate(self);
@@ -182,7 +182,7 @@ fn on_error(self: *Connection, report: *const wire.report.Report) ?*const Event 
 
 fn on_fatal(self: *Connection, report: *const wire.report.Report) ?*const Event {
     // An ERROR of the same request says more about it than the end of the session does.
-    const has_error = self.queue_count > 0 and self.queue[0].progress.has_error;
+    const has_error = self.queue_count > 0 and self.queue[0].progress.unusual.has_error;
     if (!has_error) self.server_error.store(report);
     if (self.replication) |replication| connection_replication.note_error(self, replication, report);
     self.is_error_of_close = !has_error;
@@ -235,7 +235,7 @@ fn refuse_copy(self: *Connection, pending: *Pending) void {
     send.fill(self);
 }
 
-fn end_request(self: *Connection, end: *const progress_module.End) *const Event {
+pub fn end_request(self: *Connection, end: *const progress_module.End) *const Event {
     // The server has no error to say that the transaction must not commit.
     if (end.cause == .type_mismatch) self.spoil();
     if (self.queue[0].request.kind == .statements and !end.is_transaction_open) {
@@ -285,7 +285,7 @@ fn without_body(body: []const u8, received: Received) ?Received {
 }
 
 /// PREPARE TRANSACTION leaves the commit to a later command, so it is no commit either.
-fn command_of(tag: []const u8) progress_module.Command {
+pub fn command_of(tag: []const u8) progress_module.Command {
     if (tag.len == 0) return .other;
     return switch (tag[0]) {
         'C' => if (std.mem.eql(u8, tag, "COMMIT")) .commit else .other,
@@ -342,27 +342,24 @@ fn columns_expected(self: *const Connection) usize {
     return description.columns.len;
 }
 
-/// The rows that have arrived whole, from the one at the start of the input on. A message that is no row waits for the
-/// next call. What the rows hold is checked when the program takes them.
+/// The rows that have arrived whole, from the one at the start of the input on.
 fn collect_rows(self: *Connection) ?*const Event {
     const messages = self.input.messages();
-    const body_bytes_max = self.input.body_bytes_max();
-    var rest = messages;
-    // Each pass takes a byte at least.
-    for (0..messages.len) |_| {
-        rest = rest[wire.row.whole_len(rest, body_bytes_max) orelse break ..];
-    }
-    const len = messages.len - rest.len;
+    const len = wire.row.whole_rows_len(messages, self.input.body_bytes_max());
     // The first row has no count of columns.
-    if (len == 0) return violate(self);
-    self.rows_bytes = len;
+    return if (len == 0) violate(self) else give_rows(self, messages[0..len]);
+}
+
+/// Gives the program rows at the start of the input. What they hold is checked when the program takes them.
+pub fn give_rows(self: *Connection, messages: []const u8) *const Event {
+    self.rows_bytes = messages.len;
     const part = self.queue[0].progress.part;
     const is_dynamic = self.queue[0].request.parts[part].statement == .dynamic;
     return self.give(.{ .rows = .{
         .part = part,
         .column_type_ids = if (is_dynamic) self.column_type_ids[0..@min(self.column_count, self.column_type_ids.len)] else &.{},
         .column_count = columns_expected(self),
-        .messages = messages[0..len],
+        .messages = messages,
     } });
 }
 
