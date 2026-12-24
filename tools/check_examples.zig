@@ -157,6 +157,8 @@ const password = "pencil";
 /// PostgreSQL's own count, which is the least that trompa takes by default.
 const login_iterations = 4096;
 const tick_ns = 10 * std.time.ns_per_ms;
+/// The ticks in which the server hears the last word of the last program.
+const last_ticks_max: usize = 100;
 /// A program that needs longer is stuck.
 const program_limit_ms = 30_000;
 
@@ -209,7 +211,7 @@ pub fn main(init: std.process.Init) !void {
     }
     if (server.database.committed[add_place] != jobs_count) return error.JobsNotAdded;
     if (replica.connections == 0) return error.ReplicaNotUsed;
-    if (server.database.log.slot.?.confirmed != server.database.log.end) return error.ChangesNotConfirmed;
+    if (!is_confirmed()) return error.ChangesNotConfirmed;
 }
 
 fn fill(pointer: *anyopaque, bytes: []u8) void {
@@ -219,18 +221,27 @@ fn fill(pointer: *anyopaque, bytes: []u8) void {
 
 /// Runs the servers until the programs have ended.
 fn serve(io: std.Io, shared: *Shared) !void {
+    while (!shared.has_ended.load(.acquire)) try serve_once(io);
+    // The last word of a program can still be on its way when the program has ended.
+    for (0..last_ticks_max) |_| if (!is_confirmed()) try serve_once(io);
+}
+
+fn serve_once(io: std.Io) !void {
     const servers = [_]*loopback.Server{ &server, &token_server, &replica };
     var events: [64]rotor.Event = undefined;
-    while (!shared.has_ended.load(.acquire)) {
-        const now_ns: u64 = @intCast(std.Io.Clock.awake.now(io).nanoseconds);
-        for (servers) |one| try one.drive(now_ns);
-        const count = try loop.tick(&events, tick_ns);
-        for (events[0..count]) |event| {
-            for (servers) |one| {
-                if (try one.apply(event, now_ns)) break;
-            } else if (!try name_server.apply(event)) return error.UnexpectedEvent;
-        }
+    const now_ns: u64 = @intCast(std.Io.Clock.awake.now(io).nanoseconds);
+    for (servers) |one| try one.drive(now_ns);
+    const count = try loop.tick(&events, tick_ns);
+    for (events[0..count]) |event| {
+        for (servers) |one| {
+            if (try one.apply(event, now_ns)) break;
+        } else if (!try name_server.apply(event)) return error.UnexpectedEvent;
     }
+}
+
+/// Whether the program that follows the changes has confirmed each of them.
+fn is_confirmed() bool {
+    return server.database.log.slot.?.confirmed == server.database.log.end;
 }
 
 fn run_programs(shared: *Shared) void {
