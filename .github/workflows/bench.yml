@@ -5,9 +5,11 @@
 # processor there, and one machine is one sample, so the comparison runs on three. The numbers of one machine compare, and
 # no time of one compares with a time of another.
 #
-# The job `charts` runs bench/competitors/publish.py, which draws the charts and shows what changed since the release
-# before. On a release tag it also attaches the results and the charts to the release, writes them into its notes, and
-# puts the charts into the branch `charts`, from which the README shows them.
+# trompa of the release before runs in turns with the libraries, so what changed since then is measured on one machine too.
+#
+# The job `charts` runs bench/competitors/publish.py, which draws the charts. On a release tag it also attaches the results
+# and the charts to the release, writes them into its notes, and puts the charts into the branch `charts`, from which the
+# README shows them.
 name: bench
 
 on:
@@ -20,7 +22,7 @@ on:
         type: boolean
         default: false
       only:
-        description: "Arguments of compare.py for a part of the comparison, such as: --only trompa --only libpq --panel one"
+        description: "Arguments of compare.py for a part of the comparison, such as: --only trompa --before --panel one"
         type: string
         default: ""
       run:
@@ -52,6 +54,9 @@ jobs:
         machine: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The tags name the release before, and its source is in the history.
+          fetch-depth: 0
       - uses: ./.github/actions/zig
       - name: Install PostgreSQL 18 and libpq
         run: |
@@ -79,7 +84,7 @@ jobs:
       - name: Build the programs, and run them in turns
         env:
           QUICK: ${{ inputs.quick && '--quick' || '' }}
-          ONLY: ${{ inputs.only }}
+          ONLY: ${{ inputs.only || '--before' }}
         run: |
           # shellcheck disable=SC2086 # Each word is an argument.
           python3 bench/competitors/compare.py --build $QUICK $ONLY /usr/lib/postgresql/18/bin "results-${{ matrix.machine }}.json"
@@ -102,9 +107,6 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v7
-        with:
-          # The tags name the release before.
-          fetch-depth: 0
       - uses: actions/download-artifact@v7
         with:
           pattern: results-*

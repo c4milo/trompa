@@ -79,7 +79,7 @@ def kind_of(change):
 
 def lines_of(changes, found):
     """What the heading says of the release before. `found` has the change of each number of trompa, or None."""
-    if changes.previous is None or not any(found):
+    if not any(found):
         return []
     return [f"The dashed line is trompa {changes.tag}. An arrow marks a change of 5%",
             "or more on every machine: green is better, and red is worse."]

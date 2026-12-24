@@ -6,6 +6,7 @@ import chart_parts as parts
 from libraries import TROMPA
 from measures import BINS_PER_DECADE
 
+NS_PER_US = 1000
 TICKS_US = {10: "10 µs", 100: "100 µs", 1000: "1 ms", 10_000: "10 ms", 100_000: "100 ms"}
 
 # A row holds its histogram, and the marks lie on its lower edge.
@@ -43,16 +44,15 @@ def height_of(share):
 class Moved:
     """How the two percentiles of trompa changed since the release before."""
 
-    def __init__(self, changes, panel, rate, own):
+    def __init__(self, changes, panel, rate):
         self.p50 = changes.percentile(panel, rate, "p50_ns")
         self.p99 = changes.percentile(panel, rate, "p99_ns")
-        # The chart shows all machines, and only some of them can compare. So the change is applied to what it shows.
-        self.before = [middle / change.ratio for middle, change in ((own.p50.middle, self.p50), (own.p99.middle, self.p99)) if change]
+        self.before = [change.before / NS_PER_US for change in (self.p50, self.p99) if change]
 
 
 def draw(results, titles, facts, changes):
     panels = {panel: (rate, results.answers(panel, rate)) for panel in results.first["latency"] if (rate := results.common_rate(panel))}
-    moved = {panel: Moved(changes, panel, rate, answers[TROMPA]) for panel, (rate, answers) in panels.items()}
+    moved = {panel: Moved(changes, panel, rate) for panel, (rate, _) in panels.items()}
     scale = Scale([answers for _, answers in panels.values()], [time for own in moved.values() for time in own.before])
     lines = ["Left is better. Each shape is a histogram of all answers. A fifth of",
              "the height less is ten times fewer answers, so the few slow ones",

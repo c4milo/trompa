@@ -6,6 +6,8 @@
 It builds one program for each library, starts a server, and runs the programs one at a time in turns. Each program
 has one core of its own. chart.py draws the results. Run it on Linux, as a user that is not root, on a machine with
 four cores that does nothing else. `--quick` measures for less time, to see that everything works.
+
+`--before` also runs trompa of the release before, so that the charts show what changed since then.
 """
 
 import argparse
@@ -19,6 +21,7 @@ import subprocess
 import tempfile
 
 import libraries as libraries_module
+import release_before
 from libraries import LIBRARIES, OUTPUT, TROMPA, VARIANTS
 from server import Server
 
@@ -32,8 +35,9 @@ SERVER_CORES = {"throughput": "1-3", "latency": "2-3"}
 THROUGHPUT_PANELS = {"one": ("one", False), "batch": ("batch", False), "many": ("many", False), "copy": ("copy", False), "one_tls": ("one", True)}
 LATENCY_PANELS = {"one": ("one", False), "many": ("many", False), "one_tls": ("one", True)}
 
-# It goes up when a part is measured in another way. The chart of a release then marks no change of that part.
-METHOD = {"throughput": 2, "latency": 3}
+# A number goes up when trompa's program does that work in another way. The release before then does not run it, because
+# the difference would not be one of the library.
+METHOD = {"one": 1, "batch": 1, "many": 1, "copy": 1}
 
 # The rows of one load of the work `copy`.
 COPY_ROWS = 1000
@@ -46,10 +50,10 @@ CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
 
 
 class Comparison:
-    def __init__(self, server, options):
+    def __init__(self, server, options, libraries):
         self.server = server
         self.options = options
-        self.libraries = chosen(options.only)
+        self.libraries = libraries
         # What moves the bytes of trompa's program: io_uring or epoll.
         self.backend = None
 
@@ -88,20 +92,22 @@ class Comparison:
             raise SystemExit(f"{library.name} ran nothing at {work}")
         if work == "copy":
             self.server.check_copied(COPY_ROWS, COPY_ROWS * result["statements"])
-        self.backend = result.get("backend", self.backend)
+        if library.name != release_before.NAME:
+            self.backend = result.get("backend", self.backend)
         return result
 
     def measure_latency(self):
         return {panel: self.climb(panel, work, is_secure) for panel, (work, is_secure) in self.panels(LATENCY_PANELS).items()}
 
     def climb(self, panel, work, is_secure):
-        """Raises the rate until one library does not hold it. The chart shows the highest rate that all held."""
+        """Raises the rate until one library does not hold it. The chart shows the highest rate that all held. The release
+        before is no library of the chart, so it does not count."""
         results = {library.name: {} for library in self.able(work)}
         for rate in RATES:
             rounds = [[self.run_at_rate(library, work, is_secure, rate) for library in self.able(work)] for _ in range(self.options.latency_rounds)]
             for index, library in enumerate(self.able(work)):
                 results[library.name][rate] = [runs[index] for runs in rounds]
-            failed = [name for name, runs in results.items() if not all(holds(run) for run in runs[rate])]
+            failed = [name for name, runs in results.items() if name != release_before.NAME and not all(holds(run) for run in runs[rate])]
             print(f"latency, {panel}: {rate} a second" + (f", which {', '.join(failed)} did not hold" if failed else ""), flush=True)
             if failed:
                 break
@@ -141,6 +147,26 @@ def chosen(names):
     return [known[name] for name in names]
 
 
+def with_release_before(names, tag):
+    """The libraries to run. The release before comes right before trompa, which is the first of all libraries."""
+    if tag is None:
+        return chosen(names)
+    tag = tag or release_before.tag_before()
+    if tag is None:
+        print("no release comes before this commit", flush=True)
+        return chosen(names)
+    return [release_before.library(tag, METHOD), *chosen(names)]
+
+
+def set_apart(results):
+    """Moves the numbers of the release before out of those of the libraries, because no chart has a row for it."""
+    name = release_before.NAME
+    if name not in results["versions"]:
+        return
+    results["before"] = {"version": results["versions"].pop(name)} | {
+        part: {panel: runs.pop(name) for panel, runs in results[part].items() if name in runs} for part in ("throughput", "latency") if part in results}
+
+
 def holds(run):
     """Whether each answer came, and the 99th percentile is under the bound."""
     return run["answered"] == run["planned"] and run["p99_ns"] < P99_NS_MAX
@@ -172,18 +198,20 @@ def main():
     parser.add_argument("--only", action="append", help="a library to run; repeat it for more. trompa-epoll is trompa without io_uring")
     parser.add_argument("--panel", action="append", help="a panel to measure: one, batch, many, copy or one_tls")
     parser.add_argument("--no-latency", action="store_true", help="measure the throughput alone")
+    parser.add_argument("--before", nargs="?", const="", metavar="TAG", help="also run trompa of the release before, or of the release with this tag")
     options = parser.parse_args()
     if options.quick:
         options.rounds = options.latency_rounds = options.seconds = 1
 
     print(f"{processor()}, Linux {platform.release()}", flush=True)
+    libraries = with_release_before(options.only, options.before)
     if options.build:
         # The load generator is built with trompa.
-        named = chosen(options.only)
-        libraries_module.build([library for library in LIBRARIES if library.name == TROMPA or library in named])
+        trompa = next(library for library in LIBRARIES if library.name == TROMPA)
+        libraries_module.build(libraries if trompa in libraries else [trompa, *libraries])
     with tempfile.TemporaryDirectory(prefix="bench") as directory:
         server = Server(options.programs, directory)
-        comparison = Comparison(server, options)
+        comparison = Comparison(server, options, libraries)
         try:
             server.create(SERVER_CORES["throughput"])
             results = {
@@ -191,7 +219,6 @@ def main():
                 "kernel": platform.release(),
                 "server": server.query("SHOW server_version").strip(),
                 "versions": {library.name: library.version() for library in comparison.libraries},
-                "method": METHOD,
                 "connections": CONNECTIONS,
                 "seconds": options.seconds,
                 "throughput": comparison.measure_throughput(),
@@ -204,6 +231,7 @@ def main():
                 results["latency"] = comparison.measure_latency()
         finally:
             server.stop()
+    set_apart(results)
     with open(options.output, "w") as file:
         json.dump(results, file, indent=1)
 

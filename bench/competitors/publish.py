@@ -1,26 +1,25 @@
 #!/usr/bin/env python3
-"""Draws the charts of a run of bench.yml against the release before, and publishes them (docs/performance.md).
+"""Draws the charts of a run of bench.yml, and publishes them (docs/performance.md).
 
     python3 bench/competitors/publish.py [--release <tag>] [--readme] <run> <directory>
 
-The directory has the `results-<machine>.json` of the run, and gets the charts. The release before is the one with the
-highest version under `--release`, or under what will be the next one.
+The directory has the `results-<machine>.json` of the run, and gets the charts.
 
 `--release` attaches the results and the charts to that release, and writes them into its notes. `--readme` puts the
 charts into the branch `charts`, which has one commit, and from which the README shows them. `--release` does both. The
-workflow runs this with the token of its run. It needs `gh` and the tags of the repository.
+workflow runs this with the token of its run. It needs `gh`.
 """
 
 import argparse
 import glob
 import os
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
 
 import chart
+from release_before import version_of
 
 REPOSITORY = "c4milo/trompa"
 BRANCH = "charts"
@@ -30,19 +29,6 @@ RESULTS = "results-*.json"
 TABLES = "results.md"
 CHANGES = "## Changes since"
 SECTION = "## Performance"
-TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
-
-
-def version_of(tag):
-    """The numbers of a release's tag, or None for a tag of another kind."""
-    found = TAG.fullmatch(tag)
-    return tuple(map(int, found.groups())) if found else None
-
-
-def tag_before(tag, tags):
-    """The release before `tag`, or the last one when `tag` is None. None when there is no release."""
-    known = [name for name in tags if version_of(name) and (tag is None or version_of(name) < version_of(tag))]
-    return max(known, key=version_of, default=None)
 
 
 def section_of(tables, run, commit):
@@ -68,17 +54,6 @@ def with_section(notes, section):
 
 def run(*command, **options):
     return subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True, **options).stdout.strip()
-
-
-def fetch_results(tag, directory):
-    """The results of a release: its files. 0.1.0 has none, so its own run has them, for 90 days."""
-    os.makedirs(directory)
-    done = subprocess.run(["gh", "release", "download", tag, "--repo", REPOSITORY, "--pattern", RESULTS, "--dir", directory], check=False)
-    if done.returncode != 0:
-        measured = run("gh", "run", "list", "--repo", REPOSITORY, "--workflow", "bench.yml", "--branch", tag, "--status", "success", "--limit", "1", "--json", "databaseId", "--jq", ".[].databaseId")
-        if measured:
-            subprocess.run(["gh", "run", "download", measured, "--repo", REPOSITORY, "--dir", directory], check=False)
-    return sorted(path for path in glob.glob(os.path.join(directory, "**", "results*.json"), recursive=True))
 
 
 def write_branch(directory, name):
@@ -123,10 +98,7 @@ def main():
         raise SystemExit(f"{options.release} is no tag of a release")
 
     results = sorted(glob.glob(os.path.join(options.directory, RESULTS)))
-    before = tag_before(options.release, run("git", "tag", "--list").split())
-    previous = fetch_results(before, os.path.join(options.directory, "previous")) if before else []
-    print(f"the release before is {before}, with {len(previous)} files of results", flush=True)
-    chart.draw(options.directory, results, previous, f"Run {options.run}.")
+    chart.draw(options.directory, results, f"Run {options.run}.")
     if options.release or options.readme:
         commit = write_branch(options.directory, options.release or f"run-{options.run}")
         print(f"the branch {BRANCH} is at {commit}", flush=True)

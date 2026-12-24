@@ -46,9 +46,10 @@ def package_version(name):
     return json.loads(text_of(HERE, "node", "package-lock.json"))["packages"][f"node_modules/{name}"]["version"]
 
 
-def trompa_version():
-    commit = output_of("git", "rev-parse", "--short=8", "HEAD", cwd=ROOT)
-    version = re.search(r'\.version = "([^"]+)"', text_of(ROOT, "build.zig.zon")).group(1)
+def trompa_version(tree=ROOT, revision="HEAD"):
+    """The version in the files of `tree`, and the commit that `revision` names."""
+    commit = output_of("git", "rev-parse", "--short=8", revision + "^{commit}", cwd=ROOT)
+    version = re.search(r'\.version = "([^"]+)"', text_of(tree, "build.zig.zon")).group(1)
     return f"{version}, commit {commit}"
 
 
