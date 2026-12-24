@@ -65,7 +65,7 @@ fn kind_of(comptime Scalar: type) ?Kind {
 }
 
 /// Whether the type is an enum whose fields are its only values. Another value has no name to send.
-fn is_label(comptime Type: type) bool {
+pub fn is_label(comptime Type: type) bool {
     return switch (@typeInfo(Type)) {
         .@"enum" => |info| info.is_exhaustive,
         else => false,
