@@ -1,7 +1,7 @@
 //! Runs each example program against a simulated server on the loopback, and compares what it prints.
 //!
 //!     check_examples <backend> <root.pem> <one_query> <answer_later> <compare_and_swap> <load_items> <job_queue>
-//!         <logs_and_traces> <token_login> <read_from_replica> <token>
+//!         <logs_and_traces> <token_login> <read_from_replica> <follow_changes> <token>
 //!
 //! The programs get the server from the environment, as they get a real one. The servers run on this thread, and
 //! another one starts the programs and waits for them.
@@ -106,6 +106,23 @@ const script: []const sim.Answer = &.{
         .gives_position = true,
         .tag = "SELECT 1",
     },
+    .{
+        .sql = "INSERT INTO items (id, name, stock) VALUES ($1, $2, $3) ON CONFLICT (id) DO UPDATE SET stock = items.stock + excluded.stock",
+        .parameter_type_ids = &.{ int8_id, text_id, int4_id },
+        .tag = "INSERT 0 1",
+        .writes = true,
+    },
+};
+/// What the log of the server has when a program replicates.
+const items: sim.replication_log.LogTable = .{
+    .id = 1,
+    .name = "items",
+    .columns = &.{ .{ .name = "id", .type_id = int8_id, .is_key = true }, .{ .name = "name", .type_id = text_id }, .{ .name = "stock", .type_id = int4_id } },
+};
+const added: sim.replication_log.LogChange = .{
+    .kind = .insert,
+    .tables = &.{&items},
+    .new = &.{ .{ .binary = "\x00" ** 7 ++ "\x01" }, .{ .binary = "anvil" }, .{ .binary = "\x00\x00\x00\x03" } },
 };
 
 /// The lines that each program prints, in the order of the arguments. Two calls of `answer_later` can end in either
@@ -123,6 +140,7 @@ const outputs = [_][]const u8{
         "info(trompa): connection N, endpoint N, server process N: ended (closed)\n",
     "ada@example.com\n",
     "Ada\n",
+    "put 1: anvil, 3 in stock\nsaved\n",
 };
 /// The program that finds its server by its name.
 const program_with_name = 1;
@@ -177,6 +195,10 @@ pub fn main(init: std.process.Init) !void {
     try replica.init(&loop, .{ .script = script, .session = .{ .login = with_password.login, .is_standby = true }, .tls = server_tls, .database = &server.database, .tag = loopback.constants.replica_tag });
     try name_server.init(&loop, .{ .name = sim.certificates.host, .ipv4 = loopback.constants.loopback_ipv4 });
 
+    server.database.log.slot = .{ .name = "search", .confirmed = 1 };
+    server.database.log.publication = "items";
+    server.database.log.commit(&.{added});
+
     var shared: Shared = .{ .init = init, .arguments = arguments };
     const thread = try std.Thread.spawn(.{}, run_programs, .{&shared});
     try serve(init.io, &shared);
@@ -187,6 +209,7 @@ pub fn main(init: std.process.Init) !void {
     }
     if (server.database.committed[add_place] != jobs_count) return error.JobsNotAdded;
     if (replica.connections == 0) return error.ReplicaNotUsed;
+    if (server.database.log.slot.?.confirmed != server.database.log.end) return error.ChangesNotConfirmed;
 }
 
 fn fill(pointer: *anyopaque, bytes: []u8) void {

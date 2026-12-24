@@ -42,6 +42,7 @@ The name is Spanish for an elephant's trunk. The elephant is PostgreSQL's animal
 | Many rows | COPY in both directions: rows as Zig structs into a table, and text or CSV into a table and out of it |
 | Migrations | Your program holds its SQL migrations and applies the missing ones in order. Two copies can start together |
 | Notifications | LISTEN and NOTIFY, on a connection of its own that comes back after a loss |
+| Logical replication | Each committed change of your tables as a typed event, with a guard for the disk of the server |
 | Types | [23 types of PostgreSQL](#types), your own enums, arrays of all these, and NULL |
 | Control | A timeout on each request, cancel, and a flow that waits until you ask for more rows |
 | Pool | A fixed count of connections, with health checks, reconnects and failover to another server |
@@ -386,6 +387,60 @@ You get one answer, and it has the write. The replica says how far it is in the 
 no time. A position is a number: you can keep it with the session of a user, for the reads of the next page.
 [read_from_replica.zig](examples/read_from_replica.zig) is a whole program.
 
+### Follow the changes of a table
+
+Your search index or your cache must follow a table. Your program can ask for new rows again and again, or PostgreSQL
+can send it each change after the commit, in the order of the commits. PostgreSQL calls this logical replication. It
+needs two things in the database, which you make once:
+
+- A **publication** names the tables: `CREATE PUBLICATION items FOR TABLE items`.
+- A **slot** remembers how far your program is: `SELECT pg_create_logical_replication_slot('search', 'pgoutput')`.
+
+The server also needs the settings `wal_level = logical` and `max_slot_wal_keep_size`, and your user needs the right
+`REPLICATION`. Then say which columns you want. The first struct is the primary key, and the second one is the row:
+
+```zig
+const Items = trompa.Replicated("items", struct { id: i64 }, struct { id: i64, name: []const u8, stock: i32 });
+```
+
+Give the table to your client with `.replicated = &.{Items}`, and start:
+
+```zig
+const handle = try client.replicate(.{ .slot = "search", .publication = "items" });
+```
+
+Each change is an event:
+
+```zig
+.replicating => index.start_again(),
+.change => |change| switch (change.kind) {
+    .begin => {},
+    .insert => index.put(try change.new(Items)),
+    .update => index.replace(try change.key(Items), try change.new(Items)),
+    .delete => index.remove(try change.key(Items)),
+    .truncate => index.clear(),
+    .commit => |position| {
+        index.save(position);
+        // The server can now drop its log up to here.
+        try client.confirm(handle, position);
+    },
+},
+```
+
+- **`confirm`** tells the server that you have stored each change up to there. After a lost connection, the server sends
+  the changes after it again, so you miss none.
+- **`replicating`** comes at the start and after each reconnect. Drop the changes that you have not stored, because they
+  come again.
+- **Store the position together with your changes.** When your program starts again, give it as `.after`.
+
+A slot has a price: the server keeps its log until your program has read it. While your program runs, trompa moves the
+slot, also when your tables are quiet and others are busy. When your program is down, only the server can guard its disk.
+So trompa refuses to start when `max_slot_wal_keep_size` has no limit. When you no longer need a slot, drop it with
+`pg_drop_replication_slot`.
+
+[follow_changes.zig](examples/follow_changes.zig) is a whole program. [The design](docs/design.md#logical-replication)
+says what happens when a slot is lost.
+
 ### Types
 
 A value travels in PostgreSQL's binary form. trompa checks each type of a statement against the server before the
@@ -445,7 +500,6 @@ design](docs/design.md#4-the-public-api) has the rules.
 
 - **You want a call that blocks until the rows arrive.** [pg.zig](https://github.com/karlseguin/pg.zig) and
   [libpq](https://www.postgresql.org/docs/current/libpq.html) have that.
-- **You need logical replication.** trompa does not have it yet.
 - **You read a type that is not [in the table](#types),** such as a range or a type of PostGIS. Cast it to `text`
   in the SQL, or use another client.
 - **Your server logs in with GSSAPI or a client certificate.**

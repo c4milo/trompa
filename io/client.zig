@@ -182,6 +182,19 @@ pub fn ClientWithTag(comptime options: trompa.PoolOptions, comptime tag: u16) ty
             return self.internal.pool.listen(channel, &listen_options, read_clock(&self.internal));
         }
 
+        /// Gets each change of the tables in the option `replicated`, until `cancel` or `close`. A `replicating` event says that
+        /// the changes come from now on, and again after each reconnect. Each `change` event is one change, or the start or the
+        /// end of a transaction. The program confirms each commit that it has stored.
+        pub fn replicate(self: *Self, replicate_options: trompa.ReplicateOptions) trompa.ReplicateError!trompa.Handle {
+            return self.internal.pool.replicate(&replicate_options, read_clock(&self.internal));
+        }
+
+        /// The program has stored each change up to the commit at `position`, so the server can drop its log before that place.
+        /// The next `drive` or `wait` tells it so.
+        pub fn confirm(self: *Self, handle: trompa.Handle, position: trompa.Position) error{UnknownPosition}!void {
+            return self.internal.pool.confirm(handle, position);
+        }
+
         /// Starts a transaction. The program must end it once, with `commit`, `rollback` or `abandon`.
         pub fn begin(self: *Self, begin_options: BeginOptions) trompa.SubmitError!trompa.Transaction {
             const now_ns = read_clock(&self.internal);
