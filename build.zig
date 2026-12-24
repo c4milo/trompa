@@ -80,7 +80,8 @@ pub fn build(b: *std.Build) void {
     const pepegrillo = pepegrillo_dependency.module("pepegrillo");
 
     const test_step = b.step("test", "Run the lint, then every check and every unit test");
-    test_step.dependOn(add_lint_step(b, pepegrillo));
+    const lint_step = add_lint_step(b, pepegrillo);
+    test_step.dependOn(lint_step);
     add_module_tests(b, graph, test_step);
     const refused_step = add_narrow_test_step(b, "refused-statements");
     refused_statements.add(b, graph.value, refused_step);
@@ -97,6 +98,9 @@ pub fn build(b: *std.Build) void {
     const fmt = &b.addFmt(.{ .paths = &(source_files ++ source_directories), .check = true }).step;
     b.step("fmt", "Check the format of every Zig file").dependOn(fmt);
     test_step.dependOn(fmt);
+    const pre_push = b.step("pre-push", "Run the quick checks that .githooks/pre-push runs");
+    pre_push.dependOn(fmt);
+    pre_push.dependOn(lint_step);
 
     // Last, because it returns early until Zig has fetched sapo.
     verify.add(b, @This(), graph);
