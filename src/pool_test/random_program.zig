@@ -157,7 +157,7 @@ pub const Program = struct {
     }
 
     fn submit(self: *Program, action: Action) !void {
-        if (!self.ledger.has_room()) return;
+        if (!self.ledger.has_space()) return;
         const options = self.draw_options();
         var request = self.new_request(&options);
         const handle = switch (action) {
@@ -236,7 +236,7 @@ pub const Program = struct {
 
     /// Starts a COPY from the client that no request has yet, or one to the client.
     fn submit_copy(self: *Program, transaction: ?usize) !void {
-        if (!self.ledger.has_room()) return;
+        if (!self.ledger.has_space()) return;
         const drawn = self.draw_options();
         var request = self.new_request(&drawn);
         request.transaction = transaction;
@@ -282,7 +282,7 @@ pub const Program = struct {
     }
 
     fn submit_in(self: *Program, transaction: usize) !void {
-        if (!self.ledger.has_room()) return;
+        if (!self.ledger.has_space()) return;
         const id = self.ledger.transactions[transaction].id;
         const options = self.draw_options();
         var request = self.new_request(&options);
@@ -306,7 +306,7 @@ pub const Program = struct {
     }
 
     fn end(self: *Program, index: usize, is_commit: bool) !void {
-        if (!self.ledger.has_room()) return;
+        if (!self.ledger.has_space()) return;
         const transaction = &self.ledger.transactions[index];
         const options = self.draw_options();
         var request = self.new_request(&options);
@@ -335,7 +335,7 @@ pub const Program = struct {
     }
 
     fn listen(self: *Program) !void {
-        if (!self.ledger.has_room()) return;
+        if (!self.ledger.has_space()) return;
         const channel = self.draw.below(fixtures.channels.len);
         var request = self.new_request(&.{ .deadline_ns = never });
         request.channel = channel;
@@ -397,13 +397,13 @@ pub const Program = struct {
     }
 
     /// No two handshakes share their memory.
-    pub fn check_rooms(self: *Program) !void {
-        var used: [RandomPool.rooms_max]bool = @splat(false);
+    pub fn check_handshakes(self: *Program) !void {
+        var used: [RandomPool.handshakes_max]bool = @splat(false);
         const memory = &self.pool.state().memory;
         for (self.pool.state().connections.all()) |*slot| {
-            const room = slot.room orelse continue;
-            try testing.expect(!used[room] and (slot.is_canceler or memory.is_room_used[room]));
-            used[room] = true;
+            const handshake = slot.handshake orelse continue;
+            try testing.expect(!used[handshake] and (slot.is_canceler or memory.is_handshake_used[handshake]));
+            used[handshake] = true;
         }
     }
 
@@ -472,6 +472,6 @@ pub const Program = struct {
             open = std.math.sub(usize, open, 1) catch return error.SlotLost;
         }
         try testing.expectEqual(0, open);
-        for (self.pool.state().memory.is_room_used) |is_used| try testing.expect(!is_used);
+        for (self.pool.state().memory.is_handshake_used) |is_used| try testing.expect(!is_used);
     }
 };

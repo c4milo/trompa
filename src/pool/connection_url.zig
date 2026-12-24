@@ -341,5 +341,5 @@ test "a buffer with the length of the texts is long enough, and a shorter one fa
     var buffer: [texts.len]u8 = undefined;
     _ = try ConnectionUrl.parse(text, &buffer);
     try testing.expectEqualStrings(texts, &buffer);
-    for (0..texts.len) |room| try testing.expectError(error.NoSpaceLeft, ConnectionUrl.parse(text, buffer[0..room]));
+    for (0..texts.len) |size| try testing.expectError(error.NoSpaceLeft, ConnectionUrl.parse(text, buffer[0..size]));
 }

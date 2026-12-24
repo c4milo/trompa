@@ -55,8 +55,8 @@ pub const Input = struct {
         return self.buffer.len - record_bytes - wire.constants.header_bytes;
     }
 
-    /// Moves what is left to the start, and gives the room behind it.
-    pub fn room(self: *Input) []u8 {
+    /// Moves what is left to the start, and gives the free space behind it.
+    pub fn free_space(self: *Input) []u8 {
         if (self.start == self.end and self.records_start == self.records_end) {
             self.start = 0;
             self.end = 0;
@@ -80,7 +80,7 @@ pub const Input = struct {
         self.records_end = messages_left + records_left;
     }
 
-    /// The first `count` bytes of the last `room` have come.
+    /// The first `count` bytes of the last `free_space` have come.
     pub fn received(self: *Input, count: usize) void {
         assert(!self.is_ended);
         assert(count <= self.buffer.len - self.records_end);
@@ -110,33 +110,33 @@ pub const Input = struct {
 };
 
 const testing = std.testing;
-const room_bytes: usize = 8;
+const space_bytes: usize = 8;
 
 test "the records follow the messages, and what is left moves to the start" {
-    var buffer: [tls.limits.record_bytes_max + wire.constants.header_bytes + room_bytes]u8 = undefined;
+    var buffer: [tls.limits.record_bytes_max + wire.constants.header_bytes + space_bytes]u8 = undefined;
     var input: Input = .init(&buffer);
     try testing.expectEqual(buffer.len - wire.constants.header_bytes, input.body_bytes_max());
-    @memcpy(input.room()[0..2], "ab");
+    @memcpy(input.free_space()[0..2], "ab");
     input.received(2);
     input.drop_messages(1);
     input.channel = .tls;
-    try testing.expectEqual(room_bytes, input.body_bytes_max());
-    @memcpy(input.room()[0..5], "<cd><");
+    try testing.expectEqual(space_bytes, input.body_bytes_max());
+    @memcpy(input.free_space()[0..5], "<cd><");
     input.received(5);
     input.take_record(4, input.records()[1..3]);
     try testing.expectEqualStrings("bcd", input.messages());
     try testing.expectEqualStrings("<", input.records());
     input.drop_messages(1);
-    try testing.expectEqual(buffer.len - 3, input.room().len);
+    try testing.expectEqual(buffer.len - 3, input.free_space().len);
     try testing.expectEqualStrings("cd", input.messages());
     try testing.expectEqualStrings("<", input.records());
 }
 
 test "one byte answers the request for TLS" {
-    var buffer: [room_bytes]u8 = undefined;
+    var buffer: [space_bytes]u8 = undefined;
     var input: Input = .init(&buffer);
     input.channel = .answer;
-    try testing.expectEqual(1, input.room().len);
+    try testing.expectEqual(1, input.free_space().len);
     input.received(1);
     try testing.expectEqual(1, input.messages().len);
 }

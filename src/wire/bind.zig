@@ -115,8 +115,8 @@ test "a bind of parameters that are in their form on the wire is the same, or it
     try testing.expectEqualSlices(u8, written_bind, writer.written());
     writer.index = 0;
     try testing.expectError(error.ZeroByteInText, bind_encoded(&writer, "s\x00", encoded, parameters.len));
-    for (0..written_bind.len) |room| {
-        var short = Writer.init(buffer[0..room]);
+    for (0..written_bind.len) |size| {
+        var short = Writer.init(buffer[0..size]);
         try testing.expectError(error.NoSpaceLeft, bind_encoded(&short, "s1", encoded, parameters.len));
         try testing.expectEqual(0, short.written().len);
     }
@@ -124,8 +124,8 @@ test "a bind of parameters that are in their form on the wire is the same, or it
 
 test "a bind with no room writes nothing" {
     var buffer: [written_bind.len]u8 = undefined;
-    for (0..written_bind.len) |room| {
-        var writer = Writer.init(buffer[0..room]);
+    for (0..written_bind.len) |size| {
+        var writer = Writer.init(buffer[0..size]);
         try testing.expectError(error.NoSpaceLeft, write_bind(&writer));
         try testing.expectEqual(@as(usize, 0), writer.written().len);
     }

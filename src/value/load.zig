@@ -90,8 +90,8 @@ test "a row is the count of its fields and each field, or nothing" {
     var writer = core.Writer.init(&buffer);
     try LoadItems.write_row(&writer, &row);
     try testing.expectEqualSlices(u8, expected, writer.written());
-    for (0..expected.len) |room| {
-        var short = core.Writer.init(buffer[0..room]);
+    for (0..expected.len) |size| {
+        var short = core.Writer.init(buffer[0..size]);
         try testing.expectError(error.NoSpaceLeft, LoadItems.write_row(&short, &row));
         try testing.expectEqual(@as(usize, 0), short.index);
     }

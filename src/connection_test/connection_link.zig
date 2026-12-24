@@ -86,7 +86,7 @@ pub const Link = struct {
     server: sim.Server = undefined,
     tls_server: sim.TlsServer = undefined,
     session: tls.Session = undefined,
-    room: tls.Room = undefined,
+    handshake: tls.HandshakeMemory = undefined,
     client_random: sim.random.Counter = .{},
     server_random: sim.random.Counter = .{ .count = server_random_start },
     connection: Connection = undefined,
@@ -155,7 +155,7 @@ pub const Link = struct {
             .trust = known.trust,
             .start = if (known.server.is_direct) .direct else .request,
             .unix_seconds = known.unix_seconds,
-            .room = &self.room,
+            .memory = &self.handshake,
         });
         return .{ .tls = &self.session };
     }
@@ -194,8 +194,8 @@ pub const Link = struct {
         return self.tls_server.output_len;
     }
 
-    fn take_from_server(self: *Link, room: []u8) []const u8 {
-        return if (self.options.tls == null) self.server.take_output(room) else self.tls_server.take_output(room);
+    fn take_from_server(self: *Link, buffer: []u8) []const u8 {
+        return if (self.options.tls == null) self.server.take_output(buffer) else self.tls_server.take_output(buffer);
     }
 
     fn move_to_server(self: *Link) !bool {
@@ -215,12 +215,12 @@ pub const Link = struct {
     }
 
     pub fn move_to_client(self: *Link) bool {
-        const room = self.connection.receive_buffer();
-        const waiting = room[0..@min(self.waiting_bytes(), room.len)];
+        const buffer = self.connection.receive_buffer();
+        const waiting = buffer[0..@min(self.waiting_bytes(), buffer.len)];
         const start = self.options.to_client.delivered;
-        const bytes = self.take_from_server(room[0..self.options.to_client.next(waiting).len]);
+        const bytes = self.take_from_server(buffer[0..self.options.to_client.next(waiting).len]);
         for (self.options.changes) |change| {
-            if (change.at >= start and change.at < start + bytes.len) room[change.at - start] ^= change.with;
+            if (change.at >= start and change.at < start + bytes.len) buffer[change.at - start] ^= change.with;
         }
         if (bytes.len > 0) self.connection.received(bytes.len);
         const is_server_gone = self.server.phase == .ended and self.waiting_bytes() == 0 and !self.options.is_held_open;

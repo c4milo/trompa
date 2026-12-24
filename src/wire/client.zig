@@ -250,8 +250,8 @@ const longest_bytes: usize = 256;
 /// one.
 fn expect_written(expected: []const u8, write: anytype, arguments: anytype) !void {
     var buffer: [longest_bytes]u8 = undefined;
-    for (0..expected.len) |room| {
-        var short = Writer.init(buffer[0..room]);
+    for (0..expected.len) |size| {
+        var short = Writer.init(buffer[0..size]);
         try testing.expectError(error.NoSpaceLeft, @call(.auto, write, .{&short} ++ arguments));
         try testing.expectEqual(@as(usize, 0), short.written().len);
     }

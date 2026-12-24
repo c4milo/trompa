@@ -325,5 +325,5 @@ fn finish_bench(bench: anytype, open: usize) !void {
     var held: usize = 0;
     for (&pool.internal.requests) |*slot| held += @intFromBool(slot.phase != .free);
     try testing.expectEqual(open, held);
-    for (&pool.internal.is_room_used) |is_used| try testing.expect(!is_used);
+    for (&pool.internal.is_handshake_used) |is_used| try testing.expect(!is_used);
 }

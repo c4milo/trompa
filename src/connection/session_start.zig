@@ -192,11 +192,11 @@ pub const SessionStart = struct {
     /// Writes the startup message or the next one of the login, when it waits.
     pub fn write_due(self: *SessionStart, writer: *core.Writer) core.Writer.Error!void {
         if (self.is_startup_due) {
-            self.write(writer) catch |err| return no_room(err);
+            self.write(writer) catch |err| return no_space(err);
             self.is_startup_due = false;
         }
         const due = self.due orelse return;
-        self.write_login(writer, &due) catch |err| return no_room(err);
+        self.write_login(writer, &due) catch |err| return no_space(err);
         self.due = null;
     }
 
@@ -219,7 +219,7 @@ pub const SessionStart = struct {
     }
 
     /// The texts were checked before, so only the room can be missing.
-    fn no_room(err: core.Writer.StringError) core.Writer.Error {
+    fn no_space(err: core.Writer.StringError) core.Writer.Error {
         return switch (err) {
             error.NoSpaceLeft => error.NoSpaceLeft,
             error.ZeroByteInText => unreachable,

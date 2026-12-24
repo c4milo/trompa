@@ -62,12 +62,12 @@ pub const Servers = struct {
     }
 
     /// What the server of a connection sends next, `room` bytes at most, or null.
-    pub fn next_bytes(self: *Servers, connection: usize, room: usize) ?[]const u8 {
+    pub fn next_bytes(self: *Servers, connection: usize, size: usize) ?[]const u8 {
         if (self.mode == .replay) return self.next_recorded(connection);
         const session = &self.sessions[connection];
         if (!session.has_output()) return null;
         const buffer = self.recorded[self.recorded_len..];
-        const count = session.take_output(buffer[0..@min(room, buffer.len)]);
+        const count = session.take_output(buffer[0..@min(size, buffer.len)]);
         if (self.mode == .record) self.keep(connection, count);
         return buffer[0..count];
     }

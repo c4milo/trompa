@@ -235,7 +235,7 @@ const longest_bytes: usize = 64;
 const longest_text_bytes: usize = 40;
 
 /// The value writes as `bytes` after their length, reads back from them, and writes nothing where the
-/// room is one byte too small.
+/// buffer is one byte too small.
 fn expect_bytes(comptime Scalar: type, scalar: Scalar, bytes: []const u8) !void {
     var buffer: [longest_bytes]u8 = undefined;
     const written_bytes = @sizeOf(i32) + bytes.len;
@@ -244,8 +244,8 @@ fn expect_bytes(comptime Scalar: type, scalar: Scalar, bytes: []const u8) !void 
     var reader = core.Reader.init(writer.written());
     try testing.expectEqualSlices(u8, bytes, (try reader.value()).?);
     try testing.expectEqualDeep(scalar, try read(Scalar, bytes));
-    for (0..written_bytes) |room| {
-        var short = core.Writer.init(buffer[0..room]);
+    for (0..written_bytes) |size| {
+        var short = core.Writer.init(buffer[0..size]);
         try testing.expectError(error.NoSpaceLeft, write(Scalar, &short, scalar));
         try testing.expectEqual(@as(usize, 0), short.index);
     }

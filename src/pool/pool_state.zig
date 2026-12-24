@@ -57,9 +57,9 @@ pub const Memory = struct {
     links: []connection.TableLink = &.{},
     /// One for each connection to the primary that can start at one time, then those for the replicas, then one for a
     /// replication, and then one for each connection that carries a cancel.
-    rooms: []tls.Room,
-    replica_rooms: usize = 0,
-    is_room_used: []bool,
+    handshakes: []tls.HandshakeMemory,
+    replica_handshakes: usize = 0,
+    is_handshake_used: []bool,
     requests: []RequestSlot,
     log_entries: []log_module.LogEntry,
     credential: []u8,
@@ -131,7 +131,7 @@ pub const State = struct {
             .replicator = .{ .reconnect = reconnect },
             .replicas = .{ .endpoint_count = @intCast(config.endpoints.len), .wait_ns_min = config.backoff_ns_min, .wait_ns_max = config.backoff_ns_max },
         };
-        @memset(memory.is_room_used, false);
+        @memset(memory.is_handshake_used, false);
         for (slots[memory.queue_count - memory.replica_count .. memory.queue_count]) |*slot| slot.role = .replica;
         if (memory.replicator) |index| slots[index].role = .replication;
         for (memory.requests, 0..) |_, index| self.unused.push(memory.requests, @intCast(index));

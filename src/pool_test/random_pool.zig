@@ -15,9 +15,9 @@ pub const RandomPool = union(enum) {
     with_replicas: pool_module.Pool(fixtures.random_with_replicas),
 
     /// The most connections of the two that log in or carry a cancel at one time.
-    pub const rooms_max: usize = rooms_of(fixtures.random_with_replicas);
+    pub const handshakes_max: usize = handshakes_of(fixtures.random_with_replicas);
 
-    fn rooms_of(options: pool_module.Options) usize {
+    fn handshakes_of(options: pool_module.Options) usize {
         return options.connections + options.replica_connections + options.cancels + @intFromBool(options.replicated.len > 0);
     }
 

@@ -378,8 +378,8 @@ pub const Network = struct {
         // Nobody but the socket writes there until the receive ends.
         const watched = receive.buffer[0..@min(receive.buffer.len, constants.watched_bytes)];
         try testing.expect(std.mem.allEqual(u8, watched, constants.watched_byte));
-        const room = self.piece(receive.buffer);
-        const count = session.take_output(room);
+        const buffer = self.piece(receive.buffer);
+        const count = session.take_output(buffer);
         socket.receive = null;
         self.complete(index, .receive, if (count == 0 and session.is_reset) .failed else .{ .received = count });
     }

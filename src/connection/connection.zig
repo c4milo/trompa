@@ -363,11 +363,11 @@ pub const Connection = struct {
         if (self.output.is_empty()) send.fill(self);
     }
 
-    /// The room for the next bytes of the socket. It is empty while the last event holds rows, because the
+    /// The free space for the next bytes of the socket. It is empty while the last event holds rows, because the
     /// rows lie in the same buffer.
     pub fn receive_buffer(self: *Connection) []u8 {
         if (self.rows_bytes > 0) return self.input.buffer[0..0];
-        return self.input.room();
+        return self.input.free_space();
     }
 
     pub fn received(self: *Connection, count: usize) void {

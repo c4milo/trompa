@@ -189,8 +189,8 @@ fn expect_written(comptime Element: type, elements: []const Element, bytes: []co
     try write(Element, &writer, elements);
     var reader = core.Reader.init(writer.written());
     try testing.expectEqualSlices(u8, bytes, (try reader.value()).?);
-    for (0..written_bytes) |room| {
-        var short = core.Writer.init(buffer[0..room]);
+    for (0..written_bytes) |size| {
+        var short = core.Writer.init(buffer[0..size]);
         try testing.expectError(error.NoSpaceLeft, write(Element, &short, elements));
         try testing.expectEqual(@as(usize, 0), short.index);
     }

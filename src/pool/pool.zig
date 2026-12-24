@@ -81,9 +81,9 @@ pub fn Pool(comptime options: Options) type {
     const replicators: usize = @intFromBool(options.replicated.len > 0);
     const sessions = options_module.queue_count(options) + @intFromBool(options.listener) + replicators;
     const connections = sessions + options.cancels;
-    const primary_rooms: usize = @min(options.handshakes, options.connections);
-    const replica_rooms: usize = @min(options.handshakes, options.replica_connections);
-    const rooms_count = primary_rooms + replica_rooms + replicators + options.cancels;
+    const primary_handshakes: usize = @min(options.handshakes, options.connections);
+    const replica_handshakes: usize = @min(options.handshakes, options.replica_connections);
+    const handshakes_count = primary_handshakes + replica_handshakes + replicators + options.cancels;
     const input_bytes = options.message_bytes + tls.limits.record_bytes_max;
     const cancel_input_bytes = tls.limits.record_bytes_max + limits.cancel_message_bytes_max;
     const cancel_output_bytes = tls.limits.flight_bytes_max + limits.cancel_message_bytes_max;
@@ -98,8 +98,8 @@ pub fn Pool(comptime options: Options) type {
             outputs: [sessions][options.output_bytes + constants.buffer_gap_bytes]u8,
             cancel_inputs: [options.cancels][cancel_input_bytes]u8,
             cancel_outputs: [options.cancels][cancel_output_bytes]u8,
-            rooms: [rooms_count]tls.Room,
-            is_room_used: [rooms_count]bool,
+            handshakes: [handshakes_count]tls.HandshakeMemory,
+            is_handshake_used: [handshakes_count]bool,
             requests: [options.requests]RequestSlot,
             request_memory: [options.requests][request_bytes + constants.buffer_gap_bytes]u8 align(@alignOf(u32)),
             links: [options.replicated.len]connection.TableLink,
@@ -137,9 +137,9 @@ pub fn Pool(comptime options: Options) type {
                 .listener = comptime options_module.listener_index(options),
                 .replicator = comptime options_module.replicator_index(options),
                 .links = &self.internal.links,
-                .rooms = &self.internal.rooms,
-                .replica_rooms = replica_rooms,
-                .is_room_used = &self.internal.is_room_used,
+                .handshakes = &self.internal.handshakes,
+                .replica_handshakes = replica_handshakes,
+                .is_handshake_used = &self.internal.is_handshake_used,
                 .requests = &self.internal.requests,
                 .log_entries = &self.internal.log_entries,
                 .credential = &self.internal.credential,

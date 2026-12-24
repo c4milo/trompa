@@ -88,7 +88,7 @@ pub const Ledger = struct {
     }
 
     /// Whether the program can start `count` more requests.
-    pub fn has_room(self: *const Ledger) bool {
+    pub fn has_space(self: *const Ledger) bool {
         return self.requests_count < self.requests.len;
     }
 

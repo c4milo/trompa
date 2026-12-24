@@ -22,7 +22,7 @@ const never = request_slot.never;
 /// `pool_replica.zig` starts those to the replicas, and `pool_replicate.zig` that of a replication.
 pub fn start_connections(state: *State) void {
     if (state.is_closing or state.now.monotonic_ns < state.reconnect.retry_at_ns or !state.has_free_session()) return;
-    const starting_max = if (state.reconnect.failures > 0) 1 else state.memory.rooms.len;
+    const starting_max = if (state.reconnect.failures > 0) 1 else state.memory.handshakes.len;
     var starting: usize = 0;
     for (state.sessions()) |*slot| starting += @intFromBool(slot.role == .primary and slot.is_starting());
     for (state.sessions(), 0..) |*slot, index| {
@@ -40,26 +40,26 @@ pub fn start_slot(state: *State, slot: *ConnectionSlot, endpoint: u8, round: u32
         state.credential.want();
         return false;
     }
-    free_room(state, slot);
+    free_handshake(state, slot);
     slot.reset();
-    slot.room = claim_room(state, slot.role) orelse return false;
+    slot.handshake = claim_handshake(state, slot.role) orelse return false;
     slot.round = round;
     start(state, slot, endpoint);
     return true;
 }
 
 /// Each kind of connection has its own memory for handshakes. So a server that does not answer holds up only its own kind.
-fn claim_room(state: *State, role: connection_slot.Role) ?u8 {
+fn claim_handshake(state: *State, role: connection_slot.Role) ?u8 {
     const memory = &state.memory;
-    const cancels_start = memory.rooms.len - memory.cancels;
+    const cancels_start = memory.handshakes.len - memory.cancels;
     const replicas_end = cancels_start - @intFromBool(memory.replicator != null);
-    const replicas_start = replicas_end - memory.replica_rooms;
+    const replicas_start = replicas_end - memory.replica_handshakes;
     const first, const last = switch (role) {
         .primary => .{ 0, replicas_start },
         .replica => .{ replicas_start, replicas_end },
         .replication => .{ replicas_end, cancels_start },
     };
-    for (memory.is_room_used[first..last], first..) |*is_used, index| {
+    for (memory.is_handshake_used[first..last], first..) |*is_used, index| {
         if (is_used.*) continue;
         is_used.* = true;
         return @intCast(index);
@@ -68,10 +68,10 @@ fn claim_room(state: *State, role: connection_slot.Role) ?u8 {
 }
 
 /// The handshake is over, so another connection can have its memory.
-pub fn free_room(state: *State, slot: *ConnectionSlot) void {
-    const room = slot.room orelse return;
-    slot.room = null;
-    state.memory.is_room_used[room] = false;
+pub fn free_handshake(state: *State, slot: *ConnectionSlot) void {
+    const handshake = slot.handshake orelse return;
+    slot.handshake = null;
+    state.memory.is_handshake_used[handshake] = false;
 }
 
 /// Whether the slot is the one connection that hears notifications.
@@ -168,7 +168,7 @@ fn secure(state: *State, slot: *ConnectionSlot) error{Invalid}!connection.Securi
         .trust = trust,
         .start = state.config.tls_start,
         .unix_seconds = state.now.unix_seconds,
-        .room = &state.memory.rooms[slot.room.?],
+        .memory = &state.memory.handshakes[slot.handshake.?],
     });
     return .{ .tls = &slot.session };
 }
@@ -203,7 +203,7 @@ pub fn check_start(state: *State) config_module.InitError!void {
     state.now.unix_seconds = constants.unix_seconds_unread;
     const slot = state.connections.change(0);
     for (0..state.config.endpoints.len) |endpoint| {
-        slot.room = 0;
+        slot.handshake = 0;
         slot.endpoint = @intCast(endpoint);
         slot.connection = .init(&.{ .input = slot.input, .output = slot.output, .statements = state.memory.statements });
         open_session(state, slot) catch |err| return switch (err) {
@@ -254,7 +254,7 @@ pub fn on_started(state: *State, index: u8) void {
         fail_start(state, index, cause, null);
         return slot.connection.close(.closed);
     }
-    free_room(state, slot);
+    free_handshake(state, slot);
     if (slot.role == .replication) return replicate.on_started(state, index);
     make_ready(state, index);
 }
@@ -397,8 +397,8 @@ fn start_cancel(state: *State, index: u8) void {
     } else return;
     const canceled = state.connections.change(target);
     slot.reset();
-    const first = state.memory.rooms.len - state.memory.cancels;
-    slot.room = @intCast(first + index - state.sessions().len);
+    const first = state.memory.handshakes.len - state.memory.cancels;
+    slot.handshake = @intCast(first + index - state.sessions().len);
     slot.is_canceler = true;
     slot.cancels = @intCast(target);
     canceled.cancel = .{ .carried_by = index };

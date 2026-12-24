@@ -21,7 +21,7 @@ const Cancel = struct {
     client_random: sim.random.Counter = .{},
     server_random: sim.random.Counter = .{ .count = std.math.maxInt(u32) },
     session: tls.Session = undefined,
-    room: tls.Room = undefined,
+    handshake: tls.HandshakeMemory = undefined,
     connection: Connection = undefined,
     input: [tls.limits.record_bytes_max + input_bytes]u8 = undefined,
     output: [limits.tls_output_bytes_max]u8 = undefined,
@@ -35,7 +35,7 @@ const Cancel = struct {
         try self.fixture.load(.good, .web);
         const known = self.fixture.options();
         try self.tls_server.init(&self.server, self.server_random.context(), &known.server);
-        try self.session.init(&.{ .crypto = self.client_random.context(), .trust = known.trust, .unix_seconds = known.unix_seconds, .room = &self.room });
+        try self.session.init(&.{ .crypto = self.client_random.context(), .trust = known.trust, .unix_seconds = known.unix_seconds, .memory = &self.handshake });
         try self.connection.open_cancel(.{ .tls = &self.session }, &key);
     }
 
@@ -46,8 +46,8 @@ const Cancel = struct {
         if (is_secure) try self.tls_server.receive(bytes, 0) else self.server.receive(bytes, 0);
         self.connection.sent(bytes.len);
         if (is_secure) self.tls_server.flush();
-        const room = self.connection.receive_buffer();
-        const answer = if (is_secure) self.tls_server.take_output(room) else self.server.take_output(room);
+        const buffer = self.connection.receive_buffer();
+        const answer = if (is_secure) self.tls_server.take_output(buffer) else self.server.take_output(buffer);
         self.connection.received(answer.len);
         return is_moved or answer.len > 0;
     }

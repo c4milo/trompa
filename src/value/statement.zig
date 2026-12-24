@@ -124,8 +124,8 @@ test "a statement writes its parameters in order, or none of them" {
     var writer = core.Writer.init(buffer[0..expected.len]);
     try Advance.write_parameters(&writer, &.{ .name = "a", .expected = 7 });
     try testing.expectEqualSlices(u8, expected, writer.written());
-    for (0..expected.len) |room| {
-        var short = core.Writer.init(buffer[0..room]);
+    for (0..expected.len) |size| {
+        var short = core.Writer.init(buffer[0..size]);
         try testing.expectError(error.NoSpaceLeft, Advance.write_parameters(&short, &.{ .name = "a", .expected = 7 }));
         try testing.expectEqual(@as(usize, 0), short.index);
     }

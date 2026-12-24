@@ -174,7 +174,7 @@ the field `internal`, so the calls are all that a program sees.
 
 ```zig
 pub fn Client(comptime options: PoolOptions) type {
-    pub const loop_operations: u32; // the room that it needs in `rotor.Loop.Options.operations`
+    pub const loop_operations: u32; // how many it needs in `rotor.Loop.Options.operations`
 
     pub fn init(client, options: InitOptions) InitError!void;
 
@@ -912,7 +912,7 @@ event back:
 
 ```zig
 pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
-    pub const loop_operations: u32; // the room that it needs in `rotor.Loop.Options.operations`
+    pub const loop_operations: u32; // how many it needs in `rotor.Loop.Options.operations`
 
     pub fn init(driver, pool: *Pool, loop: *rotor.Loop) error{NameNeedsResolver}!void;
     pub fn init_with_resolver(driver, pool: *Pool, loop: *rotor.Loop, resolver: *Resolver) void;
@@ -933,7 +933,7 @@ pub const DriverOptions = struct {
    The driver takes the type of a question from the resolver.
 3. A name is asked for both families. The pool tries one address of each in turn, and IPv6 first. So a family
    that leads nowhere costs one `connect_ns` before the other one gets its try.
-4. In a loop without enough room, an operation waits in the driver until a later `drive`.
+4. In a loop without enough free operations, an operation waits in the driver until a later `drive`.
 5. The program's clock and the loop's can differ, so `limit` counts only the time that is left.
 6. The driver needs no end. Once the pool has `closed`, the loop holds nothing of it.
 7. A connection whose last four answers were short leaves one receive in the loop for all that come. The kernel writes
@@ -1472,10 +1472,10 @@ measured, unless the reason says otherwise.
 | `peer_record_bytes_least` | 512 | the shortest records that a server can ask for |
 | `anchors_max` | 256 | a system's own list has about 150 |
 | `handshake_bytes_max` | 20,480 | a chain of four certificates of 3,072 bytes, which is stdx's limit for each |
-| `flight_bytes_max` | 2,421 | the client's first message with the longest name; the output has this room |
+| `flight_bytes_max` | 2,421 | the client's first message with the longest name; the output has this much space |
 | `output_bytes` | 32,768, option | one sealed write; a longer request takes several, but it holds the longest statement, sealed |
 | `statement_overhead_bytes_max` | 512 | what a statement needs in the output beside its SQL and its parameters |
-| `handshakes` | 2, option | logins at one time, with 40 KiB of room each; a pool with one connection has one |
+| `handshakes` | 2, option | logins at one time, with 40 KiB of memory each; a pool with one connection has one |
 | `cancels` | 1, option | `CancelRequest` connections at one time, at most 8; others wait |
 | `cancel_message_bytes_max` | 1,024 | what such a connection sends and receives beside its handshake |
 | `begin_bytes_max` | 80 | the longest BEGIN |
@@ -1531,14 +1531,14 @@ measured, unless the reason says otherwise.
 | A connection's input, for a message and a record | 82,181 | 8 | 657,448 |
 | A connection's output, and the gap behind it | 32,960 | 8 | 263,680 |
 | A connection's state, with 24,208 for its TLS session | 41,504 | 9 | 373,536 |
-| The room of a handshake | 40,960 | 3 | 122,880 |
+| The memory of a handshake | 40,960 | 3 | 122,880 |
 | A request, its parameters and the gap behind them | 9,736 | 64 | 623,104 |
 | An entry of the log | 336 | 64 | 21,504 |
 | The input and the output of the connection for a cancel | 21,114 | 1 | 21,114 |
 | The password or the token | 8,192 | 1 | 8,192 |
 | The rest of the pool | | | 16,254 |
 
-A connection to a replica takes 156,640 bytes more. For their handshakes, the pool has up to `handshakes` rooms more. The
+A connection to a replica takes 156,640 bytes more. For their handshakes, the pool has the memory of up to `handshakes` more logins. The
 connection of a replication takes 197,664 bytes more, with the memory for its handshake. The shared buffers of a driver take
 131,616 bytes. Half of them are lost, because the kernel wants the buffers at a multiple of 64 KiB, and a program cannot give
 that to each variable.

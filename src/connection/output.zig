@@ -35,11 +35,11 @@ pub const Output = struct {
 
     /// Writes the next messages, for `keep` to take. Null when there is no room for any.
     pub fn writer(self: *Output) ?core.Writer {
-        const room = self.buffer.len - self.end;
+        const space = self.buffer.len - self.end;
         const start = self.messages_start();
-        const message_room = if (self.session) |session| session.message_room(room) else room;
-        if (message_room <= self.waiting) return null;
-        return .{ .buffer = self.buffer[0 .. start + message_room], .index = start + self.waiting };
+        const message_space = if (self.session) |session| session.message_space(space) else space;
+        if (message_space <= self.waiting) return null;
+        return .{ .buffer = self.buffer[0 .. start + message_space], .index = start + self.waiting };
     }
 
     pub fn keep(self: *Output, writer_after: *const core.Writer) void {
@@ -74,8 +74,8 @@ pub const Output = struct {
         self.end = 0;
     }
 
-    /// The room for records that the session writes itself. No message waits then.
-    pub fn record_room(self: *Output) []u8 {
+    /// The free space for records that the session writes itself. No message waits then.
+    pub fn record_space(self: *Output) []u8 {
         assert(self.waiting == 0);
         return self.buffer[self.end..];
     }

@@ -259,14 +259,14 @@ const tested: Request = .{
     },
 };
 
-/// Writes `tested` into outputs of `room` bytes, one after the other, and returns all that they held.
-fn write_in_pieces(whole: []u8, room: usize) ![]const u8 {
+/// Writes `tested` into outputs of `size` bytes, one after the other, and returns all that they held.
+fn write_in_pieces(whole: []u8, size: usize) ![]const u8 {
     var unprepared: Parts = .empty;
     unprepared.set(1);
     var cursor: WriteCursor = .init(&tested, unprepared, false);
     var written: usize = 0;
     for (0..limits.write_steps_max) |_| {
-        var writer = Writer.init(whole[written..][0..room]);
+        var writer = Writer.init(whole[written..][0..size]);
         cursor.write(&writer, &tested, &tested_statements, false) catch try testing.expect(writer.index > 0);
         written += writer.index;
         if (cursor.is_whole()) return whole[0..written];
@@ -289,8 +289,8 @@ test "a request is the same however little the output holds, and the server desc
     try testing.expectEqualStrings("PBE" ++ "CPD" ++ "S" ++ "BE" ++ "BE" ++ "PDBE" ++ "S", tags[0..count]);
     // The longest step is the last statement.
     const longest = 61;
-    for (longest..expected.len) |room| {
+    for (longest..expected.len) |size| {
         var buffer: [1024]u8 = undefined;
-        try testing.expectEqualSlices(u8, expected, try write_in_pieces(&buffer, room));
+        try testing.expectEqualSlices(u8, expected, try write_in_pieces(&buffer, size));
     }
 }

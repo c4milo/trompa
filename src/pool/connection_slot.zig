@@ -102,7 +102,7 @@ pub const ConnectionSlot = struct {
     input: []u8,
     output: []u8,
     /// The memory of a handshake, by its place in the pool.
-    room: ?u8 = null,
+    handshake: ?u8 = null,
 
     // The stream.
     has_socket: bool = false,
@@ -242,7 +242,7 @@ pub const ConnectionSlot = struct {
 
     /// Makes the slot ready for its next connection.
     pub fn reset(self: *ConnectionSlot) void {
-        assert(self.is_free() and self.room == null and self.running_count == 0 and self.transaction == null and self.held == null);
+        assert(self.is_free() and self.handshake == null and self.running_count == 0 and self.transaction == null and self.held == null);
         const role = self.role;
         self.* = .init(self.input, self.output);
         self.role = role;

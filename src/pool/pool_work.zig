@@ -164,7 +164,7 @@ pub fn advance(state: *State, index: u8) void {
     const slot = state.connections.get(index);
     if (can_read(slot) and !slot.connection.is_quiet()) read_events(state, index);
     if (slot.phase == .open and (!slot.has_session or slot.connection.is_closing())) state.connections.change(index).start_closing(state.now.monotonic_ns);
-    if (slot.phase == .closed and slot.room != null) connect.free_room(state, state.connections.change(index));
+    if (slot.phase == .closed and slot.handshake != null) connect.free_handshake(state, state.connections.change(index));
 }
 
 /// The same for each connection that changed since it was read.
