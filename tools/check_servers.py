@@ -47,6 +47,13 @@ hostnossl app app 127.0.0.1/32 scram-sha-256
 OAUTH_RULE = """
 hostssl all bearer 127.0.0.1/32 oauth issuer="https://issuer.example" scope="read_items" delegate_ident_mapping=1
 """
+# What a slot for the changes of tables needs. The limit has the same value in tools/server_check/replication_checks.zig.
+LOGICAL = """
+wal_level = logical
+max_slot_wal_keep_size = '48MB'
+"""
+# 32 MB of log, which belongs to no table.
+BUSY = "SELECT count(pg_logical_emit_message(false, 'busy', repeat('x', 1048576))) FROM generate_series(1, 32)"
 # `peer` compares the user with that of the machine, and this map takes each one.
 PEERS = "anyone /^.*$ by_peer\n"
 # The users of `server_check login` and `server_check socket`.
@@ -90,6 +97,8 @@ class Server:
         if self.has_oauth:
             with open(os.path.join(self.data, "postgresql.conf"), "a") as file:
                 file.write(f"oauth_validator_libraries = '{self.build_validator()}'\n")
+        with open(os.path.join(self.data, "postgresql.conf"), "a") as file:
+            file.write(LOGICAL)
         self.set_certificate()
         self.start()
         self.execute("CREATE DATABASE app", USERS)
@@ -213,6 +222,25 @@ def check_starts(server, version):
     ]
 
 
+def check_replication(server):
+    """Another program has the slot for a while, another database is busy, and the server dies."""
+    program = [os.path.join(server.programs, "pg_recvlogical"), "-h", server.sockets, "-p", str(server.port), "-U", "app", "-d", "app",
+               "-S", "search", "--start", "-f", os.devnull, "-o", "proto_version=1", "-o", "publication_names=goods"]
+    held = []
+
+    def release():
+        other = held.pop()
+        other.terminate()
+        other.wait()
+
+    return check(server, "replication", orders={
+        "hold": lambda: held.append(subprocess.Popen(program, stderr=subprocess.DEVNULL, env=environment())),
+        "release": release,
+        "busy": lambda: server.execute(BUSY, "CHECKPOINT"),
+        "restart": server.restart_after_kill,
+    })
+
+
 def check_replicas(primary, first, second):
     """The replicas die and come back, and then the first one takes the place of the primary."""
     def start_both():
@@ -247,6 +275,7 @@ def check_version(programs):
             results += [check(primary, "login", kind) for kind in logins]
             results += [check_socket(primary, "app"), check_socket(primary, "by_peer"), check_socket(primary, "by_password", PGPASSWORD=PASSWORD)]
             results.append(check(primary, "losses", orders={"restart": primary.restart_after_kill}))
+            results.append(check_replication(primary))
             standby.copy_from(primary)
 
             def promote():

@@ -14,11 +14,12 @@
 //!     server_check socket <user, for a name in the output>
 //!     server_check idle
 //!     server_check losses
+//!     server_check replication
 //!     server_check failover <port of the standby>
 //!     server_check replicas <port of the first replica> <port of the second one>
 //!
-//! The variables that the examples read say where the server is. `losses`, `failover` and `replicas` write orders to the output
-//! when a server must die.
+//! The variables that the examples read say where the server is. `losses`, `replication`, `failover`
+//! and `replicas` write orders to the output, such as when a server must die.
 const std = @import("std");
 const common = @import("common");
 const rotor = @import("rotor");
@@ -30,6 +31,7 @@ const log_checks = @import("log_checks.zig");
 const loss_checks = @import("loss_checks.zig");
 const polled_checks = @import("polled_checks.zig");
 const replica_checks = @import("replica_checks.zig");
+const replication_checks = @import("replication_checks.zig");
 const request_checks = @import("request_checks.zig");
 const schema_checks = @import("schema_checks.zig");
 const statements = @import("statements.zig");
@@ -37,7 +39,7 @@ const type_checks = @import("type_checks.zig");
 const client_module = @import("client.zig");
 const Client = client_module.Client;
 
-const Part = enum { start, tables, types, requests, copies, channels, logs, schema, polled, login, socket, idle, losses, failover, replicas };
+const Part = enum { start, tables, types, requests, copies, channels, logs, schema, polled, login, socket, idle, losses, replication, failover, replicas };
 const TlsMode = enum { request, direct, cleartext };
 
 /// Shorter than the default, so that a pool finds a server that starts again.
@@ -47,6 +49,7 @@ var loop: rotor.Loop = undefined;
 var settings: common.Settings = undefined;
 var client: Client = undefined;
 var replica_client: replica_checks.Client = undefined;
+var replication_client: @import("follower.zig").Client = undefined;
 var endpoints: [1 + replica_checks.replicas_count]trompa.Endpoint = undefined;
 
 pub fn main(init: std.process.Init) !void {
@@ -103,6 +106,11 @@ pub fn main(init: std.process.Init) !void {
             try client.open(io, &loop, config);
             try loss_checks.lose_server(&client);
             try client.close();
+        },
+        .replication => {
+            try replication_client.open(io, &loop, config);
+            try replication_checks.run(&replication_client);
+            try replication_client.close();
         },
         .failover => try check_failover(io, config, try next_port(&arguments)),
         .replicas => try check_replicas(io, config, .{ try next_port(&arguments), try next_port(&arguments) }),
