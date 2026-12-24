@@ -6,6 +6,9 @@ import subprocess
 import time
 
 NAME = "localhost"
+# The name is also that of the IPv6 address, and the way through the kernel is not the same for both. Some libraries try that
+# one first. The server listens on one address, so each library takes the same way.
+ADDRESS = "127.0.0.1"
 USER = "bench"
 PASSWORD = "bench"
 LOG_LINES = 20
@@ -38,7 +41,7 @@ SELECT (SELECT count(*) FROM bench_copied),
 
 # Every library gets the same cipher, and nothing but the queries runs on the server's cores.
 SETTINGS = {
-    "listen_addresses": NAME,
+    "listen_addresses": ADDRESS,
     "ssl": "on",
     "ssl_tls13_ciphers": "TLS_AES_128_GCM_SHA256",
     "shared_buffers": "256MB",
@@ -135,7 +138,7 @@ class Server:
         kept = {name: value for name, value in os.environ.items() if not name.startswith("PG")}
         return kept | {
             "PGHOST": NAME,
-            "PGHOSTADDR": "127.0.0.1",
+            "PGHOSTADDR": ADDRESS,
             "PGPORT": str(self.port),
             "PGUSER": USER,
             "PGPASSWORD": PASSWORD,
@@ -147,5 +150,5 @@ class Server:
 
 def free_port():
     with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
+        probe.bind((ADDRESS, 0))
         return probe.getsockname()[1]

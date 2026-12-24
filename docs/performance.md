@@ -40,7 +40,8 @@ of its language. A load goes the other way: from values of the language to the t
 ## How it is measured
 
 - **One core for each side.** The program has core 0 alone. The server has the other cores of the same machine, so no
-  network is between them.
+  network is between them. The server listens on one address, `127.0.0.1`. Some libraries would take the IPv6 address of
+  `localhost`, which has a shorter way through the kernel on GitHub's machines.
 - **In turns.** A round runs each library once. So a slow minute of the machine meets all of them. The charts show the
   median of the rounds, and a thin line from the lowest one to the highest one.
 - **On three machines.** GitHub's arm64 machines do not all have the same processor, and one can be half as fast as
