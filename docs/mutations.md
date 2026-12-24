@@ -7,7 +7,8 @@ To run a row again, make its change, and run `zig build test-<module>`.
 
 ## core
 
-Run on 2026-12-22, with `zig build test-core`, and C11 to C24 on 2026-12-23. Each one was caught.
+Run on 2026-12-22, with `zig build test-core`, C11 to C24 on 2026-12-23, and C25 to C27 on
+2026-12-24. Each one was caught.
 
 | Id | File | Change | What fails |
 | --- | --- | --- | --- |
@@ -35,11 +36,14 @@ Run on 2026-12-22, with `zig build test-core`, and C11 to C24 on 2026-12-23. Eac
 | C22 | `reader.zig` | `sized_value` takes a longer value | "a value of one size is the next value, or it takes nothing" |
 | C23 | `reader.zig` | `sized_value` takes a shorter value | "a value of one size is the next value, or it takes nothing" |
 | C24 | `reader.zig` | `sized_value` leaves the length behind it | "a value of one size is the next value, or it takes nothing" |
+| C25 | `position.zig` | a half of a position can have nine digits | "a position reads from the text of a server, and from no other" |
+| C26 | `position.zig` | a character that is no digit is read as one | "a position reads from the text of a server, and from no other" |
+| C27 | `position.zig` | the two halves of a position change places | "a position reads from the text of a server, and from no other" |
 
 ## wire
 
-Run on 2026-12-22, with `zig build test-wire`, and W24 to W26 and W42 to W56 on 2026-12-23. Each one was
-caught.
+Run on 2026-12-22, with `zig build test-wire`, W24 to W26 and W42 to W56 on 2026-12-23, and
+W57 to W83 on 2026-12-24. Each one was caught.
 
 | Id | File | Change | What fails |
 | --- | --- | --- | --- |
@@ -97,11 +101,38 @@ caught.
 | W54 | `bind.zig` | the message counts its length without the format of the results | "a bind of parameters that are in their form on the wire is the same, or it writes nothing" |
 | W55 | `bind.zig` | the count of the parameters has its least significant byte first | "a bind of parameters that are in their form on the wire is the same, or it writes nothing" |
 | W56 | `client.zig` | "Execute" lacks its last byte | "the messages of a statement" |
+| W57 | `replication.zig` | a keepalive can have bytes after it | "a message that is too short, too long or of another kind is refused" |
+| W58 | `replication.zig` | the byte that asks for a reply can have any value | "a message that is too short, too long or of another kind is refused" |
+| W59 | `replication.zig` | a change starts eight bytes too early | "a transaction says where it begins and where it ends" |
+| W60 | `replication.zig` | a message of another kind is a keepalive | "a message that is too short, too long or of another kind is refused" |
+| W61 | `replication.zig` | the client does not say what it has flushed | "the client says what it has stored" |
+| W62 | `replication.zig` | a status with no room leaves a part of it | "the client says what it has stored" |
+| W63 | `change.zig` | a transaction can end before its commit | "a transaction says where it begins and where it ends" |
+| W64 | `change.zig` | a commit can have a flag | "a transaction says where it begins and where it ends" |
+| W65 | `change.zig` | a table can have bytes behind its columns | "a change that is cut anywhere, or that has a byte more, is refused" |
+| W66 | `change.zig` | a column can have any flag | "a message that trompa does not ask for, or one that breaks its format, is refused" |
+| W67 | `change.zig` | no column is one of the key | "a table has a name and its columns" |
+| W68 | `change.zig` | an insert can have a row that is no new one | "a message that trompa does not ask for, or one that breaks its format, is refused" |
+| W69 | `change.zig` | a delete can have a row that is no old one | "a message that trompa does not ask for, or one that breaks its format, is refused" |
+| W70 | `change.zig` | each old row is a key alone | "a change has the row as it is, and what is left of the row as it was" |
+| W71 | `change.zig` | an update can have two old rows | "a message that trompa does not ask for, or one that breaks its format, is refused" |
+| W72 | `change.zig` | a delete can have bytes after it | "a change that is cut anywhere, or that has a byte more, is refused" |
+| W73 | `change.zig` | a truncate can have any option | "a truncate names each table" |
+| W74 | `change.zig` | a truncate can have fewer tables than it says | "a truncate names each table" |
+| W75 | `change.zig` | a truncate can end in the middle of a table | "a change that is cut anywhere, or that has a byte more, is refused" |
+| W76 | `change.zig` | a value that did not change is NULL | "a change has the row as it is, and what is left of the row as it was" |
+| W77 | `change.zig` | a value that comes as text is a binary one | "a value can come as text" |
+| W78 | `change.zig` | a negative length is an empty value | "a message that trompa does not ask for, or one that breaks its format, is refused" |
+| W79 | `change.zig` | an origin can have bytes after it | "a change that is cut anywhere, or that has a byte more, is refused" |
+| W80 | `change.zig` | a message that trompa does not know is read past | "a message that trompa does not ask for, or one that breaks its format, is refused" |
+| W81 | `change.zig` | a table can have any replica identity | "a message that trompa does not ask for, or one that breaks its format, is refused" |
+| W82 | `change.zig` | a begin can have bytes after it | "a change that is cut anywhere, or that has a byte more, is refused" |
+| W83 | `change.zig` | an update can have bytes after it | "a change that is cut anywhere, or that has a byte more, is refused" |
 
 ## value
 
 Run on 2026-12-22, with `zig build test-value`, and V38, V39 and V48 with
-`zig build test-refused-statements`. V51 and the later ones ran on 2026-12-23. V23, V54, V59, V100
+`zig build test-refused-statements`. V51 to V120 ran on 2026-12-23, and the later ones on 2026-12-24. V23, V54, V59, V100
 and V104 were not caught at first, and their tests were then added. Each one is caught now.
 
 | Id | File | Change | What fails |
@@ -226,10 +257,16 @@ and V104 were not caught at first, and their tests were then added. Each one is 
 | V118 | `scalar.zig` | two reads are to cover a text that is one byte longer than both | "one byte that is not ASCII makes a text no UTF-8, wherever it is" |
 | V119 | `scalar.zig` | a text of three bytes is not looked at | "one byte that is not ASCII makes a text no UTF-8, wherever it is" |
 | V120 | `scalar.zig` | a `date` is to have 8 bytes | "each type whose values have one size says that size" |
+| V121 | `replicated.zig` | a value that did not change is NULL | "a value that did not change is not NULL, and only one type can say it" |
+| V122 | `replicated.zig` | a value that did not change is NULL for a type that cannot say so | "a value that did not change is not NULL, and only one type can say it" |
+| V123 | `replicated.zig` | a text is read as a value of any type | "only a label is read from a text" |
+| V124 | `replicated.zig` | a type with a field `Changed` is a `MaybeUnchanged` | "a type that looks like one of them is none" |
+| V125 | `replicated.zig` | the name of a table has no schema | "a table has its two names and the types of its columns" |
 
 ## sim
 
-Run on 2026-12-22, with `zig build test-sim`. Each one was caught.
+Run on 2026-12-22, with `zig build test-sim`, and S66 to S72 on 2026-12-24. S69, S71 and S72 fail in
+`zig build test-connection_test`. Each one was caught.
 
 | Id | File | Change | What fails |
 | --- | --- | --- | --- |
@@ -299,6 +336,13 @@ Run on 2026-12-22, with `zig build test-sim`. Each one was caught.
 | S63 | `script.zig` | a commit with changes leaves the position where it is | "a server sees the log up to its place" |
 | S64 | `script.zig` | a count does not keep the place of its commit | "a server sees the log up to its place" |
 | S65 | `server_run.zig` | a transaction that only reads takes a write | "a transaction that only reads refuses a write, and the next one takes it" |
+| S66 | `replication_log.zig` | a client gets the transaction that ends at its place once more | "a client goes on from the first commit that it does not have" |
+| S67 | `replication_log.zig` | a standby has a transaction that did not arrive | "a standby that takes over lacks what it did not have" |
+| S68 | `replication_log.zig` | the slot of a standby is further than its log | "a standby that takes over lacks what it did not have" |
+| S69 | `server_replication.zig` | a status moves a slot back | "a server keeps its log for a program that confirms nothing" |
+| S70 | `server_replication.zig` | a client confirms what the server did not send | "a client of a slot confirms only what the server sent" |
+| S71 | `server_replication.zig` | a client gets what its slot no longer has | "a program that comes to an old slot gets what the server still has for it" |
+| S72 | `server_replication.zig` | two sessions have one slot | "a slot that another session uses is asked for again" |
 
 ## scram
 
@@ -385,8 +429,9 @@ Run on 2026-12-23, with `zig build test-tls`, `zig build test-connection` and
 
 ## connection
 
-Run on 2026-12-22, with `zig build test-connection` and `zig build test-connection_test`. Each one was
-caught. Where several tests fail, the table names the first.
+Run on 2026-12-22, with `zig build test-connection` and `zig build test-connection_test`, and N142 to N212 on
+2026-12-24. Each one was caught. Where several tests fail, the table names one. N187, N189 and N207 fail in
+`zig build test-pool_test`.
 
 | Id | File | Change | The test that fails |
 | --- | --- | --- | --- |
@@ -531,6 +576,77 @@ caught. Where several tests fail, the table names the first.
 | N139 | `connection_receive.zig` | a first row with no count of columns stays in the input | "a row that breaks the protocol ends the session, whether or not the program reads it" |
 | N140 | `connection_receive.zig` | a row that nobody gets is not checked | "a row that nobody gets must be right too" |
 | N141 | `connection_receive.zig` | a row that nobody gets can have another count of columns | "a row that nobody gets must be right too" |
+| N142 | `change.zig` | `is_stored` compares with the start of the transaction, and not with its end | "a transaction that starts where the last one ended is a new one" |
+| N143 | `change.zig` | the key of an update is always that of the new row | "a long value that did not change comes from the old row, when the server sends that" |
+| N144 | `change.zig` | `old` gives the key as a whole row | "a long value that did not change comes from the old row, when the server sends that" |
+| N145 | `change.zig` | a change gives the row of any table | "an insert has a new row and a key, and no old row" |
+| N146 | `change.zig` | a long value that did not change is never taken from the old row | "a long value that did not change comes from the old row, when the server sends that" |
+| N147 | `change.zig` | a field whose column is before the last one is read from the place after that | "an insert has a new row and a key, and no old row" |
+| N148 | `change.zig` | a truncate is of each table of the program | "a truncate is of each table that it names, and has no row" |
+| N149 | `change.zig` | `old` gives nothing for an insert, and no error | "an insert has a new row and a key, and no old row" |
+| N150 | `replication_table.zig` | a field of the key can be a column that is no key | "a table of another form is refused" |
+| N151 | `replication_table.zig` | a column can have any type | "a table of another form is refused" |
+| N152 | `replication_table.zig` | the key of the program can lack a column of the server's key | "a table of another form is refused" |
+| N153 | `replication_table.zig` | a table with `REPLICA IDENTITY FULL` needs each column in the key | "a table of another form is refused" |
+| N154 | `replication_table.zig` | a table of another schema is the one of the program | "each field has its place, and a column that the program does not name has none" |
+| N155 | `replication_answer.zig` | a slot that the server lost is a good one | "a server says what it has of the slot" |
+| N156 | `replication_answer.zig` | the setting -1 is a limit | "a server says what it has of the slot" |
+| N157 | `replication_answer.zig` | a slot whose row has no name is a slot | "a server says what it has of the slot" |
+| N158 | `replication_answer.zig` | a history says nothing of an older timeline | "a history says where each timeline ended" |
+| N159 | `replication_answer.zig` | the limit is a count of megabytes | "a server says what it has of the slot" |
+| N160 | `replication_command.zig` | a backslash in a text is not doubled | "a name cannot end the text that holds it" |
+| N161 | `replication_command.zig` | a name in a list can end the list with `'` | "a name cannot end the text that holds it" |
+| N162 | `replication_command.zig` | a command with no space leaves its first bytes | "the longest command has its limit, and one with no space writes nothing" |
+| N163 | `replication_place.zig` | a quiet log is confirmed before the commits are | "a quiet log is confirmed only when each commit is" |
+| N164 | `replication_place.zig` | a quiet log is never confirmed | "a quiet log is confirmed only when each commit is" |
+| N165 | `replication_place.zig` | the program confirms a position that did not come | "a program confirms what came, and an earlier position changes nothing" |
+| N166 | `replication_place.zig` | an earlier position moves the place back | "a program confirms what came, and an earlier position changes nothing" |
+| N167 | `replication_place.zig` | a later session takes a slot that somebody made again | "a slot that somebody made again is refused, but not by the first session" |
+| N168 | `replication_place.zig` | the first session needs a slot that it knows | "a slot that somebody made again is refused, but not by the first session" |
+| N169 | `replication_place.zig` | a slot is compared with what the client would say, and not with what it said | "a slot that somebody made again is refused, but not by the first session" |
+| N170 | `replication_place.zig` | a server whose log is too short is taken | "a server that lacks a commit is refused, and one that lacks only quiet log is not" |
+| N171 | `replication_place.zig` | a server whose log took another way is taken | "a server that lacks a commit is refused, and one that lacks only quiet log is not" |
+| N172 | `replication_place.zig` | the end of an old primary counts for its standby | "a server that lacks a commit is refused, and one that lacks only quiet log is not" |
+| N173 | `replication_place.zig` | the client forgets where the slot was at the start | "a slot that somebody made again is refused, but not by the first session" |
+| N174 | `replication_place.zig` | the client forgets what it said | "a slot is the same one when a commit came after the client confirmed a quiet log" |
+| N175 | `replication.zig` | a new session keeps the tables that the last one described | "a change is of a table that this session described, and has its columns" |
+| N176 | `replication.zig` | a slot that another session has ends the replication | "a slot that another session uses is asked for again" |
+| N177 | `replication.zig` | an error that can pass ends the replication | "an error that can pass does not end a replication" |
+| N178 | `replication.zig` | another server takes the place of the first one | "a slot that is gone, dropped or made again ends the replication, and so does another server" |
+| N179 | `replication.zig` | a slot that was never used is a good one | "a slot that is gone, dropped or made again ends the replication, and so does another server" |
+| N180 | `replication.zig` | a slot that the server lost starts | "a slot that is gone, dropped or made again ends the replication, and so does another server" |
+| N181 | `replication.zig` | a server with no limit starts | "a replication needs a limit of the log and a publication" |
+| N182 | `replication.zig` | the option for a server with no limit does nothing | "a replication needs a limit of the log and a publication" |
+| N183 | `replication.zig` | a server without the publication starts | "a replication needs a limit of the log and a publication" |
+| N184 | `replication.zig` | a new timeline needs no look at the history | "a replication goes on from a standby that has each commit of the program" |
+| N185 | `replication.zig` | an older timeline starts without a look at the history | "a slot that is gone, dropped or made again ends the replication, and so does another server" |
+| N186 | `replication.zig` | `kept_bytes` counts from what the client would say | "a server keeps its log for a program that confirms nothing" |
+| N187 | `replication.zig` | a server that said something once is heard for ever | "a server that says nothing for too long is lost, and one with a slow program is not" |
+| N188 | `replication.zig` | a status goes out before the changes start | "a session tells no place before the server has started to send" |
+| N189 | `replication.zig` | a status that asks for an answer becomes one that does not | "the connection opens with `replicate`, and the other requests go on" |
+| N190 | `replication.zig` | a new session goes on in the transaction of the last one | "a replication that is cut or lost at any byte misses no change" |
+| N191 | `replication_stream.zig` | a change can come outside a transaction | "a change comes in a transaction, and a transaction in no other one" |
+| N192 | `replication_stream.zig` | a transaction can start in another one | "a change comes in a transaction, and a transaction in no other one" |
+| N193 | `replication_stream.zig` | a server that asks for an answer gets none | "a client answers at once a server that asks whether it is there" |
+| N194 | `replication_stream.zig` | the client does not note how far the server is | "a program gets each change once, and the server can drop its whole log" |
+| N195 | `replication_stream.zig` | the client does not note the end of a commit | "a program gets each change once, and the server can drop its whole log" |
+| N196 | `replication_stream.zig` | a table of another form is taken | "a table that the program does not know, or knows in another form, ends the replication" |
+| N197 | `replication_stream.zig` | a change of a table that the program does not list is passed over | "a table that the program does not know, or knows in another form, ends the replication" |
+| N198 | `replication_stream.zig` | a new row can have another count of columns | "a change is of a table that this session described, and has its columns" |
+| N199 | `replication_stream.zig` | an old row can have another count of columns | "a change is of a table that this session described, and has its columns" |
+| N200 | `replication_stream.zig` | a truncate can name a table that nobody described | "a change is of a table that this session described, and has its columns" |
+| N201 | `replication_stream.zig` | the name of a table has no limit | "the name of a table that the program does not list has a limit" |
+| N202 | `replication_stream.zig` | a change can come before the changes start | "a change comes in a transaction, and a transaction in no other one" |
+| N203 | `connection_replication.zig` | a status goes out while the socket is busy | "the places that a program confirms while the socket is busy go out as one" |
+| N204 | `connection_replication.zig` | a copy can end that did not start | "a server ends no copy that it did not start" |
+| N205 | `connection_replication.zig` | the bytes of a change stay in the input | "a program gets each change once, and the server can drop its whole log" |
+| N206 | `connection_replication.zig` | a change that is too long says nothing of its cause | "a change that is longer than the input ends the replication" |
+| N207 | `connection_replication.zig` | each error of a login can end the replication | "a password that the server does not take yet ends no replication" |
+| N208 | `connection_replication.zig` | a user without the right to replicate asks for ever | "the server says itself what it does not allow" |
+| N209 | `connection_replication.zig` | a change from before the publication is passed over | "no change is passed over when the publication is younger than the slot" |
+| N210 | `connection_replication.zig` | each warning ends the replication | "a notice, a warning or a setting can come between two changes" |
+| N211 | `connection_replication.zig` | the last words of a session do not say how far the program is | "a client that leaves tells the server of a quiet log" |
+| N212 | `connection_replication.zig` | an old server without the publication gives its own error | "no change is passed over when the publication is younger than the slot" |
 
 Rows N34 and later were run on 2026-12-23, for what the pool needs of a connection. N1 to N33 were run again
 that day. N45, N66 and N71 need `zig build test-pool_test`, because only a pool makes such a request.
@@ -540,8 +656,8 @@ test-pool_test`, and so do N80, N81, N87 and N102.
 
 ## pool
 
-Run on 2026-12-23, with `zig build test-pool` and `zig build test-pool_test`. Each one was caught. Where
-several tests fail, the table names the first.
+Run on 2026-12-23, with `zig build test-pool` and `zig build test-pool_test`, and Q323 to Q349 on 2026-12-24. Each one
+was caught. Where several tests fail, the table names one.
 
 | Id | File | Change | The test that fails |
 | --- | --- | --- | --- |
@@ -866,6 +982,33 @@ several tests fail, the table names the first.
 | Q320 | `connection_url.zig` | the setting `host` or `port` changes the first of several hosts | "a URL can name the directory of a Unix socket" |
 | Q321 | `connection_url.zig` | one Unix socket is enough for a URL to need no anchors | "a URL can name the directory of a Unix socket" |
 | Q322 | `connection_url.zig` | a URL with `sslmode=disable` needs anchors | "a URL can name the directory of a Unix socket" |
+| Q323 | `pool_replicate.zig` | a slot can have any name | "each wrong name is refused, and so is a pool with no slot for a request" |
+| Q324 | `pool_replicate.zig` | a publication can have any name | "each wrong name is refused, and so is a pool with no slot for a request" |
+| Q325 | `pool_replicate.zig` | two replications run at one time | "a pool replicates again after the program has the final event" |
+| Q326 | `pool_replicate.zig` | a second one starts before the program has the final event of the first | "a pool replicates again after the program has the final event" |
+| Q327 | `pool_replicate.zig` | the log does not say for the next replication that it is late | "a slot keeps what the program has not confirmed, and the log says once that it is late" |
+| Q328 | `pool_replicate.zig` | a replication starts with the first endpoint, and not with the one that works | "a replication starts at the server that the other requests have" |
+| Q329 | `pool_replicate.zig` | a new replication waits because of the last one | "a slot that another session has is asked for again, with a longer wait each time" |
+| Q330 | `pool_replicate.zig` | the pool asks again without a wait | "a replication follows the primary to another server" |
+| Q331 | `pool_replicate.zig` | a server can say nothing for ever | "a server that says nothing for too long is lost, and one with a slow program is not" |
+| Q332 | `pool_replicate.zig` | a silent server is a lost connection in the log, and not one without an answer | "a server that says nothing for too long is lost, and one with a slow program is not" |
+| Q333 | `pool_replicate.zig` | a status has the time of the last turn | "each word to the server has the time" |
+| Q334 | `pool_replicate.zig` | the log says at each status that the replication is late | "a slot keeps what the program has not confirmed, and the log says once that it is late" |
+| Q335 | `pool_replicate.zig` | a replication that was late once is late for ever | "a slot keeps what the program has not confirmed, and the log says once that it is late" |
+| Q336 | `pool_replicate.zig` | `confirm` takes the handle of another request | "a program confirms only a commit that came" |
+| Q337 | `pool_replicate.zig` | a lost session ends the replication | "a lost session loses no change" |
+| Q338 | `pool_replicate.zig` | the span of a replication that failed has no answer | "a replication ends when its server cannot serve it, and says why" |
+| Q339 | `pool_replicate.zig` | a change that the program holds stays after the end | "a program ends the replication while it holds a change, or before it has one" |
+| Q340 | `pool_replicate.zig` | the connection stays open after the end | "the server hears the last position when the program ends the replication" |
+| Q341 | `pool_replicate.zig` | `status` says what the client would say, and not what it said | "a slot keeps what the program has not confirmed, and the log says once that it is late" |
+| Q342 | `pool_replicate.zig` | a server that does not start the changes gets no other try | "a server that starts no changes in time gets another try" |
+| Q343 | `connection_slot.zig` | the end of a wait takes the time limit of a connection that closes | "a connection whose question gets no answer leaves in time when the socket takes no bytes" |
+| Q344 | `pool_replicate.zig` | a server is lost while the program holds a change | "a server that says nothing for too long is lost, and one with a slow program is not" |
+| Q345 | `pool_replicate.zig` | a status asks for no answer | "the connection opens with `replicate`, and the other requests go on" |
+| Q346 | `connection_slot.zig` | a wait starts on a connection that closes | "a connection that is gone before its transaction told its position waits for nothing" |
+| Q347 | `pool_state.zig` | a request that ended keeps its slot until the next `take` | "a pool replicates again after the program has the final event" |
+| Q348 | `pool_state.zig` | a request whose final event is not made gives its slot back | "a program ends the replication while it holds a change, or before it has one" |
+| Q349 | `pool_replicate.zig` | the last words of a session have the time of an earlier turn | "each word to the server has the time" |
 
 ## io
 
@@ -1021,7 +1164,8 @@ Run on 2026-12-23 against PostgreSQL 18.7, and S8 against 18.6, with `tools/chec
 
 ## The proofs
 
-Run on 2026-12-22, with `zig build verify -- <proof>`, and P3, P4 and P22 to P31 on 2026-12-23. Each one was caught.
+Run on 2026-12-22, with `zig build verify -- <proof>`, P3, P4 and P22 to P31 on 2026-12-23, and P32 to P39 on
+2026-12-24. Each one was caught.
 
 | Id | File | Change | The proof that fails |
 | --- | --- | --- | --- |
@@ -1056,13 +1200,21 @@ Run on 2026-12-22, with `zig build verify -- <proof>`, and P3, P4 and P22 to P31
 | P29 | `core/reader.zig` | `value` takes a value that goes past the end | `proof_an_array_of_any_count_is_read_in_its_value` |
 | P30 | `wire/row.zig` | `whole_len` takes a row that is not there to its end | `proof_a_whole_row_lies_in_its_input_and_its_limit` |
 | P31 | `connection/progress.zig` | a request with no statement that waits for "ReadyForQuery" is plain | `proof_each_plain_state_is_valid` |
+| P32 | `wire/change.zig` | the values of a row end one byte behind it | `proof_the_values_of_a_change_are_read_in_its_body` |
+| P33 | `wire/change.zig` | a table can say that it has more columns than it has | `proof_a_column_of_a_table_reads_again` |
+| P34 | `wire/change.zig` | a transaction can end before its commit | `proof_a_change_is_read_in_its_body` |
+| P35 | `wire/change.zig` | a truncate can say that it has more tables than it has | `proof_a_change_is_read_in_its_body` |
+| P36 | `wire/change.zig` | a row has one value less than it says | `proof_each_value_of_a_change_reads_again` |
+| P37 | `wire/replication.zig` | a keepalive can have bytes after it | `proof_what_a_server_streams_lies_in_its_body` |
+| P38 | `connection/replication/replication_place.zig` | a quiet log is confirmed before the commits are | `proof_a_server_hears_only_what_the_program_stored` |
+| P39 | `connection/replication/replication_place.zig` | a server whose log is too short is taken | `proof_a_server_hears_only_what_the_program_stored` |
 
 Run them in the tree itself. In a copy of the tree with its `.zig-cache`, Zig can find the first tree's
 files, and the proof then passes.
 
 ## The model
 
-Run on 2026-12-23, with `zig build tla`, which runs each of them on each push. TLC finds a violation in each one.
+Run on 2026-12-23, and the fourth model on 2026-12-24, with `zig build tla`, which runs each of them on each push. TLC finds a violation in each one.
 
 | Id | File in `spec/tla/commit_outcome/mutants/` | Change | What is violated |
 | --- | --- | --- | --- |
@@ -1100,3 +1252,20 @@ The third model is of the channels that a program listens to.
 | T22 | `notification_dropped.cfg` | the client drops the notifications | `NoChangeIsMissed` |
 | T23 | `reads_at_notifications_alone.cfg` | the program reads its table at each notification, and not at `listening` | `NoChangeIsMissed` |
 | T24 | `tells_at_send.cfg` | `listening` comes before the answer to the LISTEN | `NoChangeIsMissed` |
+
+The fourth model is of a slot and of the program that follows it.
+
+| Id | File in `spec/tla/replicate/mutants/` | Change | What is violated |
+| --- | --- | --- | --- |
+| T25 | `compares_with_what_it_would_say.cfg` | the client compares the slot with what it would say now, and not with what it said | `FailsForAReason` |
+| T26 | `confirms_before_it_stores.cfg` | the program confirms a commit that it has not stored | `NothingIsDroppedTooEarly` |
+| T27 | `counts_what_the_old_primary_said.cfg` | a position of the old primary counts for the log of the new one | `NoChangeIsMissed` |
+| T28 | `forgets_the_slot_of_the_start.cfg` | the client does not note where the slot was when the program started | `FailsForAReason` |
+| T29 | `looks_at_the_length_alone.cfg` | the client does not ask a new primary where its log took another way | `NoChangeIsMissed` |
+| T30 | `no_probe.cfg` | the client waits for a session that is gone | `EachChangeIsStored` |
+| T31 | `no_word_of_the_session.cfg` | the program does not hear of a new session | `EachOneIsWhole` |
+| T32 | `starts_after_what_came.cfg` | the next session starts after the last commit that came | `NoChangeIsMissed` |
+| T33 | `takes_any_slot.cfg` | the client goes on with a slot that is another one | `NoChangeIsMissed` |
+| T34 | `tells_commits_alone.cfg` | the client confirms nothing by itself, so a quiet table holds back the log | `TheLogIsFree` |
+| T35 | `tells_each_position.cfg` | the client confirms each position that the server says | `NothingIsDroppedTooEarly` |
+| T36 | `tells_what_came.cfg` | the client confirms a commit when it comes | `NothingIsDroppedTooEarly` |

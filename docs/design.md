@@ -52,12 +52,12 @@ NOTIFY"), what a log and a tracer need (§4, "Logs and traces"), logins with a t
 changes (§10, "Tokens and passwords that change"), reads from replicas (§9, "Replicas"), and Unix sockets (§4, "A server
 on the same machine").
 
-Version 0.3.0 adds what a program with a database of its own needs around the client: the text that a server stores for a password (§10, "A
-password for another role"), the versions of a schema (§4, "Versions of a schema"), and queries that waiting code polls
-(§4, "Queries to poll").
+Version 0.3.0 adds the changes of tables, in the order of their commits (§4, "Logical replication"). It also adds what a
+program with a database of its own needs around the client: the text that a server stores for a password (§10, "A password
+for another role"), the versions of a schema (§4, "Versions of a schema"), and queries that waiting code polls (§4, "Queries
+to poll").
 
-Left out: replication, an ORM, MD5, GSSAPI and client certificates. §15 decision 14 says how the design leaves room for
-the first one.
+Left out: physical replication, an ORM, MD5, GSSAPI and client certificates.
 
 ## 2. What the libraries give today
 
@@ -65,7 +65,7 @@ Each was read at its main branch on 2026-12-22, and stdx at the commit that coli
 
 | Library | Read at | What trompa uses | What is missing |
 | --- | --- | --- | --- |
-| stdx | `942d4fc`, 0.13.0, and since 0.2.0 `e3729a1` | `stdx.crypto.tls.Client`, `stdx.crypto.scram`, `stdx.crypto.hash`, `stdx.unicode.utf8` | Unicode normalization (NFKC), which SCRAM needs for a password outside ASCII |
+| stdx | `942d4fc`, 0.13.0, and since 0.3.0 `e3729a1` | `stdx.crypto.tls.Client`, `stdx.crypto.scram`, `stdx.crypto.hash`, `stdx.unicode.utf8` | Unicode normalization (NFKC), which SCRAM needs for a password outside ASCII |
 | rotor | `e37c751`, and since 0.2.0 `8079d23`, the first with Unix sockets | `rotor.Loop`: connect, receive, send, close and the stored limit | an option for TCP keepalive |
 | cocuyo | `1695d41`, 0.10.0 | `cocuyo_rotor`'s `Resolver` and `resolv_conf`, in the rotor layer alone | `/etc/hosts`, which the client reads itself (§4) |
 | colibri | `2b7a9ec`, 0.30.0 | its rules and its layout | its TLS client does not give the server's certificate to the program |
@@ -362,13 +362,15 @@ pub const Event = struct {
         copy_data: *CopyReader,      // "COPY"
         listening,                   // "LISTEN and NOTIFY"
         notification: *Notification, // "LISTEN and NOTIFY"
+        replicating,                 // "Logical replication"
+        change: *Change,             // "Logical replication"
         done: Done,
         failed: Failure,
         credential_wanted,           // §10. It is of no request, so `handle` is `.none`
     },
 };
 pub const Done = struct { outcome: Outcome, rows_affected: u64, warning: ?*const ServerError, span: *const Span, position: ?Position };
-pub const Failure = struct { cause: Cause, outcome: Outcome, server: ?*const ServerError, span: *const Span };
+pub const Failure = struct { cause: Cause, outcome: Outcome, server: ?*const ServerError, table: ?[]const u8, span: *const Span };
 pub const Outcome = enum { committed, not_committed, in_transaction, unknown };
 pub const Cause = enum {
     server,              // `server` holds its error
@@ -380,6 +382,10 @@ pub const Cause = enum {
     transaction_aborted, // an earlier statement failed
     transaction_left_open, // a script did not end its transaction, and the session is closed
     copy,                // a COPY that is no `submit_copy`, whose data was dropped
+    unlisted_table,      // "Logical replication"
+    no_publication,      // "Logical replication"
+    unlimited_log,       // "Logical replication"
+    slot_lost,           // "Logical replication"
     protocol,            // the server broke the protocol
     closed,              // the pool closed
 };
@@ -535,6 +541,138 @@ only after the commit:
 _ = try client.submit(trompa.Notify, .{ .channel = "jobs", .payload = "42" }, .{});
 ```
 
+### Logical replication
+
+The server can send a program each committed change of some tables, in the order of the commits. A program uses it to keep
+a search index, a cache or another system current, with no query that polls. PostgreSQL calls this logical decoding.
+
+- A **publication** names the tables whose changes the server sends.
+- A **slot** is a place in the log of the server. The program has stored each change before that place. The server keeps the
+  log behind it, so no change is lost while the program is away.
+
+The program makes both, and trompa never does: `CREATE PUBLICATION items FOR TABLE shop.items`, and then
+`SELECT pg_create_logical_replication_slot('search', 'pgoutput')`. The publication comes first, because the server cannot
+give a change from before it. The server needs `wal_level = logical`, and the user needs the `REPLICATION` right.
+
+```zig
+// The table, its key, and the columns that the program wants.
+const Items = trompa.Replicated("shop.items", struct { id: i64 }, struct { id: i64, name: []const u8, price: ?trompa.Numeric });
+
+const Client = trompa_rotor.Client(.{ .replicated = &.{Items} });
+
+pub fn replicate(client, options: *const ReplicateOptions) ReplicateError!Handle;
+pub fn confirm(client, handle: Handle, position: Position) error{UnknownPosition}!void;
+
+pub const ReplicateOptions = struct {
+    slot: []const u8,
+    publication: []const u8,
+    after: ?Position = null,            // the last position that the program stored
+    accept_unlimited_log: bool = false, // "The log that a slot keeps"
+    token: u64 = 0,
+};
+```
+
+The handle has these events, and then its final one:
+
+```zig
+replicating,     // the changes come from now on
+change: *Change, // one change, or the start or the end of a transaction
+
+pub const Change = struct {
+    kind: union(enum) {
+        begin: Begin, // `committed_at`, `transaction_id`, and `is_stored(last)`
+        insert, update, delete, truncate,
+        commit: Position,
+    },
+
+    pub fn of(change, comptime Table: type) bool;                     // whether the change is of this table
+    pub fn new(change, comptime Table: type) ChangeError!Table.Row;   // the row after an insert or an update
+    pub fn key(change, comptime Table: type) ChangeError!Table.Key;   // the key of the row before the change
+    pub fn old(change, comptime Table: type) ChangeError!?Table.Row;  // the whole row before the change
+};
+```
+
+A search index then has this loop:
+
+```zig
+.replicating => index.drop_open_transaction(),
+.change => |change| switch (change.kind) {
+    .begin => {},
+    .insert => index.put(try change.new(Items)),
+    .update => index.replace(try change.key(Items), try change.new(Items)),
+    .delete => index.remove(try change.key(Items)),
+    .truncate => index.clear(),
+    .commit => |position| {
+        try index.save(position);
+        try client.confirm(handle, position);
+    },
+},
+```
+
+1. **`confirm` says that the program has stored each change up to that position.** After a lost connection, the server
+   sends all that comes after it again. So a change can come twice, and none is lost.
+2. `replicating` comes at the start, and again after each reconnect. The program then drops each change that it has not
+   stored, because it comes again.
+3. The program stores the position of a commit together with its changes, and gives it as `after` when it starts again.
+   `begin.is_stored(last)` says whether the program has a transaction that comes again, and it then passes over it.
+4. The server sends a transaction after its commit. One that was rolled back never comes.
+5. The replication has a connection of its own, which opens at `replicate` and closes at the end. A pool runs one
+   replication at a time. A second one is refused with `error.AlreadyReplicating`, until the program has the final event of
+   the first. What that event holds is not valid after the next `replicate`.
+6. **The names of the fields are the names of the columns.** trompa checks each type when the server describes the table. A
+   column that is not there, or that has another type, ends the replication with `type_mismatch`. A column that the program
+   does not name is passed over, so a new column of the table changes nothing.
+7. A change to a table that is not in `replicated` ends the replication with `unlisted_table`. trompa never passes over
+   one. `Failure.table` names it. A change to a partitioned table comes under the name of the partition, unless the
+   publication has `publish_via_partition_root`.
+8. The key is the replica identity of the table, which is its primary key by default. The key struct has each column of it. A
+   table without one can have `struct {}` as its key, and PostgreSQL then takes inserts alone.
+9. `old` is null unless the table has `REPLICA IDENTITY FULL`. By default the server sends the key alone. For a change that
+   is no update and no delete, `old` gives `error.NoRow`.
+10. **A long value that an update did not change is not sent.** PostgreSQL keeps values of more than about 2 kB apart from
+    their row. When the old row has the value, trompa takes it from there. If not, a field with the type
+    `trompa.MaybeUnchanged([]const u8)` says `unchanged`, and any other field gives `error.UnchangedValue`.
+11. The program must take the events. While one waits, the connection reads nothing. trompa still sends the server its
+    status every 10 seconds, so the session does not end. `wal_sender_timeout` of the server must be longer than that, and
+    its default is 60 seconds.
+12. `replicate` has no timeout. It ends with `cancel`, with `close`, with an error of the server, or with one of the causes
+    here. A lost connection does not end it. The errors that can pass do not end it either, such as a server that starts, or
+    another session that has the slot: the pool then asks again. `status().replication.last_failure` has the last one.
+13. A server that says nothing for `replication_silence_ns` is lost, and the pool opens another session. The server can be
+    silent while it reads a long transaction of other tables.
+14. A publication that is not there ends the replication with `no_publication`. So does a change from before the publication.
+15. A column of a domain is refused with `type_mismatch`, because the server names the domain and not its type.
+
+Left out are physical replication, transactions before their commit, changes to the schema, which PostgreSQL does not
+send, and a first copy of the tables. A second step adds a slot with a snapshot for that copy.
+
+#### The log that a slot keeps
+
+A slot keeps the log of the whole server, and not only that of its own tables. So a slot that stands still can fill the
+disk, and then each database of the server stops.
+
+1. **The tables are quiet, and others are not.** The server says where it is, also when it has no change for the program.
+   When the program has confirmed each commit that it got, trompa confirms that place itself, every 10 seconds.
+2. **The program has not confirmed a commit.** trompa never confirms a place behind it. `status().replication` has the
+   bytes that the server keeps for it, and the log has an entry `replication_late` when they pass half of the server's limit.
+3. **The program is down.** Then the server alone can guard its disk, with `max_slot_wal_keep_size`. PostgreSQL has no
+   limit by default. So `replicate` reads that setting, and it ends with `unlimited_log` when there is no limit. A program
+   that wants to go on anyway sets `accept_unlimited_log`.
+4. **The server passed its limit and dropped the log.** The replication ends with `slot_lost`. PostgreSQL 18 and later can
+   also end a slot that nobody used for `idle_replication_slot_timeout`, with the same cause.
+
+`slot_lost` always means that the program must copy its tables again, because changes are missing. trompa looks for this at
+the start of each session:
+
+- The slot is gone, or the server says that it is lost. When the first session finds no slot, the program most likely has
+  not made one. The replication then ends with the server's own error, `undefined_object`.
+- Somebody made the slot again under the same name. Its place is then after the last one that trompa told the server.
+- The server is not as far as the program, or its log took another way before the last confirmed place. This follows a
+  failover to a server that was late.
+
+trompa can see the second case only while it runs. After a restart of the program, a slot can be further than `after` for a
+good reason: rule 1 moved it. So a program that makes its slot again also copies its tables again.
+
 ### Queries to poll
 
 A server handles many requests on one thread, so a query must not block that thread. The handler of a request waits, and
@@ -669,6 +807,7 @@ pub const LogEntry = struct {
         cancel_sent,
         cancel_failed: ConnectCause,
         notice: Severity,           // a message of the server that is no error
+        replication_late: struct { kept_bytes: u64, limit_bytes: u64 }, // "The log that a slot keeps"
     },
     server: ?ServerText,            // its SQLSTATE and its message
     dropped: u64,                   // the entries before this one that had no place
@@ -1029,6 +1168,9 @@ Rules:
   again. An UNLISTEN that waits then has nothing left to do, and its request ends. It has the login, the backoff,
   the endpoints and the probes of the others. A probe also finds that a session is gone, and with it the
   notifications.
+- **Changes.** With `.replicated`, the pool has one connection more, which is open while a replication goes on. It takes no
+  other request. It has the login, the backoff and the endpoints of the others, and it has no age. The status that it sends
+  every 10 seconds asks for an answer, so it needs no other probe.
 - **Age.** A connection of the queue is replaced after `connection_age_ns`, less a random part, so that all of them
   do not reconnect together.
 - **Reconnect.** After a failure the pool waits a random time up to a bound that doubles from
@@ -1344,6 +1486,10 @@ measured, unless the reason says otherwise.
 | `idle_probe_ns`, `probe_wait_ns` | 30 s and 5 s, options | |
 | `connection_age_ns` | 30 min, option | less up to a tenth, at random; the connection that listens has none |
 | `backoff_ns_min`, `_max` | 100 ms and 10 s, options | |
+| `replication_status_ns` | 10 s | how often the server of a replication hears how far the program is |
+| `replication_silence_ns` | 60 s, option | the default of PostgreSQL's own `wal_receiver_timeout` |
+| `replication_command_bytes_max` | 1,024 | the longest command that starts a replication |
+| `name_bytes_max` | 63 | PostgreSQL's limit for the name of a slot, a publication, a schema or a table |
 | `farewell_ns_max` | 1 s | how long the last words of a connection wait for the socket |
 | `backoff_doublings_max` | 32 | `backoff_ns_max` stops the wait earlier |
 | `operations_per_connection_max` | 3 | a receive, a send and a close |
@@ -1362,23 +1508,24 @@ measured, unless the reason says otherwise.
 | `own_tokens_max` | 4,096 | the tokens of the program's own requests, beside polled queries; the first page of the memory has no query |
 | `schema_table_bytes_max` | 58 | the name of the table of versions; its key has 5 bytes more, and a name of PostgreSQL has 63 |
 
-**Memory at the defaults, measured.** `Pool(.{})` takes 2,104,576 bytes, which is 2.01 MiB:
+**Memory at the defaults, measured.** `Pool(.{})` takes 2,109,952 bytes, which is 2.01 MiB:
 
 | Part | Bytes for each | Count | Bytes |
 | --- | --- | --- | --- |
 | A connection's input, for a message and a record | 82,181 | 8 | 657,448 |
 | A connection's output, and the gap behind it | 32,960 | 8 | 263,680 |
-| A connection's state, with 24,208 for its TLS session | 41,728 | 9 | 375,552 |
+| A connection's state, with 24,208 for its TLS session | 41,760 | 9 | 375,840 |
 | The room of a handshake | 40,960 | 3 | 122,880 |
 | A request, its parameters and the gap behind them | 9,736 | 64 | 623,104 |
 | An entry of the log | 336 | 64 | 21,504 |
 | The input and the output of the connection for a cancel | 21,114 | 1 | 21,114 |
 | The password or the token | 8,192 | 1 | 8,192 |
-| The rest of the pool | | | 11,102 |
+| The rest of the pool | | | 16,190 |
 
-A connection to a replica takes 156,869 bytes more. For their handshakes, the pool has up to `handshakes` rooms more.
-The shared buffers of a driver take 131,616 bytes. Half of them are lost, because the kernel wants the buffers at a
-multiple of 64 KiB, and a program cannot give that to each variable.
+A connection to a replica takes 156,896 bytes more. For their handshakes, the pool has up to `handshakes` rooms more. The
+connection of a replication takes 197,920 bytes more, with the memory for its handshake. The shared buffers of a driver take
+131,616 bytes. Half of them are lost, because the kernel wants the buffers at a multiple of 64 KiB, and a program cannot give
+that to each variable.
 
 TLS opens a record where it lies in the input buffer. The plaintext then moves down to join the part
 of the message before it. That is one copy for each byte, and rows are read in place after it.
@@ -1394,15 +1541,15 @@ connections open, in cleartext. A row has four columns.
 | Each scalar of §11 in a row, beside that | 12 to 117 | 1 to 9 ns |
 | A `numeric` of 10 digits, beside that | 349 | 20 ns |
 | An array of 8 `int8`, beside that | 477 | 18 ns |
-| A statement with no row | 6,389 | 0.37 µs |
-| A statement with one row | 7,409 | 0.43 µs |
-| A statement with 100 rows | 24,676 | 1.3 µs |
-| SQL that is known only at run time, with one row | 10,675 | 0.65 µs |
-| A batch of three statements | 10,842 | 0.62 µs |
-| A transaction of two statements, in three round trips | 22,413 | 1.4 µs |
-| A load of 500 rows of five columns | 154,645 | 6.7 µs |
-| A new pool of one connection, in cleartext | 62,587 | 35 µs |
-| The same with TLS and SCRAM, at 4,096 iterations | 56,217,751 | 4.0 ms |
+| A statement with no row | 6,483 | 0.37 µs |
+| A statement with one row | 7,511 | 0.43 µs |
+| A statement with 100 rows | 24,769 | 1.3 µs |
+| SQL that is known only at run time, with one row | 10,819 | 0.65 µs |
+| A batch of three statements | 11,009 | 0.62 µs |
+| A transaction of two statements, in three round trips | 22,787 | 1.4 µs |
+| A load of 500 rows of five columns | 154,913 | 6.7 µs |
+| A new pool of one connection, in cleartext | 73,778 | 35 µs |
+| The same with TLS and SCRAM, at 4,096 iterations | 56,232,104 | 4.0 ms |
 
 The times are the fastest of three runs, because other work on that machine slowed the medians by up to half.
 The counts are for the oldest x86-64 processor, and the times are for that machine's own.
@@ -1441,7 +1588,8 @@ again (§10).
   crash and come back, and a cancel can act late. From each seed, a program submits, cancels, pauses and
   ends transactions at random. A ledger holds each claim of an event against what the servers committed. In half of
   the seeds, two of the servers are replicas that apply the log late, and one of them can become the primary. The ledger
-  then also checks that a read after a position has each change before it.
+  then also checks that a read after a position has each change before it. In half of the seeds the pool also replicates. The
+  program then confirms late, stops and starts again, and the ledger checks that it misses no change.
   The network also refuses work that a driver would start late, because `deadline` did not say so.
 - **Real sockets.** The simulated server also listens on the loopback, beside a small name server. The tests
   of the driver and the examples run against it, once for each backend of rotor: io_uring and epoll on
@@ -1460,7 +1608,9 @@ again (§10).
   three places: when a commit is done but not answered, in the middle of a commit, and before one. After the
   restart, it compares the outcome with what the database holds. Then it fails over to a standby. A primary with two
   replicas comes last. The replicas stop applying changes, die and come back, and one becomes the primary while
-  requests run. In all of that, no read misses the write whose position it has.
+  requests run. In all of that, no read misses the write whose position it has. A replication gets each kind of change and
+  each type. Its server is killed, also in a long transaction. Another database then writes more log than a slot may keep,
+  and the slot of the quiet program is not lost. The slot of a program that confirms nothing is.
 - **PostgreSQL's own recordings.** The research for this design found no official conformance suite
   for clients. PostgreSQL's source holds recorded conversations of libpq, in
   `src/test/modules/libpq_pipeline/traces/`. trompa does not use them. They hold the fields of each
@@ -1503,13 +1653,16 @@ A model can also hold because it reaches nothing. So six more runs show that the
 as a server that commits after the client has lost it. Eleven others each break one rule of the client, and TLC
 finds a violation in each.
 
-Two more models have the same three kinds of runs:
+Three more models have the same three kinds of runs:
 
 - `spec/tla/copy_data/` holds the Sync of §6 rule 15 and the stop of rule 16. Each Sync has one answer, a COPY that was
   stopped keeps no row, and each stop ends.
 - `spec/tla/listen/` holds the channels of §4. It has writers that notify in their transactions, the queue of the
   server, and sessions that end without a word. A program that reads its table at each event knows each change once
   no message is on its way. TLC finds no state in which it waits and has missed one.
+- `spec/tla/replicate/` holds the slot of "Logical replication", with a server that dies, a standby that takes over, and a
+  slot that somebody makes again. The program misses no commit that it is not told of, and a slot with no change for the
+  program keeps no log for ever. A replication that ends with `slot_lost` has a reason.
 
 A probe sized the sapo proofs on small stand-ins for this code, on the machine of §2:
 
@@ -1584,6 +1737,9 @@ Each step ends when its gate passes. `zig build test` runs the lint first in eve
 18. **Stored passwords, versions of a schema and polled queries**, for 0.3.0. Gate: a login with a stored password, two runs
     at once that apply each version once, and queries that are polled and stopped, each on a real server. Done on
     2026-12-23, on 15.20, 16.16, 17.12, 18.7 and 19.0.
+19. **Logical replication**, for 0.3.0. First the model, and `sim` with a log and its slot. Then the messages, the
+    connection, the pool and the client. Gate: the every-byte test, sapo's proofs of the messages, random scripts from 10,000
+    seeds in which a program that stores each change misses none, and the checks on PostgreSQL 15 to 19. Done on 2026-12-24.
 
 Steps 1 to 5 and 8 and 9 let another program start against a server without TLS on a development
 machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any other use.
@@ -1618,8 +1774,8 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
 13. **A plain rotor loop first.** rotor's reactor has records and pollers for libraries that share a
     loop. `turn`, `complete` and `deadline` are the shape that rotor's guide gives for both. So a second
     driver can follow without a change to the core.
-14. **Room for replication.** The decoder knows its messages. It needs a new kind of event and a connection held
-    outside the queue, as LISTEN has, and it does not change §4's rules.
+14. **A place for replication from the start.** The decoder knew its messages. It needed a new kind of event and a
+    connection outside the queue, as LISTEN has, and it did not change §4's rules. Version 0.3.0 has it.
 15. **`message_bytes` for each connection.** A shared set of large buffers would save memory. But one
     large row could then stop every other connection.
 16. **sapo and TLA+, and no Lean at first.** Lean proves a definition that follows the code, and sapo
@@ -1711,6 +1867,18 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
     program of the database takes, and nobody can check that. The insert of the version waits in the same way.
 50. **A schema version is a number, and no name or hash.** A hash would find a version that changed after a database ran it.
     But it also changes with a comment, and a program could then not start.
+51. **The program confirms a commit, and `take` does not.** The other way confirms each change that `take` gave. When a
+    program then dies before it stores a change, the server has already dropped the log of it.
+52. **A quiet slot moves with the log of the server.** The other way is a heartbeat table that the program writes to. It
+    needs a right to write, a job that runs, and a place in the publication. The server already says how far it has read.
+53. **trompa makes no slot, no publication, and drops neither.** A slot keeps log for as long as it exists. A library that
+    makes one at each start leaves slots behind, and a full disk stops the server.
+54. **A slot without a limit is refused by default.** `accept_unlimited_log` allows it. A warning in a log is too late
+    for a program that nobody watches.
+55. **The program names its tables as types.** A change could give the names and the texts of its columns. Then a column with
+    another type gives a wrong value in the program and no error. The types are checked once for each session and table.
+56. **A key struct of its own.** The other way marks the key in the struct of the row. But the server sends the key alone for
+    a delete, so the other fields of that row would have no value.
 
 ## 16. The owner's rulings
 
