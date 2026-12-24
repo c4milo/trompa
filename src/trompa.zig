@@ -120,4 +120,6 @@ test "the root exports each name of docs/design.md §4 that a step has built, an
     inline for (declarations, expected) |declaration, name| {
         try std.testing.expectEqualStrings(name, declaration.name);
     }
+    // The functions that check them are for the pool alone.
+    try std.testing.expectEqual(0, @typeInfo(PoolOptions).@"struct".decls.len);
 }

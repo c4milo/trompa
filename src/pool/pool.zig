@@ -77,9 +77,9 @@ pub const RowsError = @import("rows.zig").Error;
 /// A pool. It does not move after `init`, and `init` needs no other memory. docs/design.md §4 says what each call
 /// promises.
 pub fn Pool(comptime options: Options) type {
-    options.check();
+    options_module.check(options);
     const replicators: usize = @intFromBool(options.replicated.len > 0);
-    const sessions = options.queue_count() + @intFromBool(options.listener) + replicators;
+    const sessions = options_module.queue_count(options) + @intFromBool(options.listener) + replicators;
     const connections = sessions + options.cancels;
     const primary_rooms: usize = @min(options.handshakes, options.connections);
     const replica_rooms: usize = @min(options.handshakes, options.replica_connections);
@@ -103,7 +103,7 @@ pub fn Pool(comptime options: Options) type {
             requests: [options.requests]RequestSlot,
             request_memory: [options.requests][request_bytes + constants.buffer_gap_bytes]u8 align(@alignOf(u32)),
             links: [options.replicated.len]connection.TableLink,
-            replicated_columns: [options.replicated_columns()]u16,
+            replicated_columns: [options_module.replicated_columns(options)]u16,
             log_entries: [options.log_entries]LogEntry,
             credential: [@max(options.token_bytes, scram.limits.password_bytes_max)]u8,
         },
@@ -132,10 +132,10 @@ pub fn Pool(comptime options: Options) type {
             return self.internal.state.init(&.{
                 .statements = &statements,
                 .cancels = options.cancels,
-                .queue_count = options.queue_count(),
+                .queue_count = options_module.queue_count(options),
                 .replica_count = options.replica_connections,
-                .listener = comptime options.listener_index(),
-                .replicator = comptime options.replicator_index(),
+                .listener = comptime options_module.listener_index(options),
+                .replicator = comptime options_module.replicator_index(options),
                 .links = &self.internal.links,
                 .rooms = &self.internal.rooms,
                 .replica_rooms = replica_rooms,
@@ -202,14 +202,14 @@ pub fn Pool(comptime options: Options) type {
 
         /// Listens to a channel until `cancel` or `close`. The pool needs `Options.listener`.
         pub fn listen(self: *Self, channel: []const u8, listen_options: *const ListenOptions, now_ns: u64) ListenError!Handle {
-            comptime options.check_listener();
+            comptime options_module.check_listener(options);
             return listen_module.listen(&self.internal.state, channel, listen_options, now_ns);
         }
 
         /// Gives the program each committed change of the tables in `Options.replicated`, until `cancel` or `close`. A program
         /// that has the final event of its last replication can start the next. What that event holds is not valid after this.
         pub fn replicate(self: *Self, replicate_options: *const ReplicateOptions, now_ns: u64) ReplicateError!Handle {
-            comptime options.check_replicated();
+            comptime options_module.check_replicated(options);
             return replicate_module.replicate(&self.internal.state, replicate_options, now_ns);
         }
 
