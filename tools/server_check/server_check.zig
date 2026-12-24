@@ -13,6 +13,9 @@
 //!     server_check login <asked_password|clear_text|bearer>
 //!     server_check socket <user, for a name in the output>
 //!     server_check idle
+//!     server_check settings
+//!     server_check refused_settings <unknown_setting|bad_value|failing_sql|open_transaction>
+//!     server_check pooler
 //!     server_check losses
 //!     server_check replication
 //!     server_check failover <port of the standby>
@@ -30,16 +33,18 @@ const listen_checks = @import("listen_checks.zig");
 const log_checks = @import("log_checks.zig");
 const loss_checks = @import("loss_checks.zig");
 const polled_checks = @import("polled_checks.zig");
+const pooler_checks = @import("pooler_checks.zig");
 const replica_checks = @import("replica_checks.zig");
 const replication_checks = @import("replication_checks.zig");
 const request_checks = @import("request_checks.zig");
 const schema_checks = @import("schema_checks.zig");
+const session_checks = @import("session_checks.zig");
 const statements = @import("statements.zig");
 const type_checks = @import("type_checks.zig");
 const client_module = @import("client.zig");
 const Client = client_module.Client;
 
-const Part = enum { start, tables, types, requests, copies, channels, logs, schema, polled, login, socket, idle, losses, replication, failover, replicas };
+const Part = enum { start, tables, types, requests, copies, channels, logs, schema, polled, login, socket, idle, settings, refused_settings, pooler, losses, replication, failover, replicas };
 const TlsMode = enum { request, direct, cleartext };
 
 /// Shorter than the default, so that a pool finds a server that starts again.
@@ -57,8 +62,9 @@ pub fn main(init: std.process.Init) !void {
     try settings.read(init);
     const config = &settings.config;
     const io = init.io;
-    // Without TLS there is no certificate that a password can be bound to.
-    if (config.tls != .cleartext) config.auth.scram.is_binding_required = true;
+    // Without TLS there is no certificate that a password can be bound to. A pooler can lack SCRAM-SHA-256-PLUS.
+    const binding = init.environ_map.get("PGCHANNELBINDING") orelse "require";
+    if (config.tls != .cleartext) config.auth.scram.is_binding_required = std.mem.eql(u8, binding, "require");
     config.backoff_ns_max = backoff_ns_max;
     config.statement_timeout_ms = 0;
 
@@ -100,6 +106,29 @@ pub fn main(init: std.process.Init) !void {
             config.probe_wait_ns = request_checks.probe_wait_ns;
             try client.open(io, &loop, config);
             try request_checks.idle(&client);
+            try client.close();
+        },
+        .settings => {
+            session_checks.configure(config);
+            try client.open(io, &loop, config);
+            try session_checks.run(&client);
+            try client.close();
+        },
+        .refused_settings => {
+            const refused = try next_of(session_checks.Refused, &arguments);
+            session_checks.configure_refused(config, refused);
+            try client.open(io, &loop, config);
+            try session_checks.run_refused(&client, refused);
+            try client.close();
+        },
+        .pooler => {
+            config.statement_timeout_ms = request_checks.statement_timeout_ms;
+            try client.open(io, &loop, config);
+            try pooler_checks.run_refused(&client);
+            try client.close();
+            config.statement_timeout_ms = 0;
+            try client.open(io, &loop, config);
+            try pooler_checks.run(&client);
             try client.close();
         },
         .losses => {
