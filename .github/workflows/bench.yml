@@ -47,4 +47,7 @@ jobs:
           bash bench/lab/trees.sh $TREES
           cc -O2 -o out/libpq_client bench/competitors/libpq/client.c -I "$(pg_config --includedir)" -L "$(pg_config --libdir)" -lpq
       - name: Measure
-        run: python3 bench/lab/both.py /usr/lib/postgresql/18/bin 10 one,batch,many,one_tls old=out/0-old/bin/trompa_client new=out/1-new/bin/trompa_client libpq=out/libpq_client
+        run: |
+          zig build competitors -Drelease --prefix zig-out/competitors
+          ls zig-out/competitors/bin
+          python3 bench/lab/both.py /usr/lib/postgresql/18/bin 8 one,batch,many,one_tls old=out/0-old/bin/trompa_client new=out/1-new/bin/trompa_client libpq=out/libpq_client

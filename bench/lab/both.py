@@ -5,7 +5,7 @@ import compare, libraries
 programs, rounds, panels, *names = sys.argv[1:]
 libraries.VARIANTS[:] = [libraries.Library(name.split("=", 1)[0], [], name.split("=", 1)[1].split(","), lambda: "1") for name in names]
 only = [word for library in libraries.VARIANTS for word in ("--only", library.name)]
-compare.RATES = [5000, 10000]
+compare.RATES = [5000]
 compare.print_table = lambda results: None
 sys.argv = ["compare.py", programs, "both.json", *[word for panel in panels.split(",") for word in ("--panel", panel)], "--rounds", rounds, "--seconds", "2", "--latency-rounds", rounds, *only]
 compare.main()
