@@ -120,15 +120,22 @@ const position_answer: Answer = .{
 
 /// The same script, but no server tells its place before `slow_ns`, which is longer than a probe can take.
 pub const answers_with_slow_position = answers_with_position_after(slow_ns);
+/// The same, and the insert of the number 1 needs `late_ns`.
+pub const answers_with_late_insert = delayed(answers_with_slow_position, Insert.description.sql, late_ns);
 /// The same script, and each server needs `late_ns` to tell its place, which a probe allows.
 pub const answers_with_late_position = answers_with_position_after(late_ns);
 const late_ns: u64 = second_ns / 4;
 
 fn answers_with_position_after(comptime delay_ns: u64) []const Answer {
+    return delayed(answers, position_answer.sql, delay_ns);
+}
+
+fn delayed(comptime script: []const Answer, comptime sql: []const u8, comptime delay_ns: u64) []const Answer {
     comptime {
-        var found: [answers.len]Answer = undefined;
-        @memcpy(&found, answers);
-        for (&found) |*answer| if (std.mem.eql(u8, answer.sql, position_answer.sql)) {
+        @setEvalBranchQuota(script.len * sql.len * 2);
+        var found: [script.len]Answer = undefined;
+        @memcpy(&found, script);
+        for (&found) |*answer| if (std.mem.eql(u8, answer.sql, sql)) {
             answer.delay_ns = delay_ns;
         };
         const list = found;

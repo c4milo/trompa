@@ -288,9 +288,9 @@ fn on_ended(state: *State, index: u8, slot: *ConnectionSlot, ended: *const conne
     if (slot.cancel == .wanted) slot.cancel = .none;
     // The end of a transaction can still run, and it can be late itself.
     if (slot.is_end_sent and state.memory.requests[slot.transaction.?].stop != null) return;
-    slot.stop_at_ns = never;
     slot.idle_since_ns = state.now.monotonic_ns;
-    position.limit_wait(state, slot);
+    position.limit_wait(state, slot, slot.stop_at_ns);
+    slot.stop_at_ns = never;
 }
 
 /// The end of one request, or of the statements of a transaction that have none of their own.

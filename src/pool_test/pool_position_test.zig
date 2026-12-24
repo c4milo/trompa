@@ -219,6 +219,24 @@ test "a position that does not come holds up the end of its request for the time
     try bench.finish(0);
 }
 
+test "a request that was stopped ends in time, also when the position does not come" {
+    var bench: Bench = undefined;
+    try init(&bench);
+    bench.network.script = fixtures.answers_with_late_insert;
+    try bench.run_for(second_ns);
+    const handle = try bench.pool.submit(Insert, .{ .id = 1 }, &with_position(&bench), bench.network.now_ns);
+    try bench.run_for(0);
+    // The cancel does not reach the server, so the insert commits.
+    bench.network.hosts[0].kind = .down;
+    try testing.expect(bench.pool.cancel(handle, bench.network.now_ns));
+    try bench.run_for(fixtures.config.cancel_wait_ns - 1);
+    try bench.expect_finals(&.{});
+    try bench.run_for(1);
+    try bench.expect_finals(&.{.{ .handle = handle, .outcome = .committed }});
+    try testing.expectEqual(null, bench.record.position);
+    try bench.finish(0);
+}
+
 test "a program can stop what waits for the position of a replica" {
     var bench: Bench = undefined;
     try init(&bench);

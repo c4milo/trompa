@@ -1009,6 +1009,7 @@ was caught. Where several tests fail, the table names one.
 | Q347 | `pool_state.zig` | a request that ended keeps its slot until the next `take` | "a pool replicates again after the program has the final event" |
 | Q348 | `pool_state.zig` | a request whose final event is not made gives its slot back | "a program ends the replication while it holds a change, or before it has one" |
 | Q349 | `pool_replicate.zig` | the last words of a session have the time of an earlier turn | "each word to the server has the time" |
+| Q350 | `pool_position.zig` | a stopped request waits for its position for the time of a probe | "a request that was stopped ends in time, also when the position does not come" |
 
 ## io
 
