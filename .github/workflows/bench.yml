@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2, 3]
+        machine: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -57,5 +57,5 @@ jobs:
         run: |
           mkdir -p zig-out/competitors/bin; cp out/1-new/bin/* zig-out/competitors/bin/
           here="$PWD/out"
-          (cd bench/competitors/pg_zig && "$PG_ZIG_ZIG" build --prefix "$here/pgzig")
+          for _ in 1 2 3 4 5 6; do (cd bench/competitors/pg_zig && "$PG_ZIG_ZIG" build --prefix "$here/pgzig") && break; sleep 20; done
           python3 bench/lab/both.py /usr/lib/postgresql/18/bin 8 one,many "new=$here/1-new/bin/trompa_client" "old=$here/0-old/bin/trompa_client" "libpq=$here/libpq_client" "pg.zig=$here/pgzig/bin/pg_zig_client"
