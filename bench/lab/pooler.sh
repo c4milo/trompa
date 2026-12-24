@@ -9,7 +9,7 @@ $B/pg_ctl -D "$D/data" -o "-p 54320 -k $D" -l "$D/log" -w start >/dev/null
 P="$B/psql -X -q -h $D -p 54320 -U app"
 $P -d postgres -c "create database app" -c "alter user app password 'pencil'"
 $P -d app -c "create table users(id uuid primary key, email text)" -c "insert into users select ('00000000-0000-0000-0000-00000000000' || n)::uuid, 'u' || n || '@example.com' from generate_series(0, 3) n" -c "create table counters(name text primary key, value int8)" -c "create table items(id int8 primary key, name text, stock int4)"
-openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=db.test -addext subjectAltName=DNS:db.test -keyout "$D/key" -out "$D/cert" 2>/dev/null
+C=$BIN/../../src/sim/certificates; cp "$C/good.pem" "$D/cert"; cp "$C/good.key.pem" "$D/key"; cp "$C/root.pem" "$D/root"
 echo '"app" "pencil"' > "$D/users"
 start() { # <settings...>
   cat > "$D/ini" <<I
@@ -33,12 +33,12 @@ I
   pgbouncer -d "$D/ini" 2>/dev/null; sleep 1
 }
 stop() { kill "$(cat "$D/pid")"; sleep 1; }
-export PGHOST=db.test PGHOSTADDR=127.0.0.1 PGPORT=64320 PGUSER=app PGPASSWORD=pencil PGDATABASE=app PGSSLROOTCERT=$D/cert
+export PGHOST=db.test PGHOSTADDR=127.0.0.1 PGPORT=64320 PGUSER=app PGPASSWORD=pencil PGDATABASE=app PGSSLROOTCERT=$D/root
 try() { # <title> <settings...>
   echo "=== $1"; shift
   start "$@"
   for name in $PROGRAMS; do
-    echo "--- $name"; timeout 20 "$BIN/$name" 2>&1 | cut -c1-230 | head -${LINES_MAX:-6}
+    echo "--- $name"; timeout 7 "$BIN/$name" 2>&1 | cut -c1-230 | head -${LINES_MAX:-6}
   done
   grep -E "WARNING|ERROR|closing because|unsupported|error" "$D/bouncer.log" | cut -c1-230 | sort | uniq -c | sort -rn | head -5
   stop
