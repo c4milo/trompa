@@ -36,5 +36,19 @@ pub const server_name_bytes_max: usize = 255;
 /// The most channels of a session, and the most changes and notices of one transaction.
 pub const channels_max: usize = 16;
 
+/// The most transactions of a log, and the most tables of one.
+pub const transactions_max: usize = 512;
+pub const tables_max: usize = 8;
+
+/// The longest number or place in the answer to a command, and the most values of an answer.
+pub const answer_digits_max: usize = 20;
+pub const answer_values_max: usize = 5;
+
+/// The file of the history of the timelines.
+pub const history_bytes_max: usize = 1024;
+
+/// A server that replicates sends no more while its output has less than this free. A message of a test is shorter.
+pub const replication_free_bytes_min: usize = 8192;
+
 /// The most notices of a database.
 pub const notices_max: usize = 1024;

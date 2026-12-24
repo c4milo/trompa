@@ -15,6 +15,7 @@ const server_copy = @import("server_copy.zig");
 const server_listen = @import("server_listen.zig");
 const server_login = @import("server_login.zig");
 const server_message = @import("server_message.zig");
+const server_replication = @import("server_replication.zig");
 const server_statements = @import("server_statements.zig");
 const server_token = @import("server_token.zig");
 const Answer = script_module.Answer;
@@ -42,7 +43,7 @@ pub const Server = struct {
     script: []const Answer,
     database: *Database,
     options: Options,
-    phase: enum { opening, login_first, login_final, token, token_refused, ready, copying, ended } = .opening,
+    phase: enum { opening, login_first, login_final, token, token_refused, ready, copying, streaming, ended } = .opening,
     /// What the client did that a real client must not do. A test expects null.
     violation: ?[]const u8 = null,
 
@@ -70,6 +71,7 @@ pub const Server = struct {
     work: run.Work = .{},
     copy: server_copy.Copy = .{},
     channels: server_listen.Channels = .{},
+    stream: server_replication.Stream = .{},
     statement_timeout_ns: ?u64 = null,
     is_client_gone: bool = false,
     /// Whether the client has not heard that the standby became a primary.
@@ -110,7 +112,7 @@ pub const Server = struct {
     /// The time when a statement or a commit ends its wait, or null. A notification is due at once.
     pub fn deadline(self: *const Server) ?u64 {
         if (self.work.wait) |*wait| return wait.until_ns;
-        return if (server_listen.has_news(self)) 0 else null;
+        return if (server_listen.has_news(self) or server_replication.has_news(self)) 0 else null;
     }
 
     /// Another connection asked to cancel what this session runs. A session that runs nothing drops it.
@@ -130,6 +132,7 @@ pub const Server = struct {
     /// The session ends at once, as when the server crashes. What has not committed is lost.
     pub fn end_session(self: *Server) void {
         self.work.abort();
+        server_replication.end_stream(self);
         self.phase = .ended;
     }
 
@@ -164,7 +167,7 @@ pub const Server = struct {
         const len = client_message.whole_len(input, tag_bytes) catch return self.violate("a length is too short");
         const message = input[0 .. len orelse {
             if (self.is_client_gone) self.end_session();
-            return server_listen.tell_at_once(self);
+            return server_listen.tell_at_once(self) or server_replication.send_next(self);
         }];
         if (self.phase != .copying) self.work.request = .extended;
         self.handle(message, now_ns);
@@ -188,6 +191,7 @@ pub const Server = struct {
         if (self.phase == .token or self.phase == .token_refused) return server_token.handle(self, message);
         const request = client_message.parse_request(message) catch return self.fault("a request is malformed");
         if (self.phase == .copying) return server_copy.handle(self, &request, now_ns);
+        if (self.phase == .streaming) return server_replication.handle(self, &request);
         if (request == .terminate) {
             self.has_terminate = true;
             return self.end_session();
@@ -221,6 +225,7 @@ pub const Server = struct {
         }
         if (startup.version > self.options.version_max) self.send(server_message.negotiate_protocol_version, .{self.options.version_max});
         if (startup.setting("client_encoding")) |encoding| self.client_encoding = .init(encoding);
+        if (startup.setting("replication")) |kind| if (!server_replication.open(self, kind)) return;
         self.ask_login();
     }
 
@@ -275,7 +280,7 @@ pub const Server = struct {
 
     fn answer(self: *Server, request: *const client_message.Request, now_ns: u64) void {
         switch (request.*) {
-            .query => |sql| run.start_query(self, sql),
+            .query => |sql| if (self.stream.is_on) server_replication.query(self, sql) else run.start_query(self, sql),
             .parse => |parse| self.prepare(&parse),
             .bind => |bind| self.bind_portal(&bind),
             .describe_statement => |name| self.describe(name),
@@ -368,7 +373,7 @@ pub const Server = struct {
         var writer: core.Writer = .{ .buffer = &self.output, .index = self.output_len };
         switch (self.phase) {
             .opening, .login_first, .login_final, .token, .token_refused => {},
-            .ready, .copying, .ended => writer.put(self.options.interruption) catch unreachable,
+            .ready, .copying, .streaming, .ended => writer.put(self.options.interruption) catch unreachable,
         }
         const start_index = writer.index;
         @call(.auto, write, .{&writer} ++ arguments) catch unreachable;
@@ -379,7 +384,7 @@ pub const Server = struct {
     /// Whether the server sends what it has, once it has written a message with this tag. A client that forgets a Flush
     /// waits forever for the others.
     fn flushes_after(self: *const Server, tag: u8) bool {
-        if (self.phase != .ready and self.phase != .copying) return true;
+        if (self.phase != .ready and self.phase != .copying and self.phase != .streaming) return true;
         if (self.output_len - self.flushed_len >= constants.send_buffer_bytes) return true;
         return switch (tag) {
             'Z', 'G', 'E', 'N' => true,

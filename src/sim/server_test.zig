@@ -164,3 +164,19 @@ test "a server sees the log up to its place" {
     const answer = session.server.take_output(&session.output);
     try testing.expect(std.mem.indexOf(u8, answer, "\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x02") != null);
 }
+
+test "a client of a slot confirms only what the server sent" {
+    const sql = "START_REPLICATION SLOT \"s\" LOGICAL 0/0 (proto_version '1', binary 'true', publication_names '\"p\"')\x00";
+    const query_start = "Q" ++ [_]u8{ 0, 0, 0, sql.len + @sizeOf(u32) } ++ sql;
+    const status_start = "d\x00\x00\x00\x26r";
+    for ([_]u8{ 5, 6 }) |last| {
+        var session: Session = .{ .database = .{ .log = .{ .end = 5, .slot = .{ .name = "s", .confirmed = 5 }, .publication = "p" } } };
+        session.server.init(&.{}, &session.database, .{});
+        session.server.receive("\x00\x00\x00\x25\x00\x03\x00\x02user\x00u\x00replication\x00database\x00\x00", 0);
+        session.server.receive(query_start, 0);
+        try testing.expectEqual(.streaming, session.server.phase);
+        const place = "\x00" ** 7 ++ [_]u8{last};
+        session.server.receive(status_start ++ place ++ place ++ place ++ "\x00" ** @sizeOf(i64) ++ "\x00", 0);
+        try testing.expectEqual(last > 5, session.server.violation != null);
+    }
+}

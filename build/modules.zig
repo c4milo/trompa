@@ -109,7 +109,7 @@ pub fn create(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         connection_test.addImport(import[0], import[1]);
     }
     const pool_test = create_module(b, target, optimize, "src/pool_test/pool_test.zig");
-    inline for (.{ .{ "core", core }, .{ "value", value }, .{ "tls", tls }, .{ "stdx", stdx(b, target, optimize) }, .{ "pool", pool }, .{ "sim", sim } }) |import| {
+    inline for (.{ .{ "core", core }, .{ "value", value }, .{ "tls", tls }, .{ "stdx", stdx(b, target, optimize) }, .{ "connection", connection }, .{ "connection_test", connection_test }, .{ "pool", pool }, .{ "sim", sim } }) |import| {
         pool_test.addImport(import[0], import[1]);
     }
     const trompa = create_module(b, target, optimize, "src/trompa.zig");
