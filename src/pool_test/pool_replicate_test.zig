@@ -248,37 +248,52 @@ fn expect_refused(bench: *Bench, handle: Handle, cause: core.Cause, code: ?core.
     try testing.expectEqual(sessions, bench.sessions_started());
 }
 
+const Log = sim.replication_log.Log;
+
+/// What changes at the server, and how the replication then ends.
+const Refusal = struct {
+    change: *const fn (log: *Log) void,
+    cause: core.Cause,
+    code: ?core.SqlState = null,
+    fn take_right(log: *Log) void {
+        log.may_replicate = false;
+    }
+
+    fn take_slot(log: *Log) void {
+        log.slot = null;
+    }
+
+    fn take_publication(log: *Log) void {
+        log.publication = null;
+    }
+
+    fn take_limit(log: *Log) void {
+        log.limit_megabytes = -1;
+    }
+
+    fn lose_slot(log: *Log) void {
+        log.slot.?.is_lost = true;
+    }
+};
+
+const refusals = [_]Refusal{
+    .{ .change = Refusal.take_right, .cause = .server, .code = .insufficient_privilege },
+    .{ .change = Refusal.take_slot, .cause = .server, .code = .undefined_object },
+    .{ .change = Refusal.take_publication, .cause = .no_publication },
+    .{ .change = Refusal.take_limit, .cause = .unlimited_log },
+    .{ .change = Refusal.lose_slot, .cause = .slot_lost },
+};
+
 test "a replication ends when its server cannot serve it, and says why" {
-    const Change = struct {
-        pub fn no_right(log: *sim.replication_log.Log) struct { core.Cause, ?core.SqlState } {
-            log.may_replicate = false;
-            return .{ .server, .insufficient_privilege };
-        }
-        pub fn no_slot(log: *sim.replication_log.Log) struct { core.Cause, ?core.SqlState } {
-            log.slot = null;
-            return .{ .server, .undefined_object };
-        }
-        pub fn no_publication(log: *sim.replication_log.Log) struct { core.Cause, ?core.SqlState } {
-            log.publication = null;
-            return .{ .no_publication, null };
-        }
-        pub fn no_limit(log: *sim.replication_log.Log) struct { core.Cause, ?core.SqlState } {
-            log.limit_megabytes = -1;
-            return .{ .unlimited_log, null };
-        }
-        pub fn dropped_log(log: *sim.replication_log.Log) struct { core.Cause, ?core.SqlState } {
-            log.slot.?.is_lost = true;
-            return .{ .slot_lost, null };
-        }
-    };
-    inline for (@typeInfo(Change).@"struct".decls) |declaration| {
-        errdefer std.debug.print("{s}\n", .{declaration.name});
+    // With an `inline for`, each case would have a bench of its own on the stack. Five are more than a Mac gives.
+    for (refusals, 0..) |refusal, index| {
+        errdefer std.debug.print("refusal {d}\n", .{index});
         var bench: Bench = undefined;
         try init(&bench, &fixtures.config);
-        const cause, const code = @field(Change, declaration.name)(&bench.network.database.log);
-        try expect_refused(&bench, try replicate(&bench), cause, code);
+        refusal.change(&bench.network.database.log);
+        try expect_refused(&bench, try replicate(&bench), refusal.cause, refusal.code);
         const failed = (try expect_last_entry(&bench, .start_failed)).kind.start_failed;
-        try testing.expectEqual(@as(pool_module.ConnectCause, if (code == null) .replication else .server), failed.cause);
+        try testing.expectEqual(@as(pool_module.ConnectCause, if (refusal.code == null) .replication else .server), failed.cause);
         try bench.finish(0);
     }
 }
