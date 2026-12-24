@@ -154,9 +154,17 @@ pub const answers: []const Answer = list: {
         position_answer,
         .{ .sql = "BEGIN ISOLATION LEVEL SERIALIZABLE", .failure = .{ .stage = .execute, .report = .{ .code = "0A000", .message = "cannot use serializable mode in a hot standby" } } },
         .{ .sql = "INSERT read only", .failure = .{ .stage = .execute, .report = .{ .code = "25006", .message = "cannot execute INSERT in a read-only transaction" } } },
+        .{ .sql = session_sql, .tag = "NOTIFY", .notifies = .{ .channel = "started" } },
+        .{ .sql = quiet_session_sql, .tag = "LOAD" },
+        .{ .sql = failing_session_sql, .failure = .{ .stage = .execute, .report = .{ .code = "58P01", .message = "could not access file" } } },
     };
     break :list &list;
 };
+
+/// What each session runs at its start. The database counts how often it ran.
+pub const session_sql = "NOTIFY started";
+pub const failing_session_sql = "LOAD 'nothing'";
+pub const quiet_session_sql = "LOAD 'auto_explain'";
 
 pub const endpoints = [_]pool.Endpoint{ .{ .host = .{ .name = "db0" } }, .{ .host = .{ .name = "db1" } }, .{ .host = .{ .name = "db2" } } };
 

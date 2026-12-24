@@ -37,6 +37,7 @@ pub const PasswordError = credential_module.PasswordError;
 pub const TokenError = credential_module.TokenError;
 pub const TokenForm = config_module.TokenForm;
 pub const ConnectCause = connection_slot.ConnectCause;
+pub const SessionSetting = config_module.SessionSetting;
 pub const Operation = connection_slot.Operation;
 pub const OperationId = connection_slot.OperationId;
 pub const Result = connection_slot.Result;

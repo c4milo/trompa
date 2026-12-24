@@ -84,6 +84,8 @@ pub const ConnectCause = enum {
     not_replica,
     /// The connection is for a replication that cannot go on. The final event of the replication says why.
     replication,
+    /// `Config.session_sql` failed. The error of the server says why.
+    session_sql,
 };
 
 /// An event that waits for the program. `order` is its place among all events of the pool.
@@ -160,6 +162,8 @@ pub const ConnectionSlot = struct {
         command,
         /// The changes of a replication, for as long as the connection has a session.
         replication,
+        /// `Config.session_sql`, which lies in `bundle`. The connection is not ready until it ends.
+        session_sql,
     } = .none,
     stash: ?Stash = null,
     rows: Rows = undefined,

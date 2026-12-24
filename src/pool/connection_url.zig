@@ -30,6 +30,8 @@ pub const ConnectionUrl = struct {
     require: @FieldType(Config, "require") = .primary,
     protocol_min: @FieldType(Config, "protocol_min") = .v3_0,
     connect_ns: u64 = constants.connect_ns_default,
+    /// `options`, as the command line of the server has them.
+    server_options: ?[]const u8 = null,
 
     pub const Error = error{
         /// The text is no such URL, or it breaks the form of one.
@@ -45,7 +47,7 @@ pub const ConnectionUrl = struct {
     };
 
     /// The settings after the question mark. libpq has more.
-    pub const Setting = enum { application_name, channel_binding, connect_timeout, host, min_protocol_version, port, sslmode, sslnegotiation, sslrootcert, target_session_attrs };
+    pub const Setting = enum { application_name, channel_binding, connect_timeout, host, min_protocol_version, options, port, sslmode, sslnegotiation, sslrootcert, target_session_attrs };
 
     /// Reads the URL. The texts go to `buffer`, which stays where it is until the pool has closed.
     pub fn parse(text: []const u8, buffer: []u8) Error!ConnectionUrl {
@@ -87,6 +89,7 @@ pub const ConnectionUrl = struct {
             .require = self.require,
             .protocol_min = self.protocol_min,
             .connect_ns = self.connect_ns,
+            .server_options = self.server_options,
         };
     }
 
@@ -122,6 +125,7 @@ pub const ConnectionUrl = struct {
     fn set(self: *ConnectionUrl, setting: Setting, value: []const u8) Error!void {
         switch (setting) {
             .application_name => self.application_name = value,
+            .options => self.server_options = value,
             .sslrootcert => self.root_certificates = value,
             // These two stand for what comes before the question mark, as in `postgres:///shop?host=/var/run/postgresql`.
             .host => (try self.only_endpoint(value)).host = host_of(value),
@@ -226,7 +230,7 @@ fn expect_error(expected: anyerror, text: []const u8) !void {
 test "a URL with each part gives a configuration" {
     var buffer: [longest_bytes]u8 = undefined;
     const url = try ConnectionUrl.parse("postgres://app:s%40cret%2f@db.test:6432/shop?application_name=my%20shop&connect_timeout=3&channel_binding=require" ++
-        "&sslmode=verify-full&sslrootcert=/etc/ca.pem&sslnegotiation=direct&target_session_attrs=any&min_protocol_version=3.2", &buffer);
+        "&sslmode=verify-full&sslrootcert=/etc/ca.pem&sslnegotiation=direct&target_session_attrs=any&min_protocol_version=3.2&options=-c%20geqo%3Doff", &buffer);
     const config = url.config(&.{});
     try config.check();
     try testing.expectEqual(@as(usize, 1), config.endpoints.len);
@@ -241,6 +245,7 @@ test "a URL with each part gives a configuration" {
     try testing.expectEqual(@as(u64, 3_000_000_000), config.connect_ns);
     try testing.expect(config.tls == .verify and config.tls_start == .direct);
     try testing.expect(config.require == .any and config.protocol_min == .v3_2);
+    try testing.expectEqualStrings("-c geqo=off", config.server_options.?);
 }
 
 test "what a URL leaves out has the default of a configuration" {
@@ -325,7 +330,7 @@ test "a text that is no such URL is refused" {
         "postgres://a@b?sslmode=require&", "postgres://a:pa/ss@b", "postgres://a@b:5_432", "postgres://a@b:+5432",
     };
     for (faults) |text| try expect_error(error.InvalidUrl, text);
-    for ([_][]const u8{ "sslmod=require", "options=-c%20a%3Db", "=", "SSLMODE=require" }) |setting| {
+    for ([_][]const u8{ "sslmod=require", "search_path=shop", "=", "SSLMODE=require" }) |setting| {
         var text: [longest_bytes]u8 = undefined;
         try expect_error(error.UnknownSetting, try std.fmt.bufPrint(&text, "postgres://a@b?{s}", .{setting}));
     }

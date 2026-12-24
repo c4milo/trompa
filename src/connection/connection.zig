@@ -2,7 +2,8 @@
 //! owns (docs/design.md §6). It has no socket and no clock. The caller moves the bytes, and `next` gives
 //! what happened.
 //!
-//! - `connection.zig` holds the queue of requests. `input.zig` and `output.zig` hold the buffers.
+//! - `connection.zig` holds the queue of requests, and `connection_event.zig` holds what happens to them. `input.zig` and
+//!   `output.zig` hold the buffers.
 //! - `connection_send.zig` writes the requests, `connection_receive.zig` takes the server's messages, and
 //!   `connection_tls.zig` starts and ends TLS. `connection_copy.zig` moves the data of a COPY from the client, and
 //!   `connection_end.zig` ends the requests.
@@ -16,6 +17,7 @@ const value = @import("value");
 const wire = @import("wire");
 const connection_copy = @import("connection_copy.zig");
 const connection_end = @import("connection_end.zig");
+const connection_event = @import("connection_event.zig");
 const connection_plain = @import("connection_plain.zig");
 const connection_replication = @import("connection_replication.zig");
 const connection_tls = @import("connection_tls.zig");
@@ -38,6 +40,11 @@ pub const progress_plain = @import("progress_plain.zig");
 pub const replication_place = @import("replication/replication_place.zig");
 pub const Change = @import("change.zig").Change;
 pub const ChangeError = @import("change.zig").ChangeError;
+pub const CloseCause = connection_event.CloseCause;
+pub const Closed = connection_event.Closed;
+pub const Ended = connection_event.Ended;
+pub const Event = connection_event.Event;
+pub const PartEnded = connection_event.PartEnded;
 pub const Parameters = request_module.Parameters;
 pub const Part = request_module.Part;
 pub const Request = request_module.Request;
@@ -56,93 +63,8 @@ pub const whole_characters = server_error.whole_characters;
 pub const Login = session_start.Login;
 pub const TokenDemand = session_start.TokenDemand;
 pub const Security = session_start.Security;
+pub const SessionSetting = session_start.Setting;
 pub const StartOptions = session_start.Options;
-
-/// Why a connection takes no more requests.
-pub const CloseCause = enum {
-    /// The server ended the stream, or the network failed.
-    ended,
-    /// The server sent a FATAL error.
-    server,
-    /// The server broke the protocol.
-    protocol,
-    authentication,
-    version,
-    encoding,
-    /// The server does not take TLS.
-    tls_refused,
-    /// The TLS session failed. `Closed.tls` can say why.
-    tls,
-    /// A request left the session in a state that no other request can follow.
-    unusable,
-    deadline,
-    /// The program closed the pool.
-    closed,
-
-    /// Why a request failed that did not fail before. The cause is that of the oldest request. The others
-    /// lost their connection.
-    pub fn of_request(self: CloseCause, is_oldest: bool) core.Cause {
-        if (!is_oldest and self != .closed) return .connection;
-        return switch (self) {
-            .server => .server,
-            .protocol, .encoding => .protocol,
-            .deadline => .deadline,
-            .closed => .closed,
-            .ended, .authentication, .version, .tls_refused, .tls, .unusable => .connection,
-        };
-    }
-
-    /// Whether the client ends a session that the server still holds for a good one.
-    fn is_of_client(self: CloseCause) bool {
-        return switch (self) {
-            .encoding, .unusable, .deadline, .closed => true,
-            .ended, .server, .protocol, .authentication, .version, .tls_refused, .tls => false,
-        };
-    }
-};
-
-/// What happened. Each slice in it is valid until the next call of `next`.
-pub const Event = union(enum) {
-    /// The session has started, and takes requests.
-    started,
-    /// Rows of the oldest request.
-    rows: Rows,
-    /// The oldest request is a COPY from the client, and the program can give its data.
-    copy_writable: *CopyWriter,
-    /// The oldest request is a COPY to the client, and this is its data.
-    copy_data: CopyReader,
-    /// A NOTIFY on a channel that the session listens to. Only a connection that hears notifications has this event.
-    notification: Notification,
-    /// The server said something that is no error. Only a connection that hears notices has this event.
-    notice: Notice,
-    /// A statement of the oldest request ran, and its transaction goes on. Only a bundle has this event.
-    part_ended: PartEnded,
-    /// The server sends its changes from now on. Only a connection with a replication has this event and the next one.
-    replicating,
-    /// A change of a table, or the start or the end of a transaction.
-    change: *const Change,
-    /// The oldest request has ended. It gets this event once, and no other event after it.
-    ended: Ended,
-    /// The connection takes and gives nothing more. It comes once, after the end of each request.
-    closed: Closed,
-};
-
-pub const PartEnded = struct { part: u8, cause: ?core.Cause, rows: u64, warning: ?*const ServerError };
-
-pub const Ended = struct {
-    request: *const Request,
-    /// The part that the cause is about. A bundle has no other end for it, nor for those behind it.
-    part: u8,
-    /// Null when the request did what it was for.
-    cause: ?core.Cause,
-    outcome: core.Outcome,
-    rows: u64,
-    server: ?*const ServerError,
-    /// The last warning that the server sent while the request ran.
-    warning: ?*const ServerError,
-};
-
-pub const Closed = struct { cause: CloseCause, server: ?*const ServerError, tls: ?tls.Failure };
 
 /// A request that the connection has and has not ended.
 pub const Pending = struct {

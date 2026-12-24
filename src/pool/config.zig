@@ -1,11 +1,15 @@
 //! What a program says of its server, and how long the pool waits for each thing (docs/design.md §9 and §10).
 const std = @import("std");
+const connection = @import("connection");
 const scram = @import("scram");
 const tls = @import("tls");
 const constants = @import("constants.zig");
 const limits = @import("limits.zig");
 
 pub const Address = @import("core").Address;
+/// A setting of PostgreSQL, such as `.{ .name = "search_path", .value = "shop, public" }`.
+pub const SessionSetting = connection.SessionSetting;
+const settings_max = connection.limits.session_settings_max;
 
 pub const Endpoint = struct {
     host: union(enum) {
@@ -98,8 +102,16 @@ pub const Config = struct {
     /// Who answers a request for a replica while no replica works. `wait` keeps it until one works or until its deadline.
     without_replica: enum { use_primary, wait } = .use_primary,
     protocol_min: enum(u32) { v3_0 = 0x0003_0000, v3_2 = 0x0003_0002 } = .v3_0,
-    /// The server ends a statement that takes longer, also when this program has died. Zero sets no limit.
+    /// The server ends a statement that takes longer, also when this program has died. With zero, the setting of the server
+    /// holds. A connection pooler such as PgBouncer refuses this setting unless it is told to ignore it.
     statement_timeout_ms: u32 = constants.statement_timeout_ms_default,
+    /// Settings of PostgreSQL for each session, such as `search_path`. They cost no round trip.
+    settings: []const SessionSetting = &.{},
+    /// Options as the command line of the server has them, such as `-c geqo=off`. It is libpq's parameter `options`.
+    server_options: ?[]const u8 = null,
+    /// SQL that runs at the start of each session, before its first request. A session on which it fails takes no request.
+    /// The connections of `listen` and `replicate` do not run it.
+    session_sql: []const u8 = "",
     /// For each address.
     connect_ns: u64 = constants.connect_ns_default,
     /// From the TCP connection to the first request.
@@ -119,6 +131,7 @@ pub const Config = struct {
         if (self.endpoints.len == 0 or self.endpoints.len > limits.endpoints_max) return error.InvalidEndpoints;
         for (self.endpoints) |*endpoint| try self.check_endpoint(endpoint);
         try self.check_texts();
+        try self.check_settings();
         try self.check_waits();
         switch (self.auth) {
             .trust => {},
@@ -143,10 +156,23 @@ pub const Config = struct {
 
     fn check_texts(self: *const Config) InitError!void {
         if (self.user.len == 0) return error.InvalidText;
-        for ([_][]const u8{ self.user, self.database orelse "", self.application_name }) |text| {
-            if (std.mem.indexOfScalar(u8, text, 0) != null) return error.InvalidText;
+        for ([_][]const u8{ self.user, self.database orelse "", self.application_name, self.server_options orelse "", self.session_sql }) |text| {
+            if (has_zero(text)) return error.InvalidText;
         }
     }
+
+    fn check_settings(self: *const Config) InitError!void {
+        if (self.settings.len > settings_max) return error.InvalidSetting;
+        for (self.settings) |*setting| {
+            if (setting.name.len == 0 or has_zero(setting.name) or has_zero(setting.value)) return error.InvalidSetting;
+            // "StartupMessage" keeps the names with this prefix for the protocol.
+            if (std.mem.startsWith(u8, setting.name, "_pq_.")) return error.InvalidSetting;
+            for (names_taken) |name| if (std.ascii.eqlIgnoreCase(setting.name, name)) return error.InvalidSetting;
+        }
+    }
+
+    /// Each has a field of its own here, or trompa needs a value of its own.
+    const names_taken = [_][]const u8{ "user", "database", "options", "replication", "client_encoding", "application_name", "statement_timeout" };
 
     fn check_waits(self: *const Config) InitError!void {
         if (self.backoff_ns_min == 0 or self.backoff_ns_min > self.backoff_ns_max) return error.InvalidLimit;
@@ -181,6 +207,10 @@ pub const Config = struct {
     }
 };
 
+fn has_zero(text: []const u8) bool {
+    return std.mem.indexOfScalar(u8, text, 0) != null;
+}
+
 pub const InitError = error{
     /// No endpoint, more than `endpoints_max`, or a name or a directory that is empty or too long.
     InvalidEndpoints,
@@ -192,8 +222,11 @@ pub const InitError = error{
     InvalidLimit,
     /// There is no anchor and no pin, or too many, or the name of a server is no DNS name.
     InvalidTls,
-    /// The texts of the startup message do not fit in `output_bytes`.
+    /// The texts of the startup message, or `Config.session_sql`, do not fit in `output_bytes`.
     TextsTooLong,
+    /// A setting has no name, a zero byte, or a name that `Config` has a field for. Or there are more than
+    /// `session_settings_max`.
+    InvalidSetting,
     PasswordNotAscii,
     PasswordTooLong,
     /// `Config.auth` is `token`, and `Config.tls` is `cleartext` or an endpoint is a Unix socket.
@@ -209,6 +242,8 @@ pub const InitError = error{
 const testing = std.testing;
 const address: Address = .{ .family = .ipv4, .bytes = @splat(0) };
 
+const lock_timeout: SessionSetting = .{ .name = "lock_timeout", .value = "2s" };
+
 fn cleartext(endpoints: []const Endpoint) Config {
     return .{ .endpoints = endpoints, .user = "app", .auth = .trust, .tls = .cleartext };
 }
@@ -217,6 +252,9 @@ test "a configuration that cannot work is refused" {
     const named = [_]Endpoint{.{ .host = .{ .name = "db.test" } }};
     const good = cleartext(&named);
     try good.check();
+    var with_most = good;
+    with_most.settings = &(.{lock_timeout} ** settings_max);
+    try with_most.check();
     try testing.expectError(error.InvalidEndpoints, cleartext(&.{}).check());
     try testing.expectError(error.InvalidEndpoints, cleartext(&(named ** (limits.endpoints_max + 1))).check());
     try testing.expectError(error.InvalidEndpoints, cleartext(&.{.{ .host = .{ .name = "" } }}).check());
@@ -226,6 +264,14 @@ test "a configuration that cannot work is refused" {
         .{ "user", "a\x00b", error.InvalidText },
         .{ "database", "a\x00b", error.InvalidText },
         .{ "application_name", "\x00", error.InvalidText },
+        .{ "server_options", "\x00", error.InvalidText },
+        .{ "session_sql", "SELECT 1\x00", error.InvalidText },
+        .{ "settings", &.{SessionSetting{ .name = "", .value = "1" }}, error.InvalidSetting },
+        .{ "settings", &.{SessionSetting{ .name = "a\x00b", .value = "1" }}, error.InvalidSetting },
+        .{ "settings", &.{SessionSetting{ .name = "a", .value = "1\x00" }}, error.InvalidSetting },
+        .{ "settings", &.{SessionSetting{ .name = "_pq_.a", .value = "1" }}, error.InvalidSetting },
+        .{ "settings", &.{SessionSetting{ .name = "Statement_Timeout", .value = "1" }}, error.InvalidSetting },
+        .{ "settings", &(.{lock_timeout} ** (settings_max + 1)), error.InvalidSetting },
         .{ "auth", Auth{ .scram = .{ .password = "é" } }, error.PasswordNotAscii },
         .{ "auth", Auth{ .scram = .{ .password = null, .iterations_min = 0 } }, error.InvalidLimit },
         .{ "auth", Auth{ .token = .{ .form = .oauth } }, error.TokenNeedsTls },

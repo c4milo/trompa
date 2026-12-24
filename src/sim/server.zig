@@ -33,6 +33,8 @@ pub const Options = struct {
     /// Messages that the server sends before each of its own, once the session has started. A server can
     /// send a notice, a setting or a notification between any two messages.
     interruption: []const u8 = "",
+    /// A setting that a client may not start a session with, or null.
+    refused_setting: ?[]const u8 = null,
     /// Null for a server that takes each login.
     login: ?server_login.Options = null,
     /// A server that asks for a token or a password as it is, in place of a login with SCRAM.
@@ -226,6 +228,10 @@ pub const Server = struct {
         if (startup.version > self.options.version_max) self.send(server_message.negotiate_protocol_version, .{self.options.version_max});
         if (startup.setting("client_encoding")) |encoding| self.client_encoding = .init(encoding);
         if (startup.setting("replication")) |kind| if (!server_replication.open(self, kind)) return;
+        if (self.options.refused_setting) |name| if (startup.setting(name)) |_| {
+            // PostgreSQL says so after the login, and a pooler such as PgBouncer before it.
+            return run.fail(self, &.{ .severity = .fatal, .code = "42704", .message = "unrecognized configuration parameter" });
+        };
         self.ask_login();
     }
 

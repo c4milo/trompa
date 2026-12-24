@@ -17,7 +17,7 @@ pub const count_digits_max: usize = 10;
 pub const nonce_bytes_least: usize = 18;
 
 /// The most answers of a script.
-pub const answers_max: usize = 64;
+pub const answers_max: usize = 96;
 
 /// The most fields of an error that the server writes.
 pub const report_text_bytes_max: usize = 256;

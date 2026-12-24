@@ -91,6 +91,7 @@ pub const Program = struct {
         if (!self.has_replicas() and self.draw.flip()) self.config.require = .any;
         if (self.has_replicas() and self.draw.once_in(constants.few)) self.config.without_replica = .wait;
         if (self.draw.flip()) self.config.connection_age_ns = fixtures.short_age_ns;
+        if (self.draw.once_in(constants.few)) self.config.session_sql = fixtures.quiet_session_sql;
     }
 
     pub fn now(self: *const Program) u64 {

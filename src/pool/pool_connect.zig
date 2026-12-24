@@ -10,6 +10,7 @@ const connection_slot = @import("connection_slot.zig");
 const constants = @import("constants.zig");
 const listen = @import("pool_listen.zig");
 const pool_log = @import("pool_log.zig");
+const pool_options = @import("pool_options.zig");
 const replicate = @import("pool_replicate.zig");
 const request_slot = @import("request_slot.zig");
 const stop = @import("pool_stop.zig");
@@ -154,6 +155,8 @@ fn open_session(state: *State, slot: *ConnectionSlot) OpenError!void {
             .database = state.config.database,
             .application_name = state.config.application_name,
             .statement_timeout_ms = state.config.statement_timeout_ms,
+            .server_options = state.config.server_options,
+            .settings = state.config.settings,
             .protocol_min = @intFromEnum(state.config.protocol_min),
             .replicates = slot.role == .replication,
         });
@@ -202,6 +205,8 @@ fn log_in(state: *State, slot: *ConnectionSlot) connection.Login {
 pub fn check_start(state: *State) config_module.InitError!void {
     state.now.unix_seconds = constants.unix_seconds_unread;
     const slot = state.connections.change(0);
+    const sql_bytes = state.config.session_sql.len + connection.limits.statement_overhead_bytes_max;
+    if (pool_options.output_bytes_least(sql_bytes) > slot.output.len) return error.TextsTooLong;
     for (0..state.config.endpoints.len) |endpoint| {
         slot.handshake = 0;
         slot.endpoint = @intCast(endpoint);
@@ -256,7 +261,21 @@ pub fn on_started(state: *State, index: u8) void {
     }
     free_handshake(state, slot);
     if (slot.role == .replication) return replicate.on_started(state, index);
-    make_ready(state, index);
+    if (state.config.session_sql.len == 0 or is_listener(state, slot)) return make_ready(state, index);
+    // It has the rest of `Config.startup_ns`.
+    slot.own = .session_sql;
+    slot.bundle = .{ .kind = .script, .script = state.config.session_sql };
+    slot.connection.submit(&slot.bundle);
+}
+
+/// The SQL at the start of the session has ended. When the session ended with it, `on_closed` says why.
+pub fn on_session_sql_ended(state: *State, index: u8, ended: *const connection.Ended) void {
+    const slot = state.connections.change(index);
+    assert(!slot.is_ready);
+    if (slot.connection.is_closing()) return;
+    if (ended.cause == null) return make_ready(state, index);
+    fail_start(state, index, .session_sql, &.{ .cause = .server, .server = ended.server, .tls = null });
+    slot.connection.close(.closed);
 }
 
 /// The session does what it is for from now on.
@@ -344,7 +363,8 @@ fn cause_of(role: connection_slot.Role, cause: connection.CloseCause) ConnectCau
         .ended => .ended,
         .server => .server,
         .protocol, .encoding => .protocol,
-        .unusable => if (role == .replication) .replication else .protocol,
+        // Before a session is ready, only the SQL at its start can leave a transaction open.
+        .unusable => if (role == .replication) .replication else .session_sql,
         .authentication => .authentication,
         .version => .version,
         .tls_refused => .tls_refused,

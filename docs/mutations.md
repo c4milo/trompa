@@ -667,6 +667,9 @@ Run on 2026-12-22, with `zig build test-connection` and `zig build test-connecti
 | N225 | `progress_plain.zig` | the end of a request that failed has no cause | "a stream from the server is cut and ended at each byte" |
 | N226 | `input.zig` | the start of a TLS record is dropped with the last message | "a session starts with each kind of server, and direct TLS needs the name of the protocol" |
 | N227 | `connection_plain.zig` | the messages before the rows stay in the input | "each scenario comes to what it expects" |
+| N228 | `session_start.zig` | a timeout of zero goes out | "the startup message has the settings of the program, and no timeout of zero" |
+| N229 | `session_start.zig` | the settings of the program are left out | "the startup message has the settings of the program, and no timeout of zero" |
+| N230 | `session_start.zig` | the options for the server are left out | "the startup message has the settings of the program, and no timeout of zero" |
 
 Rows N34 and later were run on 2026-12-23, for what the pool needs of a connection. N1 to N33 were run again
 that day. N45, N66 and N71 need `zig build test-pool_test`, because only a pool makes such a request.
@@ -1045,6 +1048,18 @@ was caught. Where several tests fail, the table names one.
 | Q363 | `pool_work.zig` | a request that asks for the position goes out without it | "a read after a write goes to a replica that has the write, and else to the primary" |
 | Q364 | `pool_work.zig` | a connection that owes a rollback does not send it | "the deadline of a transaction rolls it back, and its commit fails" |
 | Q365 | `pool_work.zig` | a turn ends with the last request that waits | "a transaction goes on when a connection before it takes the last request that waits" |
+| Q366 | `config.zig` | a setting can have a name that the protocol keeps | "a configuration that cannot work is refused" |
+| Q367 | `config.zig` | a setting whose name `Config` has a field for passes in other letters | "a configuration that cannot work is refused" |
+| Q368 | `config.zig` | more settings than the startup message holds are taken | "a configuration that cannot work is refused" |
+| Q369 | `pool_connect.zig` | the connection that listens runs the SQL of a session too | "each session runs its SQL once, before the first request, but for the one that listens" |
+| Q370 | `pool_connect.zig` | a session is ready although its SQL failed | "a session whose SQL fails takes no request, and the pool tries another one" |
+| Q371 | `pool_connect.zig` | a session that ends during its SQL counts as two failures | "a session that ends during its SQL is a session that did not start" |
+| Q372 | `pool_connect.zig` | SQL that leaves a transaction open is an error of the protocol | "a session whose SQL fails takes no request, and the pool tries another one" |
+| Q373 | `pool_connect.zig` | SQL of a session that no output can hold is taken | "SQL that no connection can hold is refused at the start" |
+| Q374 | `connection_url.zig` | the options of a URL are dropped | "a URL with each part gives a configuration" |
+| Q375 | `pool_connect.zig` | the settings do not go to the connection | "a setting goes to the server, and one that it refuses says why" |
+| Q376 | `config.zig` | the value of a setting can hold a zero byte | "a configuration that cannot work is refused" |
+| Q377 | `config.zig` | the SQL of a session can hold a zero byte | "a configuration that cannot work is refused" |
 
 ## io
 

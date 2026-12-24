@@ -312,6 +312,7 @@ noinline fn end_other(state: *State, index: u8, slot: *ConnectionSlot, ended: *c
         .command => listen.on_ended(state, slot, ended),
         // It has no end but that of its session.
         .replication => unreachable,
+        .session_sql => return connect.on_session_sql_ended(state, index, ended),
     }
     slot.end_wait();
 }
