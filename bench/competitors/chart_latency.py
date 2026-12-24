@@ -46,7 +46,6 @@ class Moved:
     def __init__(self, changes, panel, rate, own):
         self.p50 = changes.percentile(panel, rate, "p50_ns")
         self.p99 = changes.percentile(panel, rate, "p99_ns")
-        # The chart shows all machines, and only some of them can compare. So the change is applied to what it shows.
         self.before = [middle / change.ratio for middle, change in ((own.p50.middle, self.p50), (own.p99.middle, self.p99)) if change]
 
 

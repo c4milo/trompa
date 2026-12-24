@@ -1,8 +1,7 @@
 """What changed in trompa since the release before.
 
-Two processors do not compare, so each machine is held only against the machines of that release with the same processor.
-Two machines with the same processor still differ by a few percent. So a change is sure only when every machine is
-better than every machine of the release before by `CHANGE_MIN` or more, or worse by that much.
+Both ran in turns on the same machines, so a slow machine or a slow minute meets both. A change is sure only when each
+machine shows it: every one is better by `CHANGE_MIN` or more, or every one is worse by that much.
 """
 
 import statistics
@@ -14,15 +13,16 @@ CHANGE_MIN = 0.05
 
 
 class Change:
-    """One number of trompa. `before` and `now` have a list for each machine, with the number of each run.
+    """How one number of trompa moved. `before` and `now` have a list for each machine, with the number of each run. The
+    machines are the same on both sides.
 
-    The median is that of all runs, as in the chart. Whether the change is sure depends on the median of each machine."""
+    Two processors can be twice as fast as each other, so no number of one machine meets one of another. Each machine has
+    its own ratio, and the change is the middle one."""
 
     def __init__(self, before, now, is_less_better):
-        self.before, self.now = (statistics.median(value for runs in side for value in runs) for side in (before, now))
-        before, now = ([statistics.median(runs) for runs in side] for side in (before, now))
-        self.ratio = self.now / self.before
-        self.is_sure = min(now) >= max(before) * (1 + CHANGE_MIN) or max(now) <= min(before) * (1 - CHANGE_MIN)
+        self.ratios = [statistics.median(after) / statistics.median(first) for first, after in zip(before, now, strict=True)]
+        self.ratio = statistics.median(self.ratios)
+        self.is_sure = min(self.ratios) >= 1 + CHANGE_MIN or max(self.ratios) <= 1 - CHANGE_MIN
         self.is_better = (self.ratio < 1) == is_less_better
 
     def arrow(self):
@@ -34,50 +34,44 @@ class Change:
 
 
 class Changes:
-    """`previous` has the results of the release before, or it is None when there is none."""
+    """`machines` has the results of each machine. `tag` is None when no release before ran on them."""
 
-    def __init__(self, results, previous):
-        self.previous = previous
-        if previous is None:
-            return
-        self.tag = previous.first["versions"][TROMPA].split(",")[0]
-        shared = {machine["processor"] for machine in results.machines} & {machine["processor"] for machine in previous.machines}
-        self.now, self.before = ([machine for machine in side.machines if machine["processor"] in shared] for side in (results, previous))
-
-    def compares(self, part):
-        """Whether `part` was measured in the same way, on the same processor."""
-        if self.previous is None or len(self.now) == 0:
-            return False
-        methods = {method(machine, part) for machine in self.now + self.before}
-        return len(methods) == 1 and None not in methods
+    def __init__(self, machines):
+        self.machines = machines
+        version = found(machines[0], "before", "version")
+        self.tag = version.split(",")[0] if version else None
 
     def cost(self, panel):
-        return self.of_runs("throughput", lambda machine: machine["throughput"].get(panel, {}).get(TROMPA), cost_of, is_less_better=True)
+        return self.of_runs(("throughput", panel), cost_of, is_less_better=True)
 
     def rate(self, panel):
-        """Null when trompa waited for the server, before or now. The rate is then that of the server."""
-        core = self.of_runs("throughput", lambda machine: machine["throughput"].get(panel, {}).get(TROMPA), core_of, is_less_better=False)
-        if core is None or min(core.before, core.now) < FULL_CORE:
+        """None when trompa waited for the server on a machine, before or now. The rate is then that of the server."""
+        sides = self.sides(("throughput", panel), core_of)
+        if sides is None or min(statistics.median(runs) for side in sides for runs in side) < FULL_CORE:
             return None
-        return self.of_runs("throughput", lambda machine: machine["throughput"][panel][TROMPA], rate_of, is_less_better=False)
+        return self.of_runs(("throughput", panel), rate_of, is_less_better=False)
 
     def percentile(self, panel, rate, name):
-        """`name` is that of a field, such as `p50_ns`."""
-        def runs_of(machine):
-            runs = machine["latency"].get(panel, {}).get(TROMPA, {}).get(rate, [])
-            return runs if all(name in run for run in runs) else None
-        return self.of_runs("latency", runs_of, lambda run: run[name], is_less_better=True)
+        """`name` is that of a field, such as `p50_ns`. A run that did not answer all has none."""
+        return self.of_runs(("latency", panel, rate), lambda run: run.get(name), is_less_better=True)
 
-    def of_runs(self, part, runs_of, number, is_less_better):
-        if not self.compares(part):
+    def of_runs(self, path, number, is_less_better):
+        sides = self.sides(path, number)
+        return Change(*sides, is_less_better) if sides else None
+
+    def sides(self, path, number):
+        """The numbers of the release before, and those of now. None when one of them did not run this on each machine.
+        `path` has the part, the panel, and the rate of a latency."""
+        part, panel, *rate = path
+        before = [[number(run) for run in found(machine, "before", *path) or []] for machine in self.machines]
+        now = [[number(run) for run in found(machine, part, panel, TROMPA, *rate) or []] for machine in self.machines]
+        if not all(runs and None not in runs for runs in before + now):
             return None
-        sides = [[runs_of(machine) for machine in side] for side in (self.before, self.now)]
-        if not all(runs for side in sides for runs in side):
-            return None
-        return Change(*([list(map(number, runs)) for runs in side] for side in sides), is_less_better)
+        return before, now
 
 
-def method(machine, part):
-    """The number of the method, or None when it is not known. The first results do not name it. Their throughput was
-    measured by method 1, and some of their latencies by method 1 and others by method 2."""
-    return machine.get("method", {"throughput": 1}).get(part)
+def found(tree, *path):
+    """What lies in a tree of dictionaries under these names, or None."""
+    for name in path:
+        tree = tree.get(name, {})
+    return tree or None

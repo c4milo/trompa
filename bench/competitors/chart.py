@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Draws the results of compare.py as the charts that the README shows (docs/performance.md).
 
-    python3 bench/competitors/chart.py [--source <text>] [--previous <file>]... <directory> <file of results>...
+    python3 bench/competitors/chart.py [--source <text>] <directory> <file of results>...
 
 The directory gets `cpu.svg`, `throughput.svg`, `latency.svg` and `results.md`, which has the same numbers in tables.
-Each file holds the runs of one machine. `--source` says where the numbers come from, such as a run in CI. `--previous`
-names a file of results of the release before, and the charts then show where trompa changed.
+Each file holds the runs of one machine. `--source` says where the numbers come from, such as a run in CI. When the release
+before ran too, the charts show where trompa changed.
 """
 
 import argparse
@@ -134,23 +134,29 @@ def facts_of(results, source):
 
 
 def write_changes(changes, panels, latency):
-    """Each number of trompa, now and in the release before."""
-    if changes.previous is None:
+    """How far each number of trompa moved since the release before."""
+    if changes.tag is None:
         return []
-    found = [(f"CPU time: {PANELS[panel]}", microseconds, "µs", changes.cost(panel)) for panel in panels]
-    found += [(f"Statements a second: {PANELS[panel]}", rate, "", changes.rate(panel)) for panel in panels]
-    found += [(f"{name}: {PANELS[panel]}, {int(at):,} a second", lambda value: microseconds(value / 1000), "µs", changes.percentile(panel, at, field))
+    found = [(f"CPU time: {PANELS[panel]}", changes.cost(panel)) for panel in panels]
+    found += [(f"Statements a second: {PANELS[panel]}", changes.rate(panel)) for panel in panels]
+    found += [(f"{name}: {PANELS[panel]}, {int(at):,} a second", changes.percentile(panel, at, field))
               for panel, at in latency.items() for name, field in (("Median", "p50_ns"), ("99th percentile", "p99_ns"))]
     lines = ["", f"## Changes since trompa {changes.tag}", ""]
-    if not any(change for *_, change in found):
-        return [*lines, f"trompa {changes.tag} was measured in another way or on another processor, so nothing compares."]
-    lines += ["A change is in bold when every machine moved by 5% or more. A part that is not here was measured in another way, or", "waited for the server.", "",
-              f"| trompa | {changes.tag} | Now | Change |", "| --- | --- | --- | --- |"]
-    for label, words, unit, change in found:
+    if not any(change for _, change in found):
+        return [*lines, f"The program of trompa {changes.tag} does each work in another way, so nothing compares."]
+    lines += ["Both versions ran in turns on the same machines. The change is that of the middle machine. It is in bold when every", "machine moved by 5% or more, because two equal versions differ by a few percent on one machine. A number is missing", "when trompa waited for the server, or when the older version did that work in another way.", "",
+              "| trompa | Change | On each machine |", "| --- | --- | --- |"]
+    for label, change in found:
         if change:
             moved = "none" if change.share() == "0%" else f"{change.share()} {'more' if change.ratio > 1 else 'less'}"
-            lines.append(f"| {label} | {words(change.before)} {unit} | {words(change.now)} {unit} | {f'**{moved}**' if change.is_sure else moved} |".replace("  |", " |"))
+            lines.append(f"| {label} | {f'**{moved}**' if change.is_sure else moved} | {', '.join(signed(ratio) for ratio in change.ratios)} |")
     return lines
+
+
+def signed(ratio):
+    """A change with its sign, such as +3%. A change that rounds to nothing has none."""
+    percent = round((ratio - 1) * 100)
+    return f"{percent:+d}%" if percent else "0%"
 
 
 def write_tables(results, panels, source, changes):
@@ -172,10 +178,10 @@ def write_tables(results, panels, source, changes):
     return "\n".join(lines) + "\n"
 
 
-def draw(directory, paths, previous, source):
-    """`paths` and `previous` name files of results: those of this version, and those of the release before."""
+def draw(directory, paths, source):
+    """`paths` names the files of results, one for each machine."""
     results = Results(paths)
-    changes = Changes(results, Results(previous) if previous else None)
+    changes = Changes(results.machines)
     panels = {panel: results.work(panel) for panel in results.first["throughput"]}
     facts = facts_of(results, source)
     documents = {
@@ -195,9 +201,8 @@ def main():
     parser.add_argument("directory", help="where the charts go")
     parser.add_argument("results", nargs="+", help="the files that compare.py wrote, one for each machine")
     parser.add_argument("--source", default="", help="where the numbers come from")
-    parser.add_argument("--previous", action="append", default=[], help="a file of results of the release before")
     options = parser.parse_args()
-    draw(options.directory, options.results, options.previous, options.source)
+    draw(options.directory, options.results, options.source)
 
 
 if __name__ == "__main__":
