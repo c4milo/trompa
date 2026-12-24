@@ -164,8 +164,12 @@ fn take_failure(state: *State, client: anytype, texts: *const Texts, failure: *c
             state.handle = try client.submit_script(texts.create, state.request);
         },
         .creating => {
-            // Two runs that create one table at once break a unique index of the catalog, whatever `IF NOT EXISTS` says.
-            if (server.sqlstate != .unique_violation) return failed(state, failure);
+            // Another run can make the table after `IF NOT EXISTS` found none. PostgreSQL then finds the table, finds the type
+            // of its rows, or breaks a unique index of the catalog (src/backend/catalog/heap.c, heap_create_with_catalog).
+            switch (server.sqlstate) {
+                .duplicate_table, .duplicate_object, .unique_violation => {},
+                else => return failed(state, failure),
+            }
             state.taken = 0;
             try submit_read(state, client, texts);
         },

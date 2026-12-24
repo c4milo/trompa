@@ -20,6 +20,8 @@ const Place = enum(usize) { read, create, insert_one, insert_two, table_one, tab
 const no_table: sim.script.Failure = .{ .stage = .parse, .report = .{ .code = "42P01", .message = "no table" } };
 const no_right: sim.script.Failure = .{ .stage = .parse, .report = .{ .code = "42501", .message = "no right" } };
 const is_there: sim.script.Failure = .{ .stage = .execute, .report = .{ .code = "23505", .message = "is there", .constraint = "schema_versions_pkey" } };
+const is_table: sim.script.Failure = .{ .stage = .execute, .report = .{ .code = "42P07", .message = "the table is there" } };
+const is_type: sim.script.Failure = .{ .stage = .execute, .report = .{ .code = "42710", .message = "the type is there" } };
 const is_in_catalog: sim.script.Failure = .{ .stage = .execute, .report = .{ .code = "23505", .message = "is there", .constraint = "pg_type_typname_nsp_index" } };
 
 threadlocal var program: client_program.ClientProgram = undefined;
@@ -137,13 +139,15 @@ test "a version that another run applied is passed over" {
 }
 
 test "a table that another run made at the same time is read again" {
-    try start(null);
-    answer(.read).failure = no_table;
-    answer(.create).failure = is_in_catalog;
-    try expect_version(1, 2, try run(.migrate, .{ .at = 1, .version = 1 }));
-    answer(.read).failure = no_table;
-    try testing.expectError(error.VersionsMalformed, run(.migrate, null));
-    try program.deinit(.{&client});
+    for ([_]sim.script.Failure{ is_table, is_type, is_in_catalog }) |failure| {
+        try start(null);
+        answer(.read).failure = no_table;
+        answer(.create).failure = failure;
+        try expect_version(1, 2, try run(.migrate, .{ .at = 1, .version = 1 }));
+        answer(.read).failure = no_table;
+        try testing.expectError(error.VersionsMalformed, run(.migrate, null));
+        try program.deinit(.{&client});
+    }
 }
 
 test "a version that fails says which one it was, and those before it stay" {

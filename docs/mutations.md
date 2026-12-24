@@ -1183,6 +1183,8 @@ With the change, the comparison of `bench/competitors/` failed on such a machine
 | D127 | `schema_versions.zig` | a number that is no version is cut to 32 bits | "a number that is no version is an error" |
 | D128 | `schema_versions.zig` | a run starts while the client has a request | "a run that would take the events of a request does not start" |
 | D129 | `schema_versions.zig` | a run that loses the race for the table fails | "a table that another run made at the same time is read again" |
+| D130 | `schema_versions.zig` | a run that finds the table of another one fails | "a table that another run made at the same time is read again" |
+| D131 | `schema_versions.zig` | a run that finds the type of another one's table fails | "a table that another run made at the same time is read again" |
 
 ## Real servers
 
