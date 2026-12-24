@@ -320,7 +320,9 @@ fn expect_values(expected: []const Value, tuple: *const Tuple) !void {
 }
 
 fn int8(comptime number: u8) Value {
-    return .{ .binary = &std.mem.toBytes(@as(u64, @byteSwap(@as(u64, number)))) };
+    // A constant of the program, and not a value on the stack of this function.
+    const bytes = comptime std.mem.toBytes(std.mem.nativeToBig(u64, number));
+    return .{ .binary = &bytes };
 }
 
 test "a transaction says where it begins and where it ends" {
