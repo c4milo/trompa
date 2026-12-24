@@ -145,8 +145,8 @@ const outputs = [_][]const u8{
     "3 items loaded\nid,name,stock\n1,anvil,3\n2,\"rope, 10 m\",40\n3,bell,0\n",
     // The script has one answer for each job that the program takes.
     "send the welcome mail\nsend the welcome mail\n",
-    "info(trompa): connection N, endpoint N, server process N: opened in N ms\n" ++
-        "info(trompa): connection N, endpoint N, server process N: ended (closed)\n" ++
+    "time=N-N-NTN:N:N.NZ level=info msg=\"database connection\" connection=N server_process=N event=opened cause=null sqlstate=null\n" ++
+        "time=N-N-NTN:N:N.NZ level=info msg=\"database connection\" connection=N server_process=N event=ended cause=closed sqlstate=null\n" ++
         "N bytes of spans for the collector\n",
     "ada@example.com\n",
     "Ada\n",

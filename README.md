@@ -311,24 +311,47 @@ span.end(&.{ .time = timing.ended_ns, .status = if (failure == null) .unset else
 ```
 
 `take_log` says what happened to the connections: each one that opened, failed to start or ended, and why. Take the
-entries each time that you take events:
+entries each time that you take events, and give them to your log. With `stdx.log`, an entry is one record, with a name
+for each value:
 
 ```zig
-while (client.take_log()) |entry| switch (entry.level()) {
-    .err, .warn => log.warn("{f}", .{entry}),
-    .info, .debug => log.info("{f}", .{entry}),
-};
+while (client.take_log()) |entry| {
+    const sqlstate = if (entry.server) |server| server.sqlstate.to_text() else null;
+    const fields = .{
+        .connection = entry.connection,
+        .server_process = entry.process_id,
+        .event = std.meta.activeTag(entry.kind),
+        .cause = cause_of(&entry),
+        .sqlstate = if (sqlstate) |*text| @as([]const u8, text) else null,
+    };
+    switch (entry.level()) {
+        .err, .warn => logger.warn(&stamp_of(entry.at_ns), "database connection", fields),
+        .info, .debug => logger.info(&stamp_of(entry.at_ns), "database connection", fields),
+    }
+}
 ```
 
 This writes lines such as these:
 
 ```text
-info(trompa): connection 0, endpoint 0, server process 4711: opened in 11 ms
-warning(trompa): connection 0, endpoint 0, server process 4711: ended (lost), next try in 87 ms
+time=2026-12-24T06:33:12.482Z level=info msg="database connection" connection=0 server_process=4711 event=opened cause=null sqlstate=null
+time=2026-12-24T06:41:50.017Z level=warn msg="database connection" connection=0 server_process=4711 event=ended cause=lost sqlstate=null
 ```
 
-Neither one holds a password or a parameter. The server's own message can hold a value from a table, so the line has
-its code alone. [logs_and_traces.zig](examples/logs_and_traces.zig) is a whole program that does both.
+Neither one holds a password or a parameter. The server's own message can hold a value from a table, so the record has
+its code alone. `cause_of` and `stamp_of` are functions of the example below. If your program uses Zig's `std.log`, the
+format `{f}` writes an entry as one line of text.
+
+When a query fails, write a record with the identifier of its trace. You then find the trace from the log:
+
+```zig
+if (failure) |failed| logger.warn(&stamp_of(timing.ended_ns), "query failed", .{
+    .cause = failed.cause,
+    .trace_id = stdx.log.Hex{ .bytes = &span.context.trace_id },
+});
+```
+
+[logs_and_traces.zig](examples/logs_and_traces.zig) is a whole program that does all this.
 
 ### Tokens and passwords that change
 
