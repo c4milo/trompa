@@ -1,0 +1,152 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 410 1332" width="410" height="1332" role="img" aria-labelledby="title">
+<title id="title">Statements a second on one core</title>
+<style>
+svg { --surface:#fcfcfb; --ink:#0b0b0b; --ink2:#52514e; --muted:#73726c; --grid:#e4e3df; --other:#a3a29c; --own:#2a78d6; --better:#1a7f37; --worse:#cf222e; }
+@media (prefers-color-scheme: dark) {
+  svg { --surface:#1a1a19; --ink:#f0efec; --ink2:#c3c2b7; --muted:#9a998f; --grid:#33332f; --other:#7d7c75; --own:#3987e5; --better:#3fb950; --worse:#f85149; }
+}
+text { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: var(--ink); }
+.title { font-size: 16px; font-weight: 600; }
+.line, .row { font-size: 12px; fill: var(--ink2); }
+.own { font-size: 12px; font-weight: 600; fill: var(--own); }
+.panel { font-size: 13.5px; font-weight: 600; }
+.value { font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.tick, .lack { font-size: 11px; fill: var(--muted); }
+.better { fill: var(--better); font-weight: 600; }
+.worse { fill: var(--worse); font-weight: 600; }
+</style>
+<rect width="410" height="1332" rx="8" fill="var(--surface)"/>
+<text class="title" x="14.0" y="28.0" text-anchor="start">Statements a second on one core</text>
+<text class="line" x="14.0" y="48.0" text-anchor="start">Right is better. A pale bar with ≥ is a library that did not use all</text>
+<text class="line" x="14.0" y="64.0" text-anchor="start">of its core, because the server was slower. It can do more than</text>
+<text class="line" x="14.0" y="80.0" text-anchor="start">that, so pale bars do not say which library is faster.</text>
+<text class="line" x="14.0" y="96.0" text-anchor="start">trompa 0.2.0, commit d747a47e on io_uring. Run 51466843928.</text>
+<text class="line" x="14.0" y="112.0" text-anchor="start">2 × Neoverse-V3, 1 × Neoverse-N2. PostgreSQL 18.7.</text>
+<text class="panel" x="14.0" y="154.0" text-anchor="start">One row</text>
+<text class="row" x="106.0" y="183.0" text-anchor="end">libpq</text>
+<text class="own" x="106.0" y="205.0" text-anchor="end">trompa</text>
+<text class="row" x="106.0" y="227.0" text-anchor="end">pg.zig</text>
+<text class="row" x="106.0" y="249.0" text-anchor="end">tokio-postgres</text>
+<text class="row" x="106.0" y="271.0" text-anchor="end">pgx</text>
+<text class="row" x="106.0" y="293.0" text-anchor="end">Postgres.js</text>
+<text class="row" x="106.0" y="315.0" text-anchor="end">asyncpg</text>
+<text class="row" x="106.0" y="337.0" text-anchor="end">node-postgres</text>
+<path d="M114.0 168.0V344.0" stroke="var(--grid)"/>
+<path d="M114 172.0h152.0a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-152.0z" fill="var(--other)" opacity=".4"/>
+<text class="value" x="275.0" y="183.0" text-anchor="start">≥ 123,000</text>
+<path d="M114 194.0h157.8a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-157.8z" fill="var(--own)" opacity=".4"/>
+<text class="value" x="280.8" y="205.0" text-anchor="start">≥ 127,000</text>
+<path d="M114 216.0h160.6a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-160.6z" fill="var(--other)" opacity=".4"/>
+<text class="value" x="283.6" y="227.0" text-anchor="start">≥ 129,000</text>
+<path d="M114 238.0h156.5a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-156.5z" fill="var(--other)" opacity=".4"/>
+<text class="value" x="279.5" y="249.0" text-anchor="start">≥ 126,000</text>
+<path d="M114 260.0h161.0a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-161.0z" fill="var(--other)"/>
+<text class="value" x="284.0" y="271.0" text-anchor="start">130,000</text>
+<path d="M114 282.0h132.4a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-132.4z" fill="var(--other)"/>
+<text class="value" x="255.4" y="293.0" text-anchor="start">107,000</text>
+<path d="M114 304.0h97.3a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-97.3z" fill="var(--other)"/>
+<text class="value" x="220.3" y="315.0" text-anchor="start">79,300</text>
+<path d="M114 326.0h77.9a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-77.9z" fill="var(--other)"/>
+<text class="value" x="200.9" y="337.0" text-anchor="start">63,900</text>
+<text class="panel" x="14.0" y="396.0" text-anchor="start">Batch of 16, for each statement</text>
+<text class="own" x="106.0" y="425.0" text-anchor="end">trompa</text>
+<text class="row" x="106.0" y="447.0" text-anchor="end">libpq</text>
+<text class="row" x="106.0" y="469.0" text-anchor="end">pgx</text>
+<text class="row" x="106.0" y="491.0" text-anchor="end">Postgres.js</text>
+<text class="row" x="106.0" y="513.0" text-anchor="end">tokio-postgres</text>
+<text class="row" x="106.0" y="535.0" text-anchor="end">node-postgres</text>
+<text class="lack" x="106.0" y="557.0" text-anchor="end">pg.zig</text>
+<text class="lack" x="396.0" y="557.0" text-anchor="end">no call for this</text>
+<text class="lack" x="106.0" y="579.0" text-anchor="end">asyncpg</text>
+<text class="lack" x="396.0" y="579.0" text-anchor="end">no call for this</text>
+<path d="M114.0 410.0V586.0" stroke="var(--grid)"/>
+<path d="M114 414.0h161.0a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-161.0z" fill="var(--own)" opacity=".4"/>
+<text class="value" x="284.0" y="425.0" text-anchor="start">≥ 590,000</text>
+<path d="M114 436.0h152.5a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-152.5z" fill="var(--other)" opacity=".4"/>
+<text class="value" x="275.5" y="447.0" text-anchor="start">≥ 560,000</text>
+<path d="M114 458.0h147.7a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-147.7z" fill="var(--other)"/>
+<text class="value" x="270.7" y="469.0" text-anchor="start">542,000</text>
+<path d="M114 480.0h142.2a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-142.2z" fill="var(--other)"/>
+<text class="value" x="265.2" y="491.0" text-anchor="start">523,000</text>
+<path d="M114 502.0h90.4a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-90.4z" fill="var(--other)"/>
+<text class="value" x="213.4" y="513.0" text-anchor="start">336,000</text>
+<path d="M114 524.0h25.6a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-25.6z" fill="var(--other)"/>
+<text class="value" x="148.6" y="535.0" text-anchor="start">103,000</text>
+<text class="panel" x="14.0" y="638.0" text-anchor="start">100 rows</text>
+<text class="row" x="106.0" y="667.0" text-anchor="end">pg.zig</text>
+<text class="own" x="106.0" y="689.0" text-anchor="end">trompa</text>
+<text class="row" x="106.0" y="711.0" text-anchor="end">libpq</text>
+<text class="row" x="106.0" y="733.0" text-anchor="end">tokio-postgres</text>
+<text class="row" x="106.0" y="755.0" text-anchor="end">pgx</text>
+<text class="row" x="106.0" y="777.0" text-anchor="end">Postgres.js</text>
+<text class="row" x="106.0" y="799.0" text-anchor="end">asyncpg</text>
+<text class="row" x="106.0" y="821.0" text-anchor="end">node-postgres</text>
+<path d="M114.0 652.0V828.0" stroke="var(--grid)"/>
+<path d="M114 656.0h161.0a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-161.0z" fill="var(--other)" opacity=".4"/>
+<text class="value" x="284.0" y="667.0" text-anchor="start">≥ 61,700</text>
+<path d="M114 678.0h158.5a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-158.5z" fill="var(--own)" opacity=".4"/>
+<text class="value" x="281.5" y="689.0" text-anchor="start">≥ 60,700</text>
+<path d="M114 700.0h156.3a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-156.3z" fill="var(--other)" opacity=".4"/>
+<text class="value" x="279.3" y="711.0" text-anchor="start">≥ 59,900</text>
+<path d="M114 722.0h134.9a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-134.9z" fill="var(--other)"/>
+<text class="value" x="257.9" y="733.0" text-anchor="start">51,900</text>
+<path d="M114 744.0h110.9a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-110.9z" fill="var(--other)"/>
+<text class="value" x="233.9" y="755.0" text-anchor="start">42,800</text>
+<path d="M114 766.0h63.1a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-63.1z" fill="var(--other)"/>
+<text class="value" x="186.1" y="777.0" text-anchor="start">24,900</text>
+<path d="M114 788.0h20.7a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-20.7z" fill="var(--other)"/>
+<text class="value" x="143.7" y="799.0" text-anchor="start">8,900</text>
+<path d="M114 810.0h15.7a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-15.7z" fill="var(--other)"/>
+<text class="value" x="138.7" y="821.0" text-anchor="start">7,010</text>
+<text class="panel" x="14.0" y="880.0" text-anchor="start">Load of 1,000 rows with COPY</text>
+<text class="own" x="106.0" y="909.0" text-anchor="end">trompa</text>
+<text class="row" x="106.0" y="931.0" text-anchor="end">libpq</text>
+<text class="row" x="106.0" y="953.0" text-anchor="end">tokio-postgres</text>
+<text class="row" x="106.0" y="975.0" text-anchor="end">pgx</text>
+<text class="row" x="106.0" y="997.0" text-anchor="end">node-postgres</text>
+<text class="row" x="106.0" y="1019.0" text-anchor="end">Postgres.js</text>
+<text class="row" x="106.0" y="1041.0" text-anchor="end">asyncpg</text>
+<text class="lack" x="106.0" y="1063.0" text-anchor="end">pg.zig</text>
+<text class="lack" x="396.0" y="1063.0" text-anchor="end">no call for this</text>
+<path d="M114.0 894.0V1070.0" stroke="var(--grid)"/>
+<path d="M114 898.0h159.1a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-159.1z" fill="var(--own)" opacity=".4"/>
+<text class="value" x="282.1" y="909.0" text-anchor="start">≥ 2,100</text>
+<path d="M114 920.0h156.3a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-156.3z" fill="var(--other)" opacity=".4"/>
+<text class="value" x="279.3" y="931.0" text-anchor="start">≥ 2,060</text>
+<path d="M114 942.0h161.0a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-161.0z" fill="var(--other)" opacity=".4"/>
+<text class="value" x="284.0" y="953.0" text-anchor="start">≥ 2,120</text>
+<path d="M114 964.0h154.1a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-154.1z" fill="var(--other)" opacity=".4"/>
+<text class="value" x="277.1" y="975.0" text-anchor="start">≥ 2,040</text>
+<path d="M114 986.0h125.3a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-125.3z" fill="var(--other)"/>
+<text class="value" x="248.3" y="997.0" text-anchor="start">1,660</text>
+<path d="M114 1008.0h127.0a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-127.0z" fill="var(--other)"/>
+<text class="value" x="250.0" y="1019.0" text-anchor="start">1,680</text>
+<path d="M114 1030.0h99.4a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-99.4z" fill="var(--other)"/>
+<text class="value" x="222.4" y="1041.0" text-anchor="start">1,330</text>
+<text class="panel" x="14.0" y="1122.0" text-anchor="start">One row, over TLS</text>
+<text class="own" x="106.0" y="1151.0" text-anchor="end">trompa</text>
+<text class="row" x="106.0" y="1173.0" text-anchor="end">pg.zig</text>
+<text class="row" x="106.0" y="1195.0" text-anchor="end">libpq</text>
+<text class="row" x="106.0" y="1217.0" text-anchor="end">tokio-postgres</text>
+<text class="row" x="106.0" y="1239.0" text-anchor="end">pgx</text>
+<text class="row" x="106.0" y="1261.0" text-anchor="end">Postgres.js</text>
+<text class="row" x="106.0" y="1283.0" text-anchor="end">node-postgres</text>
+<text class="row" x="106.0" y="1305.0" text-anchor="end">asyncpg</text>
+<path d="M114.0 1136.0V1312.0" stroke="var(--grid)"/>
+<path d="M114 1140.0h156.7a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-156.7z" fill="var(--own)" opacity=".4"/>
+<text class="value" x="279.7" y="1151.0" text-anchor="start">≥ 97,400</text>
+<path d="M114 1162.0h161.0a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-161.0z" fill="var(--other)" opacity=".4"/>
+<text class="value" x="284.0" y="1173.0" text-anchor="start">≥ 100,000</text>
+<path d="M114 1184.0h152.6a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-152.6z" fill="var(--other)" opacity=".4"/>
+<text class="value" x="275.6" y="1195.0" text-anchor="start">≥ 94,900</text>
+<path d="M114 1206.0h156.1a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-156.1z" fill="var(--other)" opacity=".4"/>
+<text class="value" x="279.1" y="1217.0" text-anchor="start">≥ 97,000</text>
+<path d="M114 1228.0h154.7a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-154.7z" fill="var(--other)" opacity=".4"/>
+<text class="value" x="277.7" y="1239.0" text-anchor="start">≥ 96,200</text>
+<path d="M114 1250.0h121.1a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-121.1z" fill="var(--other)"/>
+<text class="value" x="244.1" y="1261.0" text-anchor="start">75,700</text>
+<path d="M114 1272.0h88.0a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-88.0z" fill="var(--other)"/>
+<text class="value" x="211.0" y="1283.0" text-anchor="start">55,500</text>
+<path d="M114 1294.0h54.0a3.0 3.0 0 0 1 3.0 3.0v8.0a3.0 3.0 0 0 1 -3.0 3.0h-54.0z" fill="var(--other)"/>
+<text class="value" x="177.0" y="1305.0" text-anchor="start">34,800</text>
+</svg>
