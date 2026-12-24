@@ -1609,7 +1609,7 @@ measured, unless the reason says otherwise.
 | `numeric_digits_max` | 11 | the digits of base 10,000 that an `i128` can fill |
 | `requests_max` | 32 | the requests of one transaction that a connection has sent or will send |
 | `session_settings_max` | 16 | the settings that a program gives to each session |
-| `settings_max` | 23 | the settings of a startup message, with 7 of trompa |
+| `settings_max` | 7 | what trompa sets in a startup message, beside the settings of the program |
 | `request_bytes` | 8,192, option | the parameters of one request; more is `error.RequestTooLarge` |
 | `message_bytes` | 65,536, option | the longest server message that is kept whole, such as a row |
 | `record_bytes_max` | 16,645 | RFC 9846: 5 for the header, 16,384, and 256 for expansion |

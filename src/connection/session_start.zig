@@ -195,8 +195,7 @@ pub const SessionStart = struct {
         if (options.server_options) |text| settings.appendAssumeCapacity(.{ .name = "options", .value = text });
         // libpqrcv_connect in libpqwalreceiver.c.
         if (options.replicates) settings.appendAssumeCapacity(.{ .name = "replication", .value = "database" });
-        settings.appendSliceAssumeCapacity(options.settings);
-        return wire.client.startup(writer, self.version, settings.items);
+        return wire.client.startup(writer, self.version, &.{ settings.items, options.settings });
     }
 
     /// Writes the startup message or the next one of the login, when it waits.
