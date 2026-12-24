@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2, 3, 4]
+        machine: [1, 2]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -60,5 +60,10 @@ jobs:
           mkdir -p zig-out/competitors/bin; cp out/0-now/bin/* zig-out/competitors/bin/
           here="$PWD/out"
           (cd bench/competitors/pg_zig && "$PG_ZIG_ZIG" build --prefix "$here/pgzig")
-          python3 bench/lab/latency.py /usr/lib/postgresql/18/bin 5 "0-now=$here/0-now/bin/trompa_client" "libpq=$here/libpq_client" \
-            "pg.zig=$here/pgzig/bin/pg_zig_client" "raw-thread=env,RAW=t,$here/serve" "raw-thread-n=env,RAW=tn,$here/serve" "raw-ring=env,RAW=u,$here/serve" "raw-ring-n=env,RAW=un,$here/serve"
+          echo "== addresses"; cat /etc/hosts; getent ahosts localhost; lsmod | grep -E "conntrack|nf_|iptable|nft" || true
+          sudo iptables -S; sudo iptables -t nat -S; sudo ip6tables -S; sudo ip6tables -t nat -S
+          (for _ in $(seq 60); do sleep 1; ss -tnp | grep _client | awk '{print $5, $6}' | sort | uniq -c; done | sort | uniq -c | sort -rn | head -40 > seen.txt) &
+          python3 bench/lab/address.py /usr/lib/postgresql/18/bin 7 "trompa-4=$here/0-now/bin/trompa_client" "trompa-6=env,PGHOSTADDR=::1,$here/0-now/bin/trompa_client" \
+            "libpq-4=$here/libpq_client" "libpq-6=env,PGHOSTADDR=::1,$here/libpq_client" \
+            "pg.zig=$here/pgzig/bin/pg_zig_client" "pg.zig-4=env,PGHOST=127.0.0.1,$here/pgzig/bin/pg_zig_client" "pg.zig-6=env,PGHOST=::1,$here/pgzig/bin/pg_zig_client"
+          cat seen.txt

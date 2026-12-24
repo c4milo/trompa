@@ -38,7 +38,7 @@ SELECT (SELECT count(*) FROM bench_copied),
 
 # Every library gets the same cipher, and nothing but the queries runs on the server's cores.
 SETTINGS = {
-    "listen_addresses": NAME,
+    "listen_addresses": "127.0.0.1,::1",
     "ssl": "on",
     "ssl_tls13_ciphers": "TLS_AES_128_GCM_SHA256",
     "shared_buffers": "256MB",
