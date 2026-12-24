@@ -90,7 +90,7 @@ It prints the id and the email of each user, and then `2 users`. `docker stop tr
 Add trompa to your `build.zig.zon`:
 
 ```bash
-zig fetch --save git+https://github.com/c4milo/trompa#v0.2.0
+zig fetch --save git+https://github.com/c4milo/trompa#v0.3.0
 ```
 
 Then add its modules to your program in `build.zig`. `target`, `optimize` and `exe` are the names that `zig init`

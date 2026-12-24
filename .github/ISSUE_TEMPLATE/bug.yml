@@ -31,7 +31,7 @@ body:
     attributes:
       label: Versions
       description: The release or the commit of trompa, and the output of `zig version`.
-      placeholder: trompa v0.2.0, zig 0.16.0
+      placeholder: trompa v0.3.0, zig 0.16.0
     validations:
       required: true
   - type: input
