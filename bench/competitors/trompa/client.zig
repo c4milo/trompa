@@ -226,7 +226,6 @@ const Users = struct {
 };
 
 var users: Users = undefined;
-var client_memory: Client = undefined;
 var server: Server = undefined;
 
 pub fn main(init: std.process.Init) !void {
@@ -238,10 +237,20 @@ pub fn main(init: std.process.Init) !void {
     const last = try number(&arguments);
 
     if (work == .copy) try users.make();
+    const huge = 2 << 20;
+    const bytes = std.mem.alignForward(usize, @sizeOf(Client), huge);
+    const map = std.os.linux.mmap(null, bytes + huge, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+    const place = std.mem.alignForward(usize, map, huge);
+    if (init.environ_map.get("SMALL_PAGES") == null) {
+        const done = std.os.linux.madvise(@ptrFromInt(place), bytes, std.os.linux.MADV.HUGEPAGE);
+        if (done != 0) return error.NoHugePages;
+    }
+    const client_memory: *Client = @ptrFromInt(place);
+    std.debug.print("client {d} bytes\n", .{@sizeOf(Client)});
     try client_memory.init(init, work);
     switch (mode) {
-        .closed => try run_closed(&client_memory, last),
-        .serve => try server.run(&client_memory, @intCast(last)),
+        .closed => try run_closed(client_memory, last),
+        .serve => try server.run(client_memory, @intCast(last)),
     }
 }
 
