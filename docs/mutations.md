@@ -1010,6 +1010,8 @@ was caught. Where several tests fail, the table names one.
 | Q348 | `pool_state.zig` | a request whose final event is not made gives its slot back | "a program ends the replication while it holds a change, or before it has one" |
 | Q349 | `pool_replicate.zig` | the last words of a session have the time of an earlier turn | "each word to the server has the time" |
 | Q350 | `pool_position.zig` | a stopped request waits for its position for the time of a probe | "a request that was stopped ends in time, also when the position does not come" |
+| Q351 | `pool_submit.zig` | a transaction with a connection always has an end for the server | "a transaction whose statements all end before they go out has no end for the server" |
+| Q352 | `pool_submit.zig` | the connection keeps a transaction that the server never heard of | "a transaction whose statements all end before they go out has no end for the server" |
 
 ## io
 

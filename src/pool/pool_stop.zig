@@ -5,6 +5,7 @@ const connect = @import("pool_connect.zig");
 const listen = @import("pool_listen.zig");
 const replicate = @import("pool_replicate.zig");
 const request_slot = @import("request_slot.zig");
+const submit = @import("pool_submit.zig");
 const Index = request_slot.Index;
 const RequestSlot = request_slot.RequestSlot;
 const State = @import("pool_state.zig").State;
@@ -104,13 +105,10 @@ pub fn end_waiting(state: *State, owner: *RequestSlot, cause: core.Cause) void {
 pub fn spoil(state: *State, owner: *RequestSlot) void {
     owner.transaction.is_spoiled = true;
     end_waiting(state, owner, .transaction_aborted);
-    if (owner.connection) |index| {
-        // Its end can go out now.
-        _ = state.connections.change(index);
-        return;
-    }
+    if (owner.phase == .ending and submit.is_unheard(owner)) return submit.end_unheard(state, owner);
+    // Its end can go out now.
+    if (owner.connection) |index| _ = state.connections.change(index);
     if (owner.transaction.is_queued) leave_queue(state, owner);
-    if (owner.phase == .ending) state.end_request(RequestSlot.index_of(owner.id), .transaction_aborted, .not_committed);
 }
 
 /// The transaction is over, and the program has not ended it. What the program asks of it from now on fails with

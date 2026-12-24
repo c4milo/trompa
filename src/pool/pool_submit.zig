@@ -180,7 +180,7 @@ pub fn end(state: *State, id: Transaction, kind: TransactionEnd, options: *const
     if (kind == .rollback) stop.end_waiting(state, slot, .transaction_aborted);
     if (transaction.loss) |cause| {
         state.end_request(index, if (kind == .commit) cause else null, .not_committed);
-    } else if (slot.connection == null and transaction.waiting.is_empty()) {
+    } else if (is_unheard(slot)) {
         end_unheard(state, slot);
     } else {
         state.deadline_ns = @min(state.deadline_ns, slot.deadline_ns);
@@ -189,9 +189,19 @@ pub fn end(state: *State, id: Transaction, kind: TransactionEnd, options: *const
     return @enumFromInt(@intFromEnum(id));
 }
 
+/// Whether the server has heard nothing of a transaction, and will hear nothing. It can have a connection all the same: its
+/// statements can end after a replica said its position, and before they go out.
+pub fn is_unheard(slot: *const RequestSlot) bool {
+    if (!slot.transaction.waiting.is_empty() or slot.transaction.is_begun) return false;
+    // The end of a position that is on its way ends the transaction.
+    return slot.connection == null or slot.after == null;
+}
+
 /// Ends a transaction that the server never heard of. Nothing can be wrong but a statement that did not run.
 pub fn end_unheard(state: *State, slot: *RequestSlot) void {
     const index = RequestSlot.index_of(slot.id);
+    if (slot.connection) |connection| state.connections.change(connection).transaction = null;
+    slot.connection = null;
     if (slot.transaction.is_queued) stop.leave_queue(state, slot);
     if (slot.request.kind == .rollback) return state.end_request(index, null, .not_committed);
     if (slot.transaction.is_spoiled) return state.end_request(index, .transaction_aborted, .not_committed);

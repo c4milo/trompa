@@ -61,3 +61,6 @@ pub const log_entries_max: usize = 16;
 
 /// What another database writes to the log at one time.
 pub const grown_bytes_max: usize = 1000;
+
+/// The steps of a network in which a replica says its position, with as many again.
+pub const position_steps_max: usize = 40;
