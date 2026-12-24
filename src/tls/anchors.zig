@@ -19,20 +19,20 @@ pub const Profile = enum {
 
 /// Reads each CERTIFICATE block of `pem`. The decoded bytes go to `der`, for which three quarters of the
 /// length of `pem` is enough. The text between the blocks is skipped.
-pub fn read_anchors(pem: []const u8, profile: Profile, der: []u8, room: []Anchor) error{Invalid}![]const Anchor {
-    const read = try tls.Anchors.from_pem(.{ .anchors_max = limits.anchors_max }, pem, der, room[0..@min(room.len, limits.anchors_max)]);
-    std.debug.assert(read.anchors.len <= room.len);
-    const anchors = room[0..read.anchors.len];
+pub fn read_anchors(pem: []const u8, profile: Profile, der: []u8, memory: []Anchor) error{Invalid}![]const Anchor {
+    const read = try tls.Anchors.from_pem(.{ .anchors_max = limits.anchors_max }, pem, der, memory[0..@min(memory.len, limits.anchors_max)]);
+    std.debug.assert(read.anchors.len <= memory.len);
+    const anchors = memory[0..read.anchors.len];
     for (anchors) |*anchor| anchor.rfc5280 = profile == .private;
     return anchors;
 }
 
 const testing = std.testing;
 
-test "a text with no certificate, or with more than the room, is refused" {
+test "a text with no certificate, or with more than the memory, is refused" {
     var der: [8]u8 = undefined;
-    var room: [1]Anchor = undefined;
+    var memory: [1]Anchor = undefined;
     for ([_][]const u8{ "", "no certificate", "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n" }) |pem| {
-        try testing.expectError(error.Invalid, read_anchors(pem, .web, &der, &room));
+        try testing.expectError(error.Invalid, read_anchors(pem, .web, &der, &memory));
     }
 }

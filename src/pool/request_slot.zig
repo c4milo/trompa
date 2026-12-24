@@ -31,6 +31,8 @@ pub const RequestSlot = struct {
         ending,
         /// The program hears its channel.
         listening,
+        /// It is the replication of the pool, with a session or without one.
+        replicating,
         /// Its final event is on its way to the program.
         ended,
     } = .free,

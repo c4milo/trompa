@@ -15,6 +15,7 @@ const Ledger = ledger_module.Ledger;
 const Host = @import("network.zig").Host;
 const Network = @import("network.zig").Network;
 const RandomPool = @import("random_pool.zig").RandomPool;
+const RandomReplication = @import("random_replication.zig").RandomReplication;
 const ThoroughPool = @import("random_pool.zig").ThoroughPool;
 const Request = ledger_module.Request;
 const RequestOptions = pool_module.RequestOptions;
@@ -36,6 +37,7 @@ pub const Program = struct {
     ledger: Ledger,
     log: LogCheck,
     source: Source,
+    replication: RandomReplication,
 
     /// With `is_thorough`, each turn of the pool looks at each connection.
     pub fn init(self: *Program, seed: u64, is_thorough: bool, trusted: *Trusted) !void {
@@ -44,10 +46,12 @@ pub const Program = struct {
         self.ledger = .{};
         self.log = .{};
         self.source = .{};
+        self.replication = .{};
         self.counter = .{};
         self.thorough = .{ .pool = &self.pool };
         self.network.init(if (is_thorough) .of(ThoroughPool, &self.thorough) else .of(RandomPool, &self.pool), fixtures.answers);
         self.network.draw = .init(seed +% std.math.maxInt(u32));
+        RandomReplication.serve(&self.network.database.log);
         self.network.watcher = .{ .context = self, .on_cancel = on_cancel };
         self.draw_faults();
         self.draw_config();
@@ -87,6 +91,7 @@ pub const Program = struct {
         if (!self.has_replicas() and self.draw.flip()) self.config.require = .any;
         if (self.has_replicas() and self.draw.once_in(constants.few)) self.config.without_replica = .wait;
         if (self.draw.flip()) self.config.connection_age_ns = fixtures.short_age_ns;
+        if (self.draw.once_in(constants.few)) self.config.session_sql = fixtures.quiet_session_sql;
     }
 
     pub fn now(self: *const Program) u64 {
@@ -153,7 +158,7 @@ pub const Program = struct {
     }
 
     fn submit(self: *Program, action: Action) !void {
-        if (!self.ledger.has_room()) return;
+        if (!self.ledger.has_space()) return;
         const options = self.draw_options();
         var request = self.new_request(&options);
         const handle = switch (action) {
@@ -232,7 +237,7 @@ pub const Program = struct {
 
     /// Starts a COPY from the client that no request has yet, or one to the client.
     fn submit_copy(self: *Program, transaction: ?usize) !void {
-        if (!self.ledger.has_room()) return;
+        if (!self.ledger.has_space()) return;
         const drawn = self.draw_options();
         var request = self.new_request(&drawn);
         request.transaction = transaction;
@@ -278,7 +283,7 @@ pub const Program = struct {
     }
 
     fn submit_in(self: *Program, transaction: usize) !void {
-        if (!self.ledger.has_room()) return;
+        if (!self.ledger.has_space()) return;
         const id = self.ledger.transactions[transaction].id;
         const options = self.draw_options();
         var request = self.new_request(&options);
@@ -302,7 +307,7 @@ pub const Program = struct {
     }
 
     fn end(self: *Program, index: usize, is_commit: bool) !void {
-        if (!self.ledger.has_room()) return;
+        if (!self.ledger.has_space()) return;
         const transaction = &self.ledger.transactions[index];
         const options = self.draw_options();
         var request = self.new_request(&options);
@@ -311,7 +316,8 @@ pub const Program = struct {
         request.wants_position = options.wants_position and is_commit;
         request.handle = if (is_commit) try self.pool.commit(transaction.id, &options, self.now()) else try self.pool.rollback(transaction.id, &options, self.now());
         transaction.state = if (is_commit) .committing else .rolled_back;
-        transaction.stops_at_ns = never;
+        // The cancel of its last statement can still be on its way when its time was over before this.
+        if (transaction.stops_at_ns > self.now()) transaction.stops_at_ns = never;
         self.ledger.add(&request);
     }
 
@@ -330,7 +336,7 @@ pub const Program = struct {
     }
 
     fn listen(self: *Program) !void {
-        if (!self.ledger.has_room()) return;
+        if (!self.ledger.has_space()) return;
         const channel = self.draw.below(fixtures.channels.len);
         var request = self.new_request(&.{ .deadline_ns = never });
         request.channel = channel;
@@ -357,7 +363,9 @@ pub const Program = struct {
 
     fn make_standby(self: *Program, host: *Host) void {
         host.options.is_standby = true;
-        host.applied = self.draw.below(self.network.database.position + 1);
+        const applied = self.draw.below(self.network.database.position + 1);
+        // A server that goes back in the log starts again, so it has no session from before.
+        host.applied = if (self.network.has_session(host)) @max(host.applied, applied) else applied;
     }
 
     /// A standby applies more of the log.
@@ -378,6 +386,11 @@ pub const Program = struct {
                 try self.source.take_wanted(&self.log, at_ns);
                 continue;
             }
+            if (event.handle == self.replication.handle) {
+                self.ledger.note(&event, at_ns);
+                try self.replication.take(&event, &self.network.database.log, at_ns);
+                continue;
+            }
             try self.ledger.take(&event, &self.network.database, at_ns);
             if (event.kind == .copy_writable) try self.give_data(event.handle, event.kind.copy_writable);
         }
@@ -385,13 +398,13 @@ pub const Program = struct {
     }
 
     /// No two handshakes share their memory.
-    pub fn check_rooms(self: *Program) !void {
-        var used: [RandomPool.rooms_max]bool = @splat(false);
+    pub fn check_handshakes(self: *Program) !void {
+        var used: [RandomPool.handshakes_max]bool = @splat(false);
         const memory = &self.pool.state().memory;
         for (self.pool.state().connections.all()) |*slot| {
-            const room = slot.room orelse continue;
-            try testing.expect(!used[room] and (slot.is_canceler or memory.is_room_used[room]));
-            used[room] = true;
+            const handshake = slot.handshake orelse continue;
+            try testing.expect(!used[handshake] and (slot.is_canceler or memory.is_handshake_used[handshake]));
+            used[handshake] = true;
         }
     }
 
@@ -413,6 +426,11 @@ pub const Program = struct {
         return status.idle == sizes.connections and status.replicas.idle == replicas_max;
     }
 
+    fn is_settled(self: *Program) bool {
+        const database = &self.network.database;
+        return self.ledger.is_settled(database) and self.replication.is_settled(&database.log) and self.is_healed();
+    }
+
     /// Runs until each request has ended and each connection is idle.
     pub fn settle(self: *Program) !void {
         const until_ns = self.now() + limits.settle_ns_max;
@@ -420,9 +438,10 @@ pub const Program = struct {
         for (0..limits.rounds_max) |_| {
             try self.take_events();
             try self.source.answer(&self.pool, &self.log);
+            try self.replication.confirm(&self.pool);
             self.ask_for_more();
             self.network.is_quiet = false;
-            if (self.ledger.is_settled(&self.network.database) and self.is_healed()) return;
+            if (self.is_settled()) return;
             if (self.now() == until_ns) return error.NeverSettled;
             _ = try self.network.step(until_ns);
         }
@@ -445,6 +464,8 @@ pub const Program = struct {
     /// Nothing is left of the pool but the transactions that the program did not end.
     pub fn check(self: *Program) !void {
         try self.ledger.check(&self.network.database, self.config.cancel_wait_ns);
+        try self.replication.check(&self.network.database.log);
+        try testing.expectEqual(.none, self.replication.handle);
         var open: usize = 0;
         for (self.ledger.all_transactions()) |*transaction| open += @intFromBool(transaction.state == .open);
         for (self.pool.state().memory.requests) |*slot| {
@@ -452,6 +473,6 @@ pub const Program = struct {
             open = std.math.sub(usize, open, 1) catch return error.SlotLost;
         }
         try testing.expectEqual(0, open);
-        for (self.pool.state().memory.is_room_used) |is_used| try testing.expect(!is_used);
+        for (self.pool.state().memory.is_handshake_used) |is_used| try testing.expect(!is_used);
     }
 };

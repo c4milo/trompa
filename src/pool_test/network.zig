@@ -378,8 +378,8 @@ pub const Network = struct {
         // Nobody but the socket writes there until the receive ends.
         const watched = receive.buffer[0..@min(receive.buffer.len, constants.watched_bytes)];
         try testing.expect(std.mem.allEqual(u8, watched, constants.watched_byte));
-        const room = self.piece(receive.buffer);
-        const count = session.take_output(room);
+        const buffer = self.piece(receive.buffer);
+        const count = session.take_output(buffer);
         socket.receive = null;
         self.complete(index, .receive, if (count == 0 and session.is_reset) .failed else .{ .received = count });
     }
@@ -410,6 +410,13 @@ pub const Network = struct {
     /// The sessions of one host are gone.
     pub fn crash_host(self: *Network, host: usize) void {
         for (&self.sessions, &self.session_hosts) |*session, session_host| if (session.is_used and session_host == host) session.crash();
+    }
+
+    pub fn has_session(self: *const Network, host: *const Host) bool {
+        for (&self.sessions, self.session_hosts) |*session, place| {
+            if (session.is_used and host == &self.hosts[place]) return true;
+        }
+        return false;
     }
 
     /// Each server is gone at once, and starts again.

@@ -49,19 +49,28 @@ The design adds three things to the brief, because a general library needs them:
 
 Version 0.2.0 adds COPY, in both directions (§4, "COPY"), the notifications of other sessions (§4, "LISTEN and
 NOTIFY"), what a log and a tracer need (§4, "Logs and traces"), logins with a token or with a password that
-changes (§10, "Tokens and passwords that change"), and reads from replicas (§9, "Replicas").
+changes (§10, "Tokens and passwords that change"), reads from replicas (§9, "Replicas"), and Unix sockets (§4, "A server
+on the same machine").
 
-Left out: replication, an ORM, MD5, GSSAPI, client certificates and Unix sockets. §15 decision 14 says how the design
-leaves room for the first one.
+Version 0.3.0 adds the changes of tables, in the order of their commits (§4, "Logical replication"). It also adds what a
+program with a database of its own needs around the client: the text that a server stores for a password (§10, "A password
+for another role"), the versions of a schema (§4, "Versions of a schema"), and queries that waiting code polls (§4, "Queries
+to poll").
+
+Version 0.4.0 adds the settings of a session (§4, "Settings of a session"), sessions through a connection pooler such as
+PgBouncer (§9, "Behind a connection pooler"), and more types (§11): ranges, vectors, `hstore`, composite types, and any
+type that a program describes itself.
+
+Left out: physical replication, an ORM, MD5, GSSAPI and client certificates.
 
 ## 2. What the libraries give today
 
-Each was read at its main branch on 2026-12-22, and stdx at the commit that colibri pins.
+Each was read at its main branch on 2026-12-22, and stdx at the commit that colibri pinned then.
 
 | Library | Read at | What trompa uses | What is missing |
 | --- | --- | --- | --- |
-| stdx | `942d4fc`, 0.13.0 | `stdx.crypto.tls.Client`, `stdx.crypto.scram`, `stdx.crypto.hash`, `stdx.unicode.utf8` | Unicode normalization (NFKC), which SCRAM needs for a password outside ASCII |
-| rotor | `e37c751`, and `02004e5`, which colibri pins and trompa's own tests use | `rotor.Loop`: connect, receive, send, close and the stored limit | Unix sockets, and an option for TCP keepalive |
+| stdx | `942d4fc`, 0.13.0, and since 0.3.0 `e3729a1` | `stdx.crypto.tls.Client`, `stdx.crypto.scram`, `stdx.crypto.hash`, `stdx.unicode.utf8` | Unicode normalization (NFKC), which SCRAM needs for a password outside ASCII |
+| rotor | `e37c751`, and since 0.2.0 `8079d23`, the first with Unix sockets | `rotor.Loop`: connect, receive, send, close and the stored limit | an option for TCP keepalive |
 | cocuyo | `1695d41`, 0.10.0 | `cocuyo_rotor`'s `Resolver` and `resolv_conf`, in the rotor layer alone | `/etc/hosts`, which the client reads itself (§4) |
 | colibri | `2b7a9ec`, 0.30.0 | its rules and its layout | its TLS client does not give the server's certificate to the program |
 | pepegrillo | `6421376` | lint, the complexity score at 15, the commit linter, and the TLA+ and coverage tools | nothing |
@@ -121,7 +130,7 @@ The build declares each module with its imports, so the build enforces the direc
 | `core` | nothing | limits, `Handle`, `Outcome`, `SqlState`, errors, the bounds-checked reader and writer |
 | `wire` | `core` | the codec: build a client's message, parse a server's message |
 | `value` | `core`, `stdx` | the binary form of each type of §11, and `Statement`; stdx checks UTF-8 |
-| `scram` | `core`, `stdx` | SCRAM's client, which derives its key in steps |
+| `scram` | `core`, `stdx` | SCRAM's client, which derives its key in steps, and the text that a server stores |
 | `tls` | `stdx` | one TLS session over the connection's buffers, the certificate's binding, and the anchors of a PEM file |
 | `connection` | `core`, `wire`, `value`, `scram`, `tls` | the state machine of §6 |
 | `pool` | all of the above | connections, request slots, transactions, deadlines, reconnects |
@@ -134,7 +143,8 @@ The build declares each module with its imports, so the build enforces the direc
   `read_anchors`, and the types of an anchor and of a pin.
 - `io/` holds `trompa_rotor` and its tests. It is the one place that opens a socket, reads a clock or reads a
   file. `io/trompa_rotor.zig` is the root, `io/client.zig` is the client, `io/driver.zig` is the driver, and
-  `io/known_names.zig` finds the names that need no name server.
+  `io/known_names.zig` finds the names that need no name server. `io/polled_queries.zig` and `io/schema_versions.zig`
+  use the calls of the client alone.
 - `bench/` holds the benchmarks (§12). They import the modules and no driver.
 - `wire` imports no `stdx`, so the decoder of the protocol builds with no TLS.
 - Each module has its own `limits.zig` and `constants.zig`.
@@ -168,7 +178,7 @@ the field `internal`, so the calls are all that a program sees.
 
 ```zig
 pub fn Client(comptime options: PoolOptions) type {
-    pub const loop_operations: u32; // the room that it needs in `rotor.Loop.Options.operations`
+    pub const loop_operations: u32; // how many it needs in `rotor.Loop.Options.operations`
 
     pub fn init(client, options: InitOptions) InitError!void;
 
@@ -356,13 +366,15 @@ pub const Event = struct {
         copy_data: *CopyReader,      // "COPY"
         listening,                   // "LISTEN and NOTIFY"
         notification: *Notification, // "LISTEN and NOTIFY"
+        replicating,                 // "Logical replication"
+        change: *Change,             // "Logical replication"
         done: Done,
         failed: Failure,
         credential_wanted,           // §10. It is of no request, so `handle` is `.none`
     },
 };
 pub const Done = struct { outcome: Outcome, rows_affected: u64, warning: ?*const ServerError, span: *const Span, position: ?Position };
-pub const Failure = struct { cause: Cause, outcome: Outcome, server: ?*const ServerError, span: *const Span };
+pub const Failure = struct { cause: Cause, outcome: Outcome, server: ?*const ServerError, table: ?[]const u8, span: *const Span };
 pub const Outcome = enum { committed, not_committed, in_transaction, unknown };
 pub const Cause = enum {
     server,              // `server` holds its error
@@ -374,6 +386,10 @@ pub const Cause = enum {
     transaction_aborted, // an earlier statement failed
     transaction_left_open, // a script did not end its transaction, and the session is closed
     copy,                // a COPY that is no `submit_copy`, whose data was dropped
+    unlisted_table,      // "Logical replication"
+    no_publication,      // "Logical replication"
+    unlimited_log,       // "Logical replication"
+    slot_lost,           // "Logical replication"
     protocol,            // the server broke the protocol
     closed,              // the pool closed
 };
@@ -529,6 +545,218 @@ only after the commit:
 _ = try client.submit(trompa.Notify, .{ .channel = "jobs", .payload = "42" }, .{});
 ```
 
+### Logical replication
+
+The server can send a program each committed change of some tables, in the order of the commits. A program uses it to keep
+a search index, a cache or another system current, with no query that polls. PostgreSQL calls this logical decoding.
+
+- A **publication** names the tables whose changes the server sends.
+- A **slot** is a place in the log of the server. The program has stored each change before that place. The server keeps the
+  log behind it, so no change is lost while the program is away.
+
+The program makes both, and trompa never does: `CREATE PUBLICATION items FOR TABLE shop.items`, and then
+`SELECT pg_create_logical_replication_slot('search', 'pgoutput')`. The publication comes first, because the server cannot
+give a change from before it. The server needs `wal_level = logical`, and the user needs the `REPLICATION` right.
+
+```zig
+// The table, its key, and the columns that the program wants.
+const Items = trompa.Replicated("shop.items", struct { id: i64 }, struct { id: i64, name: []const u8, price: ?trompa.Numeric });
+
+const Client = trompa_rotor.Client(.{ .replicated = &.{Items} });
+
+pub fn replicate(client, options: *const ReplicateOptions) ReplicateError!Handle;
+pub fn confirm(client, handle: Handle, position: Position) error{UnknownPosition}!void;
+
+pub const ReplicateOptions = struct {
+    slot: []const u8,
+    publication: []const u8,
+    after: ?Position = null,            // the last position that the program stored
+    accept_unlimited_log: bool = false, // "The log that a slot keeps"
+    token: u64 = 0,
+};
+```
+
+The handle has these events, and then its final one:
+
+```zig
+replicating,     // the changes come from now on
+change: *Change, // one change, or the start or the end of a transaction
+
+pub const Change = struct {
+    kind: union(enum) {
+        begin: Begin, // `committed_at`, `transaction_id`, and `is_stored(last)`
+        insert, update, delete, truncate,
+        commit: Position,
+    },
+
+    pub fn of(change, comptime Table: type) bool;                     // whether the change is of this table
+    pub fn new(change, comptime Table: type) ChangeError!Table.Row;   // the row after an insert or an update
+    pub fn key(change, comptime Table: type) ChangeError!Table.Key;   // the key of the row before the change
+    pub fn old(change, comptime Table: type) ChangeError!?Table.Row;  // the whole row before the change
+};
+```
+
+A search index then has this loop:
+
+```zig
+.replicating => index.drop_open_transaction(),
+.change => |change| switch (change.kind) {
+    .begin => {},
+    .insert => index.put(try change.new(Items)),
+    .update => index.replace(try change.key(Items), try change.new(Items)),
+    .delete => index.remove(try change.key(Items)),
+    .truncate => index.clear(),
+    .commit => |position| {
+        try index.save(position);
+        try client.confirm(handle, position);
+    },
+},
+```
+
+1. **`confirm` says that the program has stored each change up to that position.** After a lost connection, the server
+   sends all that comes after it again. So a change can come twice, and none is lost.
+2. `replicating` comes at the start, and again after each reconnect. The program then drops each change that it has not
+   stored, because it comes again.
+3. The program stores the position of a commit together with its changes, and gives it as `after` when it starts again.
+   `begin.is_stored(last)` says whether the program has a transaction that comes again, and it then passes over it.
+4. The server sends a transaction after its commit. One that was rolled back never comes.
+5. The replication has a connection of its own, which opens at `replicate` and closes at the end. A pool runs one
+   replication at a time. A second one is refused with `error.AlreadyReplicating`, until the program has the final event of
+   the first. What that event holds is not valid after the next `replicate`.
+6. **The names of the fields are the names of the columns.** trompa checks each type when the server describes the table. A
+   column that is not there, or that has another type, ends the replication with `type_mismatch`. A column that the program
+   does not name is passed over, so a new column of the table changes nothing.
+7. A change to a table that is not in `replicated` ends the replication with `unlisted_table`. trompa never passes over
+   one. `Failure.table` names it. A change to a partitioned table comes under the name of the partition, unless the
+   publication has `publish_via_partition_root`.
+8. The key is the replica identity of the table, which is its primary key by default. The key struct has each column of it. A
+   table without one can have `struct {}` as its key, and PostgreSQL then takes inserts alone.
+9. `old` is null unless the table has `REPLICA IDENTITY FULL`. By default the server sends the key alone. For a change that
+   is no update and no delete, `old` gives `error.NoRow`.
+10. **A long value that an update did not change is not sent.** PostgreSQL keeps values of more than about 2 kB apart from
+    their row. When the old row has the value, trompa takes it from there. If not, a field with the type
+    `trompa.MaybeUnchanged([]const u8)` says `unchanged`, and any other field gives `error.UnchangedValue`.
+11. The program must take the events. While one waits, the connection reads nothing. trompa still sends the server its
+    status every 10 seconds, so the session does not end. `wal_sender_timeout` of the server must be longer than that, and
+    its default is 60 seconds.
+12. `replicate` has no timeout. It ends with `cancel`, with `close`, with an error of the server, or with one of the causes
+    here. A lost connection does not end it. The errors that can pass do not end it either, such as a server that starts, or
+    another session that has the slot: the pool then asks again. `status().replication.last_failure` has the last one.
+13. A server that says nothing for `replication_silence_ns` is lost, and the pool opens another session. The server can be
+    silent while it reads a long transaction of other tables.
+14. A publication that is not there ends the replication with `no_publication`. So does a change from before the publication.
+15. A column of a domain is refused with `type_mismatch`, because the server names the domain and not its type.
+
+Left out are physical replication, transactions before their commit, changes to the schema, which PostgreSQL does not
+send, and a first copy of the tables. A second step adds a slot with a snapshot for that copy.
+
+#### The log that a slot keeps
+
+A slot keeps the log of the whole server, and not only that of its own tables. So a slot that stands still can fill the
+disk, and then each database of the server stops.
+
+1. **The tables are quiet, and others are not.** The server says where it is, also when it has no change for the program.
+   When the program has confirmed each commit that it got, trompa confirms that place itself, every 10 seconds.
+2. **The program has not confirmed a commit.** trompa never confirms a place behind it. `status().replication` has the
+   bytes that the server keeps for it, and the log has an entry `replication_late` when they pass half of the server's limit.
+3. **The program is down.** Then the server alone can guard its disk, with `max_slot_wal_keep_size`. PostgreSQL has no
+   limit by default. So `replicate` reads that setting, and it ends with `unlimited_log` when there is no limit. A program
+   that wants to go on anyway sets `accept_unlimited_log`.
+4. **The server passed its limit and dropped the log.** The replication ends with `slot_lost`. PostgreSQL 18 and later can
+   also end a slot that nobody used for `idle_replication_slot_timeout`, with the same cause.
+
+`slot_lost` always means that the program must copy its tables again, because changes are missing. trompa looks for this at
+the start of each session:
+
+- The slot is gone, or the server says that it is lost. When the first session finds no slot, the program most likely has
+  not made one. The replication then ends with the server's own error, `undefined_object`.
+- Somebody made the slot again under the same name. Its place is then after the last one that trompa told the server.
+- The server is not as far as the program, or its log took another way before the last confirmed place. This follows a
+  failover to a server that was late.
+
+trompa can see the second case only while it runs. After a restart of the program, a slot can be further than `after` for a
+good reason: rule 1 moved it. So a program that makes its slot again also copies its tables again.
+
+### Queries to poll
+
+A server handles many requests on one thread, so a query must not block that thread. The handler of a request waits, and
+the loop goes on with the other requests. A library can turn such a handler into a state machine, which waits for a value
+that it polls. `PolledQueries` makes these values for a client of trompa:
+
+```zig
+const Queries = trompa_rotor.PolledQueries(Client, Rules);
+const ReadUser = Queries.One(SelectUser, User, user_of);      // a row, or null
+const AddUser = Queries.OneAfter(LockTeam, InsertUser, User, user_of); // in the transaction of LockTeam
+const ListUsers = Queries.Many(SelectUsers, User, user_of);   // a page, into a slice of the program
+
+var query: ReadUser = .init(client, .{ .id = id }, .{ .token = call_token, .timeout = .fromSeconds(2) });
+query.wait_poll(); // null until the query has ended, and then its `WaitResult`
+query.wait_stop(); // ends it early
+
+// The loop of the program gives each event of the client to `take`.
+switch (Queries.take(&event)) {
+    .ended => |call_token| wake(call_token),
+    .taken, .other => {},
+}
+```
+
+1. **The first poll submits the query,** and each later one says whether it has ended. A query does not move from its
+   first poll to its end, because the token of its request is its address.
+2. **`take` gives back the token of the program** when the final event has come. The program then polls the query again.
+3. A token under 4,096 is of the program's own request on the same client. `take` says `other` for its events, and the
+   program reads them itself. No query has an address in the first page of the memory.
+4. **`record_of` copies a row into a record of the program.** The slices of a row are valid in that call alone. It can
+   refuse a row with an error, and the query then ends with that error.
+5. **`Rules` names the failures.** It has an error set `Error`, `error_of(*const trompa.Failure) Error` and
+   `warning_error_of(*const trompa.ServerError) ?Error`. The program sees what the server said there, while the texts
+   are valid. The second one says whether a commit with a warning (§7) counts as a failure.
+6. An error says nothing of the outcome by itself. A program that needs it reads `failure.outcome` in `error_of`, and
+   gives `unknown` an error of its own.
+7. **After `wait_stop`, the program polls the query until it has ended.** The result is `error.Stopped`, and the query may
+   have run.
+8. `One` fails with `error.SecondRow` when the statement gives two rows. A change of that statement has committed.
+9. `Many` stops at the end of the slice, and `Page.is_more` says that the server had another row. So the SQL has a LIMIT
+   of one more than the page.
+
+### Versions of a schema
+
+`SchemaVersions` runs database migrations. A program changes its tables over time, and each change is a migration, which
+gives the schema its next version. The program holds the SQL of each one, and applies those that a database lacks. The
+database keeps a table with the versions that it has. There is no migration back, and no command line tool.
+
+```zig
+const Schema = trompa_rotor.SchemaVersions(&.{
+    @embedFile("schema_1.sql"),
+    @embedFile("schema_2.sql"),
+}, .{ .table = "schema_versions" });
+
+const Client = trompa_rotor.Client(.{ .connections = 1, .request_bytes = Schema.request_bytes_min });
+
+switch (try Schema.run(&client, .migrate, .fromSeconds(60))) {
+    .version => |version| {}, // `before` and `now`
+    .newer => |version| {},   // the database has a version that this program does not know
+    .failed => |failed| {},   // `version`, and its `failure`
+}
+```
+
+1. **A version and its SQL commit together.** The script of a version first adds its row to the table, and then runs the
+   SQL. When the SQL fails, the row goes too, and the versions before it stay.
+2. **Two runs at once are safe.** The version is the primary key of the table. So the second run waits at the row until the
+   first one commits. It then fails, changes nothing, reads the table again and goes on after that version.
+3. **A version never changes** once a database has it. A change of the schema is a new version at the end. trompa does not
+   compare the SQL with what the database ran.
+4. The SQL of a version holds no BEGIN and no COMMIT. With a COMMIT, a part of a version could stay. A command that
+   PostgreSQL refuses in a transaction, such as `CREATE INDEX CONCURRENTLY`, cannot be in a version.
+5. **`.read` changes nothing.** `before` and `now` are then the same, and a new database has version 0. A program that starts
+   compares the version with `Schema.latest`, so that an operator chooses when the schema changes.
+6. The timeout is that of each version. It covers the wait for another run. `Config.statement_timeout_ms` counts too.
+7. `run` runs the loop, as `wait` does, and the client has no other request. For a loop with other parts, a value of the type
+   has two calls: `start(&client, goal, options)`, and `take(&client, &event)`, which gives the result at the end.
+8. The name of the table has lowercase letters, digits and `_`, and it lies in the first schema of the search path. The table
+   has the columns `version` and `apply_time`.
+9. A table that holds no number of a version ends the run with `error.VersionsMalformed`. So does a table that lost a
+   version while the run went on.
+
 ### Errors
 
 A `ServerError` holds `sqlstate`, `message`, `detail`, `hint`, `schema`, `table`, `column`, `data_type`
@@ -583,6 +811,7 @@ pub const LogEntry = struct {
         cancel_sent,
         cancel_failed: ConnectCause,
         notice: Severity,           // a message of the server that is no error
+        replication_late: struct { kept_bytes: u64, limit_bytes: u64 }, // "The log that a slot keeps"
     },
     server: ?ServerText,            // its SQLSTATE and its message
     dropped: u64,                   // the entries before this one that had no place
@@ -602,13 +831,15 @@ pub const LogEntry = struct {
 6. A connection to a replica that finds the primary says `not_replica`. Its level is `.info`, because the pool looks
    at each endpoint.
 
-[logs_and_traces.zig](../examples/logs_and_traces.zig) prints both, with the names that OpenTelemetry has for them.
+[logs_and_traces.zig](../examples/logs_and_traces.zig) gives the entries to `stdx.log`, and each span to `stdx.trace` with
+the names that OpenTelemetry has for its values.
 
 ### A `postgres://` URL
 
 ```zig
 pub const ConnectionUrl = struct {
     pub fn parse(text: []const u8, buffer: []u8) Error!ConnectionUrl;
+    pub fn needs_anchors(url: *const ConnectionUrl) bool;
     pub fn config(url: *const ConnectionUrl, anchors: []const tls.Anchor) Config;
 };
 ```
@@ -625,6 +856,46 @@ pub const ConnectionUrl = struct {
 5. `sslrootcert` is a path, or the word `system`. The core opens no file, so the program reads the anchors.
 6. A URL without a password means `Auth.trust`: a server that asks for one is refused.
 
+### Settings of a session
+
+A program can set PostgreSQL's settings for each session of the pool, such as `search_path` or `lock_timeout`:
+
+```zig
+config.settings = &.{
+    .{ .name = "search_path", .value = "shop, public" },
+    .{ .name = "lock_timeout", .value = "2s" },
+};
+```
+
+1. Each setting goes out in the startup message, so it costs no round trip. It is then the default of the session, and
+   `RESET` goes back to it.
+2. A server that does not know a setting, or does not let the user change it, refuses the session. The log then has an
+   entry `start_failed` with the server's SQLSTATE.
+3. The names `user`, `database`, `replication`, `client_encoding`, `application_name` and `statement_timeout` are
+   `error.InvalidSetting`, because `Config` has a field for each or trompa needs its own value. So is a name that starts
+   with `_pq_.`, which the protocol keeps for itself.
+4. The name `options` is the one that libpq has. The server reads command-line options from its value, such as
+   `-c geqo=off`. Some hosted services read the name of a database from it. A URL can have it too.
+5. `Config.session_sql` is SQL that runs once at the start of each session, before the first request. It is for what no
+   setting can do, such as `LOAD`. It can hold several statements, as a script can. When it fails, the session ends, and
+   the log has an entry `start_failed` with the cause `session_sql`.
+6. The connections of `listen` and `replicate` have the settings too. They do not run `session_sql`.
+
+### A server on the same machine
+
+An endpoint can be the directory of a Unix socket, as `.{ .host = .{ .socket_directory = "/var/run/postgresql" } }`. The
+name of the socket's file has the port in it, so `port` still counts.
+
+1. PostgreSQL has no TLS on such a socket. So the pool uses none there, whatever `Config.tls` says. `Config.tls` still
+   holds for the other endpoints.
+2. A server that knows the user by `peer` asks for no password, and `Auth.trust` fits it. A password with SCRAM works too,
+   without the channel binding. A token does not: `init` gives `error.TokenNeedsTls`.
+3. Nothing proves the server with `Auth.trust`. The permissions of the directory alone say which program can listen
+   there, so a program names a directory that no other user can write to.
+4. In a URL the directory stands for the host, with `%2F` for each slash: `postgres://app@%2Fvar%2Frun%2Fpostgresql/shop`.
+   The settings `host` and `port` do the same for a URL of one host: `postgres://app@/shop?host=/var/run/postgresql`.
+5. The path has 103 bytes at most, because macOS takes no longer one.
+
 ### The core without rotor
 
 The pool asks for I/O with values, so another loop, or a test, can run it:
@@ -639,6 +910,7 @@ pub const operations_max, sockets_max, addresses_max: usize; // what one `turn` 
 pub const Operation = struct { id: OperationId, kind: union(enum) {
     resolve: []const u8,
     connect: struct { address: Address, port: u16 },
+    connect_unix: UnixSocket,   // `write_path` gives the path; it ends as a `connect` does
     receive: []u8,
     send: []const u8,
     close,
@@ -669,7 +941,7 @@ event back:
 
 ```zig
 pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
-    pub const loop_operations: u32; // the room that it needs in `rotor.Loop.Options.operations`
+    pub const loop_operations: u32; // how many it needs in `rotor.Loop.Options.operations`
 
     pub fn init(driver, pool: *Pool, loop: *rotor.Loop) error{NameNeedsResolver}!void;
     pub fn init_with_resolver(driver, pool: *Pool, loop: *rotor.Loop, resolver: *Resolver) void;
@@ -690,9 +962,17 @@ pub const DriverOptions = struct {
    The driver takes the type of a question from the resolver.
 3. A name is asked for both families. The pool tries one address of each in turn, and IPv6 first. So a family
    that leads nowhere costs one `connect_ns` before the other one gets its try.
-4. In a loop without enough room, an operation waits in the driver until a later `drive`.
+4. In a loop without enough free operations, an operation waits in the driver until a later `drive`.
 5. The program's clock and the loop's can differ, so `limit` counts only the time that is left.
 6. The driver needs no end. Once the pool has `closed`, the loop holds nothing of it.
+7. A connection whose last four answers were short leaves one receive in the loop for all that come. The kernel writes
+   each answer into one of 32 buffers that the connections share, and the driver copies it into the connection's input.
+   The kernel then starts no wait for each answer, and the copy of a short one costs less than that.
+   - An answer that fills a buffer is a long one. The connection then receives into its own input again, with no copy.
+   - A connection whose program is behind gives its receive up too, so it keeps no buffers from the others.
+   - When the loop has no buffers for the driver, or the others have all of them, a connection receives by itself.
+8. The driver sends with a call of its own, which never waits. The socket takes most sends whole and at once. The loop gets
+   a send only when the socket has no space or the stream broke. It then waits for the space, or says what happened.
 
 ## 5. Three example programs
 
@@ -793,6 +1073,18 @@ Rules:
     data of a COPY to the client, with a result, or with an error.
 16. When the pool stops a COPY from the client, it sends `CopyFail` and a cancel. The server does not act on a
     cancel while it waits for data, and it does not see `CopyFail` while it waits for a lock.
+
+### The short way of a plain request
+
+Most requests are statements that run, with no error, no BEGIN and no COPY. Such a request is plain. The rules above cover
+it, and most of them have nothing to say about it. So a connection has a short way for it, which runs first:
+
+- **Out.** One statement that the server has prepared goes out in one step: its values, its Execute and its Sync.
+- **In.** The short way reads four messages: BindComplete, the rows, CommandComplete and ReadyForQuery. When a message is not
+  one of them, or says anything unusual, the general way has it.
+
+The short way is no second set of rules. It says no to all that it does not know, and it changes nothing then. A proof
+compares both ways for each plain state and each message: they lead to the same state and to the same claim (§13).
 
 One request: `queued`, then `sent`, then `ending`, then `ended` when `take` hands over its final event.
 Its slot is free at the `take` after that one.
@@ -918,6 +1210,9 @@ Rules:
   again. An UNLISTEN that waits then has nothing left to do, and its request ends. It has the login, the backoff,
   the endpoints and the probes of the others. A probe also finds that a session is gone, and with it the
   notifications.
+- **Changes.** With `.replicated`, the pool has one connection more, which is open while a replication goes on. It takes no
+  other request. It has the login, the backoff and the endpoints of the others, and it has no age. The status that it sends
+  every 10 seconds asks for an answer, so it needs no other probe.
 - **Age.** A connection of the queue is replaced after `connection_age_ns`, less a random part, so that all of them
   do not reconnect together.
 - **Reconnect.** After a failure the pool waits a random time up to a bound that doubles from
@@ -940,6 +1235,10 @@ Rules:
 - **A deadlock that the pool cannot see.** A caller that holds a transaction and waits for a request
   outside it can wait for its own connection. The deadline ends it.
 
+### Behind a connection pooler
+
+A pooler such as PgBouncer stands between the pool and the server, and gives a server session to each transaction. TODO
+
 ### What a turn looks at
 
 A pool can have 64 connections, and most calls are about one of them. So no call goes through them all.
@@ -948,11 +1247,14 @@ A pool can have 64 connections, and most calls are about one of them. So no call
   new statement of its transaction, a cancel. `turn` looks at the marked connections alone, and then it takes the marks
   away.
 - **The next time.** A connection without a mark has the time at which it next has work, such as its probe, its age or
-  the end of a wait. `turn` marks it when that time has come.
+  the end of a wait. `turn` marks it when that time has come. The pool keeps the first of these times, so a turn compares
+  the time of now with one number.
 - **A second mark** is on a connection that can have something for the program. `take` reads those alone. A connection
   that waits for its server has none.
 - **A list of events.** The events wait in the order in which they came, so `take` finds the next one without a search.
 - **No mark after most sends.** When the socket took all that a connection had, nothing follows from it.
+- **The rare work apart.** A connection that starts, logs in, cancels or closes is in a set of its own. When that set is
+  empty, a turn does not run the code for those. The same is true of a read that waits for a replica.
 
 A mark too many costs time. A mark too few is a fault, because a connection then stops with work left. So the tests run
 each random program twice. The second pool has a mark on each connection before each turn, and both pools must do the
@@ -1113,6 +1415,27 @@ try client.set_token(token, .{ .valid_for = .fromSeconds(900) });
    longest is `PoolOptions.token_bytes`.
 9. The pool wipes the text when a new one comes, and when it closes.
 
+### A password for another role
+
+A program that makes roles gives the server a password for each one. SQL has no parameters there, so the password would
+stand in the text of the command, and in the server's log. The program sends what the server stores instead:
+
+```zig
+var salt: trompa.stored_password.Salt = undefined;
+try io.randomSecure(&salt);
+var buffer: [trompa.stored_password.text_bytes_max]u8 = undefined;
+const text = try trompa.stored_password.write(&buffer, password, .{ .salt = &salt });
+// CREATE ROLE app LOGIN PASSWORD '<text>'
+```
+
+1. The text is `SCRAM-SHA-256$<iterations>:<salt>$<StoredKey>:<ServerKey>`, as `scram_build_secret` of PostgreSQL makes
+   it. It has no quote and no backslash.
+2. The text lets nobody log in, because the server keeps a hash of the client's key. But someone who has it can guess
+   passwords, so a program keeps it as a secret.
+3. The password has the rules of a login. An empty one is an error, because the server then takes the password away.
+4. The count of iterations is 4,096 by default, as the server's own is, and 100,000 at most. The call does all the work
+   at once, about 1 us for each iteration.
+
 ## 11. Types
 
 | PostgreSQL | Zig | Notes |
@@ -1139,12 +1462,10 @@ try client.set_token(token, .{ .valid_for = .fromSeconds(900) });
 - `client_encoding` is set to UTF-8 at the start, and a server that reports another one is refused.
 - A column of a domain reads as its base type.
 - Each database gives an enum an id of its own, which trompa cannot know when a program compiles. So a Zig enum
-  takes each type that is not built in, and it checks the names in each value. A field of another Zig type never
-  takes such a type.
+  without `postgres_type` takes each type that is not built in, and it checks the names in each value.
 - The server chooses the type of each parameter, and trompa checks it. PostgreSQL gives a parameter of a
-  domain the type of the domain, and an array the exact type of its column. So such a parameter needs a
-  cast in the SQL, as `$1::text` or `$1::text[]`. A `[]const u8` goes to each of the four text types. An
-  array of an enum needs two casts, as `$1::text[]::mood[]`.
+  domain the type of the domain, so such a parameter needs a cast in the SQL, as `$1::text`. A `[]const u8` goes to each
+  of the four text types, and a `[]const []const u8` to an array of each.
 - `$1 IS NULL` alone gives the server no type to choose, and it answers with an error. A cast helps here
   too.
 - A `timestamptz` or a `timestamp` later than January 294247 reads as `error.TimestampOutOfRange`. PostgreSQL
@@ -1156,6 +1477,87 @@ try client.set_token(token, .{ .valid_for = .fromSeconds(900) });
   reads a text of a date or a time, because PostgreSQL has a setting for the order of its parts.
 - An array is read in place by an iterator, so its length needs no limit of its own. The read of the row
   checks each element first, so no step of the iterator can fail.
+
+### Ranges
+
+`trompa.Range(T)` holds a range of `i32`, `i64`, `trompa.Numeric`, `trompa.Date`, `trompa.LocalTimestamp` or
+`trompa.Timestamp`, which are PostgreSQL's six ranges. `trompa.Multirange(T)` holds a list of ranges, such as an
+`int4multirange`.
+
+```zig
+const stay: trompa.Range(trompa.Date) = .from(arrival, departure); // with the first day and without the last one
+```
+
+A range is `empty`, or it is `between` two bounds. A bound is `none`, `included` or `excluded`. PostgreSQL writes a range of
+whole numbers or days with its lower bound included and its upper bound excluded.
+
+### Types that a database made
+
+Such a type has a name in the SQL of the database, and an id that is another one in each database. A Zig type says the name in
+`postgres_type`, as SQL writes it:
+
+```zig
+const Address = struct {
+    street: []const u8,
+    zip: ?i32,
+
+    pub const postgres_type = "shop.address"; // CREATE TYPE shop.address AS (street text, zip int4)
+};
+```
+
+| PostgreSQL | Zig |
+| --- | --- |
+| a composite type, or the row type of a table | a struct with the attributes in their order, and `postgres_type` |
+| `record`, as `ROW(id, name)` gives | the same, with the name `record`; for a column alone |
+| an enum | an enum with `postgres_type`; it then takes that type alone |
+| `vector` and `halfvec` of pgvector | `trompa.Vector`, `trompa.HalfVector` |
+| `hstore` | `trompa.Hstore` |
+| another type, such as `geometry` of PostGIS | `trompa.Binary("geometry")`, with the bytes that PostgreSQL sends and takes |
+| another type that the program reads and writes itself | a struct with `postgres_type`, `from_postgres` and `to_postgres` |
+| arrays of these | as arrays of the other types |
+
+1. **trompa checks such a type before the statement runs, as it checks each other one.** When a connection prepares a
+   statement, it also asks the server to describe the names, with a query that never runs:
+   `SELECT NULL::shop.address, (NULL::shop.address).*`. The answer has the id of each name, and the name and the type of each
+   attribute. It comes in the round trip that the preparation takes anyway.
+2. The attributes must have the names, the order and the types of the struct's fields. When one differs, the request fails
+   with `type_mismatch`.
+3. A name that the database does not have fails the request with the server's own error. The next use asks again. So a
+   program can make an extension with a migration, and then use its types on the same connections.
+4. The name is looked up as in all SQL, along the `search_path` of the session.
+5. A value of a composite type also holds the count of its attributes and the id of each. trompa checks them in each value,
+   up to the ids that only the database knows.
+6. The server gives no names for a `record`. So a field of one cannot have a type with a `postgres_type`.
+7. `rows.get` for SQL that is known only at run time does not take such types, because nothing has checked them. A cast to
+   a built-in type helps, such as `embedding::real[]`. `Replicated` does not take them yet.
+8. `trompa.Vector.from(numbers)` is a parameter. A vector from a row keeps its numbers there: `count`, `at` and `copy_to`
+   read them. `trompa.Hstore` has the same two forms, and an iterator.
+
+A type of the program's own has two functions. `from_postgres` reads what `typsend` of the type writes, and `to_postgres` writes
+what `typreceive` reads:
+
+```zig
+const Point = struct {
+    x: f64,
+    y: f64,
+
+    pub const postgres_type = "point";
+
+    pub fn from_postgres(bytes: []const u8) trompa.ReadError!Point {
+        var reader: trompa.BinaryReader = .init(bytes);
+        const point: Point = .{ .x = try reader.float(f64), .y = try reader.float(f64) };
+        try reader.finish();
+        return point;
+    }
+
+    pub fn to_postgres(point: *const Point, writer: *trompa.BinaryWriter) trompa.WriteError!void {
+        try writer.float(f64, point.x);
+        try writer.float(f64, point.y);
+    }
+};
+```
+
+trompa writes the length before the value itself. `from_postgres` gets bytes that a server sent, so it must check each length.
 
 ## 12. Named limits and memory
 
@@ -1182,16 +1584,17 @@ measured, unless the reason says otherwise.
 | `peer_record_bytes_least` | 512 | the shortest records that a server can ask for |
 | `anchors_max` | 256 | a system's own list has about 150 |
 | `handshake_bytes_max` | 20,480 | a chain of four certificates of 3,072 bytes, which is stdx's limit for each |
-| `flight_bytes_max` | 2,421 | the client's first message with the longest name; the output has this room |
+| `flight_bytes_max` | 2,421 | the client's first message with the longest name; the output has this much space |
 | `output_bytes` | 32,768, option | one sealed write; a longer request takes several, but it holds the longest statement, sealed |
 | `statement_overhead_bytes_max` | 512 | what a statement needs in the output beside its SQL and its parameters |
-| `handshakes` | 2, option | logins at one time, with 40 KiB of room each; a pool with one connection has one |
+| `handshakes` | 2, option | logins at one time, with 40 KiB of memory each; a pool with one connection has one |
 | `cancels` | 1, option | `CancelRequest` connections at one time, at most 8; others wait |
 | `cancel_message_bytes_max` | 1,024 | what such a connection sends and receives beside its handshake |
 | `begin_bytes_max` | 80 | the longest BEGIN |
 | `endpoints_max` | 8 | |
 | `addresses_max` | 16 | cocuyo's own limit for one name |
 | `host_bytes_max` | 253 | the longest DNS name in text |
+| `socket_path_bytes_max` | 103 | the longest path of a Unix socket on macOS; Linux takes 107 |
 | `password_bytes_max` | 1,024 | |
 | `token_bytes` | 8,192, option | the longest token; `output_bytes` must hold it. At most 65,471, because PostgreSQL takes 65,535 bytes in a message of a login |
 | `token_demand_bytes_max` | 512 | what the pool keeps of the server's word on a token |
@@ -1203,6 +1606,7 @@ measured, unless the reason says otherwise.
 | `scram`'s `message_bytes_max` | 2,048 | PostgreSQL's own messages are far shorter |
 | `nonce_bytes_max`, `salt_bytes_max` | 256, 128 | PostgreSQL's have 48 characters and 16 bytes |
 | `scram`'s `iterations_min`, `_max` | 4,096 and 100,000, options | RFC 7677 §4; about 96 ms of CPU in all, measured in §2 |
+| `scram`'s `stored_password_bytes_max` | 135 | the text of a stored password with the longest count |
 | `step_iterations_max` | 256 | one step of the login's key: about 0.25 ms, computed from §2 |
 | `connect_ns` | 5 s, option | for each address |
 | `startup_ns` | 10 s, option | from the TCP connection to `idle` |
@@ -1210,6 +1614,10 @@ measured, unless the reason says otherwise.
 | `idle_probe_ns`, `probe_wait_ns` | 30 s and 5 s, options | |
 | `connection_age_ns` | 30 min, option | less up to a tenth, at random; the connection that listens has none |
 | `backoff_ns_min`, `_max` | 100 ms and 10 s, options | |
+| `replication_status_ns` | 10 s | how often the server of a replication hears how far the program is |
+| `replication_silence_ns` | 60 s, option | the default of PostgreSQL's own `wal_receiver_timeout` |
+| `replication_command_bytes_max` | 1,024 | the longest command that starts a replication |
+| `name_bytes_max` | 63 | PostgreSQL's limit for the name of a slot, a publication, a schema or a table |
 | `farewell_ns_max` | 1 s | how long the last words of a connection wait for the socket |
 | `backoff_doublings_max` | 32 | `backoff_ns_max` stops the wait earlier |
 | `operations_per_connection_max` | 3 | a receive, a send and a close |
@@ -1219,49 +1627,57 @@ measured, unless the reason says otherwise.
 | `resolv_conf_bytes_max` | 16,384 | the client's; cocuyo reads 256 lines of that file |
 | `questions_per_name_max` | 2 | one for each family |
 | `datagram_buffers_max`, `stream_buffers_max` | 8 and 2 | the client's, for the answers of name servers |
+| `buffer_gap_bytes` | 192 | the space behind each output and each request's parameters. Without it, those buffers begin at one place of the processor's first cache, which has 4 to 8 places for them |
 | `log_entries` | 64, option | at most 4,096; more is dropped and counted |
 | `log_message_bytes_max` | 256 | the server's words in an entry of the log, then cut |
+| `shared_buffers_max`, `shared_buffer_bytes_max` | 32 and 2,048 | the driver's, for short answers (§4) |
+| `short_answers_min` | 4 | the short answers in a row before a connection uses them |
 | `events_per_tick_max` | 64 | what `wait` takes from the loop at one time |
+| `own_tokens_max` | 4,096 | the tokens of the program's own requests, beside polled queries; the first page of the memory has no query |
+| `schema_table_bytes_max` | 58 | the name of the table of versions; its key has 5 bytes more, and a name of PostgreSQL has 63 |
 
-**Memory at the defaults, measured.** `Pool(.{})` takes 2,090,272 bytes, which is 1.99 MiB:
+**Memory at the defaults, measured.** `Pool(.{})` takes 2,107,712 bytes, which is 2.01 MiB:
 
 | Part | Bytes for each | Count | Bytes |
 | --- | --- | --- | --- |
 | A connection's input, for a message and a record | 82,181 | 8 | 657,448 |
-| A connection's output | 32,768 | 8 | 262,144 |
-| A connection's state, with 24,208 for its TLS session | 41,792 | 9 | 376,128 |
-| The room of a handshake | 40,960 | 3 | 122,880 |
-| A request and its parameters | 9,544 | 64 | 610,816 |
+| A connection's output, and the gap behind it | 32,960 | 8 | 263,680 |
+| A connection's state, with 24,208 for its TLS session | 41,504 | 9 | 373,536 |
+| The memory of a handshake | 40,960 | 3 | 122,880 |
+| A request, its parameters and the gap behind them | 9,736 | 64 | 623,104 |
 | An entry of the log | 336 | 64 | 21,504 |
 | The input and the output of the connection for a cancel | 21,114 | 1 | 21,114 |
 | The password or the token | 8,192 | 1 | 8,192 |
-| The rest of the pool | | | 10,046 |
+| The rest of the pool | | | 16,254 |
 
-A connection to a replica takes 156,741 bytes more. For their handshakes, the pool has up to `handshakes` rooms more.
+A connection to a replica takes 156,640 bytes more. For their handshakes, the pool has the memory of up to `handshakes` more logins. The
+connection of a replication takes 197,664 bytes more, with the memory for its handshake. The shared buffers of a driver take
+131,616 bytes. Half of them are lost, because the kernel wants the buffers at a multiple of 64 KiB, and a program cannot give
+that to each variable.
 
 TLS opens a record where it lies in the input buffer. The plaintext then moves down to join the part
 of the message before it. That is one copy for each byte, and rows are read in place after it.
 
 **Cost, measured.** `bench/` runs a pool against recorded words of a server. So the numbers hold the work of
-trompa alone, with no socket and no server. They are of the machine of §2 on 2026-12-23, in
+trompa alone, with no socket and no server. They are of the machine of §2 on 2026-12-24, in
 ReleaseSafe. A request goes from `submit` to its last event, on a pool of the default sizes with all its
 connections open, in cleartext. A row has four columns.
 
 | Work | Instructions | Fastest time |
 | --- | --- | --- |
-| Read a row with no column | 80 | 4 ns |
-| Each scalar of §11 in a row, beside that | 22 to 113 | 1 to 10 ns |
-| A `numeric` of 10 digits, beside that | 334 | 18 ns |
-| An array of 8 `int8`, beside that | 566 | 23 ns |
-| A statement with no row | 6,480 | 0.38 µs |
-| A statement with one row | 7,579 | 0.45 µs |
-| A statement with 100 rows | 41,289 | 2.6 µs |
-| SQL that is known only at run time, with one row | 11,069 | 0.66 µs |
-| A batch of three statements | 11,129 | 0.65 µs |
-| A transaction of two statements, in three round trips | 22,797 | 1.4 µs |
-| A load of 500 rows of five columns | 159,771 | 6.5 µs |
-| A new pool of one connection, in cleartext | 62,571 | 35 µs |
-| The same with TLS and SCRAM, at 4,096 iterations | 56,217,997 | 4.1 ms |
+| Read a row with no column | 43 | 2 ns |
+| Each scalar of §11 in a row, beside that | 12 to 117 | 1 to 9 ns |
+| A `numeric` of 10 digits, beside that | 349 | 20 ns |
+| An array of 8 `int8`, beside that | 477 | 18 ns |
+| A statement with no row | 4,618 | 0.24 µs |
+| A statement with one row | 5,445 | 0.29 µs |
+| A statement with 100 rows | 22,606 | 1.1 µs |
+| SQL that is known only at run time, with one row | 10,245 | 0.60 µs |
+| A batch of three statements | 8,079 | 0.44 µs |
+| A transaction of two statements, in three round trips | 21,471 | 1.2 µs |
+| A load of 500 rows of five columns | 153,939 | 6.7 µs |
+| A new pool of one connection, in cleartext | 73,552 | 35 µs |
+| The same with TLS and SCRAM, at 4,096 iterations | 56,230,913 | 4.1 ms |
 
 The times are the fastest of three runs, because other work on that machine slowed the medians by up to half.
 The counts are for the oldest x86-64 processor, and the times are for that machine's own.
@@ -1269,8 +1685,13 @@ The counts are for the oldest x86-64 processor, and the times are for that machi
 These rules keep the counts low:
 
 - **A turn looks at the connections with work alone** (§9), and an event stays in its connection until `take`.
-- **A row is read once when it comes.** One pass checks its length, its count of columns and each value. `Rows` then
-  reads it with no second check.
+- **A row is read once.** When it comes, trompa looks at its length alone. The read of a row checks its count of columns
+  and the place of each value. The next event does the same for each row that the program did not read. A row that breaks
+  the protocol ends the rows, and then the session. A row is written where it stays, because the processor waits for a
+  value that is copied right after its write.
+- **A value of one size is one read.** Its length and its bytes get one look at the end of the row. A short text of ASCII
+  is two reads that overlap, and any other text goes to stdx.
+- **The next request takes the slot of the one that ended last**, because the processor still has that slot in its cache.
 - **The messages that never change are made at compile time**, such as the names of the statements and "Execute".
 - **A request is planned once**, when it can go out.
 
@@ -1295,7 +1716,8 @@ again (§10).
   crash and come back, and a cancel can act late. From each seed, a program submits, cancels, pauses and
   ends transactions at random. A ledger holds each claim of an event against what the servers committed. In half of
   the seeds, two of the servers are replicas that apply the log late, and one of them can become the primary. The ledger
-  then also checks that a read after a position has each change before it.
+  then also checks that a read after a position has each change before it. In half of the seeds the pool also replicates. The
+  program then confirms late, stops and starts again, and the ledger checks that it misses no change.
   The network also refuses work that a driver would start late, because `deadline` did not say so.
 - **Real sockets.** The simulated server also listens on the loopback, beside a small name server. The tests
   of the driver and the examples run against it, once for each backend of rotor: io_uring and epoll on
@@ -1314,7 +1736,9 @@ again (§10).
   three places: when a commit is done but not answered, in the middle of a commit, and before one. After the
   restart, it compares the outcome with what the database holds. Then it fails over to a standby. A primary with two
   replicas comes last. The replicas stop applying changes, die and come back, and one becomes the primary while
-  requests run. In all of that, no read misses the write whose position it has.
+  requests run. In all of that, no read misses the write whose position it has. A replication gets each kind of change and
+  each type. Its server is killed, also in a long transaction. Another database then writes more log than a slot may keep,
+  and the slot of the quiet program is not lost. The slot of a program that confirms nothing is.
 - **PostgreSQL's own recordings.** The research for this design found no official conformance suite
   for clients. PostgreSQL's source holds recorded conversations of libpq, in
   `src/test/modules/libpq_pipeline/traces/`. trompa does not use them. They hold the fields of each
@@ -1342,6 +1766,7 @@ message, and shows that the next state keeps it. So the invariant holds for a st
 - `committed` comes only after the server's own answer to the commit.
 - `not_committed` comes only after an error or a rollback, or when the commit never went out.
 - After an error, only `ReadyForQuery` can follow.
+- The short way of a plain request does what the general way does (§6).
 
 The TLA+ models cover what one process cannot see. The first is `spec/tla/commit_outcome/`. It holds a client with one
 connection, the server's process, a cancel on a connection of its own, and a network that breaks any of
@@ -1357,13 +1782,16 @@ A model can also hold because it reaches nothing. So six more runs show that the
 as a server that commits after the client has lost it. Eleven others each break one rule of the client, and TLC
 finds a violation in each.
 
-Two more models have the same three kinds of runs:
+Three more models have the same three kinds of runs:
 
 - `spec/tla/copy_data/` holds the Sync of §6 rule 15 and the stop of rule 16. Each Sync has one answer, a COPY that was
   stopped keeps no row, and each stop ends.
 - `spec/tla/listen/` holds the channels of §4. It has writers that notify in their transactions, the queue of the
   server, and sessions that end without a word. A program that reads its table at each event knows each change once
   no message is on its way. TLC finds no state in which it waits and has missed one.
+- `spec/tla/replicate/` holds the slot of "Logical replication", with a server that dies, a standby that takes over, and a
+  slot that somebody makes again. The program misses no commit that it is not told of, and a slot with no change for the
+  program keeps no log for ever. A replication that ends with `slot_lost` has a reason.
 
 A probe sized the sapo proofs on small stand-ins for this code, on the machine of §2:
 
@@ -1435,6 +1863,12 @@ Each step ends when its gate passes. `zig build test` runs the lint first in eve
     the pool and the client. Gate: random scripts from 10,000 seeds with a primary and two replicas, in which no read
     misses the change before its position. Also a primary with two replicas on PostgreSQL 15 to 19, with a failover while
     requests run. Done on 2026-12-23.
+18. **Stored passwords, versions of a schema and polled queries**, for 0.3.0. Gate: a login with a stored password, two runs
+    at once that apply each version once, and queries that are polled and stopped, each on a real server. Done on
+    2026-12-23, on 15.20, 16.16, 17.12, 18.7 and 19.0.
+19. **Logical replication**, for 0.3.0. First the model, and `sim` with a log and its slot. Then the messages, the
+    connection, the pool and the client. Gate: the every-byte test, sapo's proofs of the messages, random scripts from 10,000
+    seeds in which a program that stores each change misses none, and the checks on PostgreSQL 15 to 19. Done on 2026-12-24.
 
 Steps 1 to 5 and 8 and 9 let another program start against a server without TLS on a development
 machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any other use.
@@ -1469,8 +1903,8 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
 13. **A plain rotor loop first.** rotor's reactor has records and pollers for libraries that share a
     loop. `turn`, `complete` and `deadline` are the shape that rotor's guide gives for both. So a second
     driver can follow without a change to the core.
-14. **Room for replication.** The decoder knows its messages. It needs a new kind of event and a connection held
-    outside the queue, as LISTEN has, and it does not change §4's rules.
+14. **A place for replication from the start.** The decoder knew its messages. It needed a new kind of event and a
+    connection outside the queue, as LISTEN has, and it did not change §4's rules. Version 0.3.0 has it.
 15. **`message_bytes` for each connection.** A shared set of large buffers would save memory. But one
     large row could then stop every other connection.
 16. **sapo and TLA+, and no Lean at first.** Lean proves a definition that follows the code, and sapo
@@ -1543,6 +1977,40 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
 42. **Marks on the connections, and no search.** The first pool asked each connection on each turn whether it had work.
     That can forget none, but with eight connections it took more than a quarter of the instructions of a query. A mark can
     be forgotten, so a second pool without marks checks the first one in the tests (§9).
+43. **One receive for many short answers, and a copy.** A receive for each answer puts the bytes in their last place, and
+    needs no memory. But the kernel then starts and ends a wait for each one. For long answers that is the cheaper way, so
+    each connection has the way that fits its last answers. A switch of the program's would have to be known and set.
+44. **A Unix socket as the directory, and not the path of its file.** PostgreSQL makes the name of the file from its port,
+    and a request to cancel goes to the same place. The other libraries and `PGHOST` take the directory too.
+45. **No error for `Config.tls` with a Unix socket.** One configuration can hold a socket and a server behind a network. An
+    error would need a TLS setting for each endpoint. PostgreSQL's own libpq passes over `sslmode` there too.
+46. **A send with a call, and not as an operation of the loop.** The end of an operation wakes the loop, and the end of a
+    send tells the pool nothing that it waits for. With io_uring, several sends went into the kernel with one call. But the
+    wake cost more than those calls: without it, a query of one row took 2% to 8% less CPU time on four Arm machines.
+47. **A polled query has the calls that a waiting function needs, and imports no library for them.** Each such library
+    polls and stops what it waits for. trompa could have a form for one of them, but then it would name it. The program
+    can also write the calls itself, and each program would then write the same 200 lines.
+48. **The program's rules see a failure at its event.** The result could hold the failure for the program to read later. But
+    the texts of the server are valid until the next `take` alone, and each query would need 4 KB to keep them.
+49. **The primary key as the lock of the versions.** Many tools take an advisory lock. Its number must be one that no other
+    program of the database takes, and nobody can check that. The insert of the version waits in the same way.
+50. **A schema version is a number, and no name or hash.** A hash would find a version that changed after a database ran it.
+    But it also changes with a comment, and a program could then not start.
+51. **The program confirms a commit, and `take` does not.** The other way confirms each change that `take` gave. When a
+    program then dies before it stores a change, the server has already dropped the log of it.
+52. **A quiet slot moves with the log of the server.** The other way is a heartbeat table that the program writes to. It
+    needs a right to write, a job that runs, and a place in the publication. The server already says how far it has read.
+53. **trompa makes no slot, no publication, and drops neither.** A slot keeps log for as long as it exists. A library that
+    makes one at each start leaves slots behind, and a full disk stops the server.
+54. **A slot without a limit is refused by default.** `accept_unlimited_log` allows it. A warning in a log is too late
+    for a program that nobody watches.
+55. **The program names its tables as types.** A change could give the names and the texts of its columns. Then a column with
+    another type gives a wrong value in the program and no error. The types are checked once for each session and table.
+56. **A key struct of its own.** The other way marks the key in the struct of the row. But the server sends the key alone for
+    a delete, so the other fields of that row would have no value.
+57. **A short way for plain requests, beside the general one.** One way for all requests is less code to read. But each query
+    then ran through the code for errors, cancels, COPY, logins and replicas, and each step asked whether one of them was
+    there. A processor also waits for code that it has not run for some time. The proof makes the second way safe.
 
 ## 16. The owner's rulings
 

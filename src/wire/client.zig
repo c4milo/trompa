@@ -169,6 +169,11 @@ pub fn execute(writer: *Writer) Writer.Error!void {
     try writer.put(&execute_message);
 }
 
+/// The two that end a request of one statement.
+pub fn execute_and_sync(writer: *Writer) Writer.Error!void {
+    try writer.put(&(execute_message ++ sync_message));
+}
+
 // Each statement that runs has these two, so they are made once.
 const execute_message = made(execute_fields, constants.header_bytes + 1 + @sizeOf(i32));
 const sync_message = made(sync_fields, constants.header_bytes);
@@ -245,8 +250,8 @@ const longest_bytes: usize = 256;
 /// one.
 fn expect_written(expected: []const u8, write: anytype, arguments: anytype) !void {
     var buffer: [longest_bytes]u8 = undefined;
-    for (0..expected.len) |room| {
-        var short = Writer.init(buffer[0..room]);
+    for (0..expected.len) |size| {
+        var short = Writer.init(buffer[0..size]);
         try testing.expectError(error.NoSpaceLeft, @call(.auto, write, .{&short} ++ arguments));
         try testing.expectEqual(@as(usize, 0), short.written().len);
     }
@@ -285,6 +290,7 @@ test "the messages of a statement" {
     try expect_written("C\x00\x00\x00\x08Ss1\x00", close_statement, .{"s1"});
     try expect_written("E\x00\x00\x00\x09\x00\x00\x00\x00\x00", execute, .{});
     try expect_written("S\x00\x00\x00\x04", sync, .{});
+    try expect_written("E\x00\x00\x00\x09\x00\x00\x00\x00\x00S\x00\x00\x00\x04", execute_and_sync, .{});
     try expect_written("X\x00\x00\x00\x04", terminate, .{});
 }
 

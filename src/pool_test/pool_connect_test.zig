@@ -5,6 +5,7 @@ const pool_module = @import("pool");
 const sim = @import("sim");
 const fixtures = @import("fixtures.zig");
 const pool_bench = @import("pool_bench.zig");
+const Host = @import("network.zig").Host;
 const Trusted = @import("trusted.zig").Trusted;
 const constants = @import("constants.zig");
 const limits = @import("limits.zig");
@@ -91,17 +92,20 @@ test "while no server works the pool waits longer each time, and a request keeps
 }
 
 test "a server that says nothing gets the time of its phase" {
-    inline for (.{ .{ "silent", pool_module.ConnectCause.connect, "connect_ns" }, .{ "mute", pool_module.ConnectCause.timeout, "startup_ns" } }) |case| {
+    const Case = struct { kind: @FieldType(Host, "kind"), cause: pool_module.ConnectCause, wait_ns: u64 };
+    const cases = [_]Case{
+        .{ .kind = .silent, .cause = .connect, .wait_ns = fixtures.config.connect_ns },
+        .{ .kind = .mute, .cause = .timeout, .wait_ns = fixtures.config.startup_ns },
+    };
+    for (cases) |case| {
         var bench: Bench = undefined;
         try bench.init(&fixtures.config);
-        const host = &bench.network.hosts[0];
-        host.kind = @field(@TypeOf(host.kind), case[0]);
-        const wait_ns = @field(fixtures.config, case[2]);
-        try bench.run_for(wait_ns - 1);
+        bench.network.hosts[0].kind = case.kind;
+        try bench.run_for(case.wait_ns - 1);
         try testing.expectEqual(null, bench.pool.status().last_failure);
         try testing.expectEqual(1, bench.pool.status().starting);
         try bench.run_for(1);
-        try testing.expectEqual(case[1], bench.pool.status().last_failure.?.cause);
+        try testing.expectEqual(case.cause, bench.pool.status().last_failure.?.cause);
         try bench.finish(0);
     }
 }

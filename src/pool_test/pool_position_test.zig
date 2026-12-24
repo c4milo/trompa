@@ -4,6 +4,7 @@ const testing = std.testing;
 const core = @import("core");
 const pool_module = @import("pool");
 const fixtures = @import("fixtures.zig");
+const limits = @import("limits.zig");
 const pool_bench = @import("pool_bench.zig");
 const Bench = pool_bench.Bench(fixtures.replicated);
 const Cause = core.Cause;
@@ -219,6 +220,24 @@ test "a position that does not come holds up the end of its request for the time
     try bench.finish(0);
 }
 
+test "a request that was stopped ends in time, also when the position does not come" {
+    var bench: Bench = undefined;
+    try init(&bench);
+    bench.network.script = fixtures.answers_with_late_insert;
+    try bench.run_for(second_ns);
+    const handle = try bench.pool.submit(Insert, .{ .id = 1 }, &with_position(&bench), bench.network.now_ns);
+    try bench.run_for(0);
+    // The cancel does not reach the server, so the insert commits.
+    bench.network.hosts[0].kind = .down;
+    try testing.expect(bench.pool.cancel(handle, bench.network.now_ns));
+    try bench.run_for(fixtures.config.cancel_wait_ns - 1);
+    try bench.expect_finals(&.{});
+    try bench.run_for(1);
+    try bench.expect_finals(&.{.{ .handle = handle, .outcome = .committed }});
+    try testing.expectEqual(null, bench.record.position);
+    try bench.finish(0);
+}
+
 test "a program can stop what waits for the position of a replica" {
     var bench: Bench = undefined;
     try init(&bench);
@@ -313,6 +332,42 @@ test "a replica rolls back no transaction that it never heard of" {
         try testing.expectEqual(2, bench.pool.status().replicas.idle);
         try testing.expectEqual(connections, bench.network.hosts[1].connections + bench.network.hosts[2].connections);
         if (!is_abandoned) bench.pool.abandon(transaction, bench.network.now_ns);
+        try bench.finish(0);
+    }
+}
+
+/// Whether a request waits for the position of a replica.
+fn has_waiting(bench: *const Bench) bool {
+    for (&bench.pool.internal.requests) |*slot| if (slot.after != null) return true;
+    return false;
+}
+
+test "a transaction whose statements all end before they go out has no end for the server" {
+    for ([_]bool{ false, true }) |is_commit| {
+        var bench: Bench = undefined;
+        try init(&bench);
+        bench.network.script = fixtures.answers_with_late_position;
+        try bench.run_for(second_ns);
+        const now_ns = bench.network.now_ns;
+        const transaction = try bench.pool.begin(&.{ .deadline_ns = now_ns + second_ns, .server = .replica, .after = @enumFromInt(1) }, now_ns);
+        const inside = try bench.submit_in(transaction, Select, .{}, second_ns);
+        apply(&bench, 1);
+        // The replica says its position, and the statement does not go out before the next turn.
+        for (0..limits.position_steps_max) |_| {
+            if (!has_waiting(&bench)) break;
+            bench.network.is_quiet = false;
+            _ = try bench.network.step(now_ns + second_ns);
+            try testing.expect(!try bench.take_events());
+        }
+        try testing.expect(bench.pool.cancel(inside, bench.network.now_ns));
+        const end = if (is_commit) try bench.commit(transaction, second_ns) else try bench.rollback(transaction, second_ns);
+        try bench.run_for(second_ns);
+        try bench.expect_finals(&.{
+            .{ .handle = inside, .cause = .canceled, .outcome = .not_committed },
+            .{ .handle = end, .cause = if (is_commit) .transaction_aborted else null, .outcome = .not_committed },
+        });
+        // The connection is free again. The log of the pool has no notice of an end with no transaction.
+        try testing.expectEqual(2, bench.pool.status().replicas.idle);
         try bench.finish(0);
     }
 }

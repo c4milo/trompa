@@ -40,7 +40,7 @@ pub const Start = enum {
 };
 
 /// The memory that a session needs until it is connected. Then another session can have it.
-pub const Room = struct {
+pub const HandshakeMemory = struct {
     handshake: [limits.handshake_bytes_max]u8 = undefined,
     certificates: [limits.handshake_bytes_max]u8 = undefined,
 };
@@ -51,7 +51,7 @@ pub const Options = struct {
     start: Start = .request,
     /// The time that the certificates are checked at, in seconds from 1970.
     unix_seconds: u64,
-    room: *Room,
+    memory: *HandshakeMemory,
 };
 
 pub const Failure = struct { alert: Alert, is_from_server: bool };
@@ -97,9 +97,9 @@ pub const Session = struct {
             .alpn = &constants.protocols,
             // A session that resumes gets no certificate, so a login could not be bound to it.
             .takes_tickets = false,
-            .peer_chain = &options.room.certificates,
+            .peer_chain = &options.memory.certificates,
         };
-        try self.client.init(options.crypto, &values, &options.room.handshake);
+        try self.client.init(options.crypto, &values, &options.memory.handshake);
         assert(self.client.state() != .connected);
     }
 
@@ -160,14 +160,14 @@ pub const Session = struct {
     }
 
     /// The most bytes that `seal` can seal in an output of `output_bytes`.
-    pub fn message_room(self: *const Session, output_bytes: usize) usize {
+    pub fn message_space(self: *const Session, output_bytes: usize) usize {
         return self.client.writable_len(output_bytes -| constants.key_update_bytes);
     }
 
     /// Seals the `message_bytes` that lie in `output` after `constants.header_bytes`. The records lie at the
     /// start of `output` then, and this returns their length.
     pub fn seal(self: *Session, output: []u8, message_bytes: usize) Error!usize {
-        assert(message_bytes > 0 and message_bytes <= self.message_room(output.len));
+        assert(message_bytes > 0 and message_bytes <= self.message_space(output.len));
         // The server can ask for new keys at any time. That record goes first, so the others move.
         var key_update: [constants.key_update_bytes]u8 = undefined;
         const sealed = self.client.seal(output, message_bytes, &key_update) catch return self.fail_seal(&key_update);

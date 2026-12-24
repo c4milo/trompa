@@ -24,10 +24,11 @@ fn run_program(seed: u64, is_thorough: bool, trusted: *Trusted) !u64 {
     for (0..program.draw.below(limits.program_steps_max)) |_| {
         try program.act();
         try program.source.act(&program.pool, &program.network, &program.draw, &program.log);
+        try program.replication.act(&program.pool, &program.network.database.log, &program.draw, program.now());
         program.network.is_quiet = false;
         _ = try program.network.step(program.now() + program.draw.below(think_ns));
         try program.take_events();
-        try program.check_rooms();
+        try program.check_handshakes();
     }
     if (!program.draw.once_in(constants.few)) {
         program.heal();

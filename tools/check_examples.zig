@@ -1,7 +1,8 @@
 //! Runs each example program against a simulated server on the loopback, and compares what it prints.
 //!
 //!     check_examples <backend> <root.pem> <one_query> <answer_later> <compare_and_swap> <load_items> <job_queue>
-//!         <logs_and_traces> <token_login> <read_from_replica> <token>
+//!         <logs_and_traces> <token_login> <read_from_replica> <follow_changes> <run_migrations>
+//!         <token>
 //!
 //! The programs get the server from the environment, as they get a real one. The servers run on this thread, and
 //! another one starts the programs and waits for them.
@@ -23,6 +24,7 @@ const record_place = 2;
 const advance_place = 3;
 const load_place = 4;
 const add_place = 7;
+const migration_place = script.len - 1;
 /// The program adds two jobs, each in a transaction of its own.
 const jobs_count = 2;
 const item_columns: []const sim.script.Column = &.{ .{ .name = "id", .type_id = int8_id }, .{ .name = "name", .type_id = text_id }, .{ .name = "stock", .type_id = int4_id } };
@@ -106,6 +108,32 @@ const script: []const sim.Answer = &.{
         .gives_position = true,
         .tag = "SELECT 1",
     },
+    .{
+        .sql = "INSERT INTO items (id, name, stock) VALUES ($1, $2, $3) ON CONFLICT (id) DO UPDATE SET stock = items.stock + excluded.stock",
+        .parameter_type_ids = &.{ int8_id, text_id, int4_id },
+        .tag = "INSERT 0 1",
+        .writes = true,
+    },
+    // The database has the first migration of the program.
+    .{
+        .sql = "SELECT max(version)::int8 FROM schema_versions",
+        .columns = &.{.{ .name = "int8", .type_id = int8_id }},
+        .rows = &.{&.{"\x00" ** 7 ++ "\x01"}},
+        .tag = "SELECT 1",
+    },
+    .{ .sql = "INSERT INTO schema_versions (version) VALUES (2)", .tag = "INSERT 0 1", .writes = true },
+    .{ .sql = "ALTER TABLE users ADD COLUMN last_seen timestamptz", .tag = "ALTER TABLE", .writes = true },
+};
+/// What the log of the server has when a program replicates.
+const items: sim.replication_log.LogTable = .{
+    .id = 1,
+    .name = "items",
+    .columns = &.{ .{ .name = "id", .type_id = int8_id, .is_key = true }, .{ .name = "name", .type_id = text_id }, .{ .name = "stock", .type_id = int4_id } },
+};
+const added: sim.replication_log.LogChange = .{
+    .kind = .insert,
+    .tables = &.{&items},
+    .new = &.{ .{ .binary = "\x00" ** 7 ++ "\x01" }, .{ .binary = "anvil" }, .{ .binary = "\x00\x00\x00\x03" } },
 };
 
 /// The lines that each program prints, in the order of the arguments. Two calls of `answer_later` can end in either
@@ -117,12 +145,13 @@ const outputs = [_][]const u8{
     "3 items loaded\nid,name,stock\n1,anvil,3\n2,\"rope, 10 m\",40\n3,bell,0\n",
     // The script has one answer for each job that the program takes.
     "send the welcome mail\nsend the welcome mail\n",
-    "info(trompa): connection N, endpoint N, server process N: opened in N ms\n" ++
-        "span from N to N\n  db.system.name = postgresql\n  db.query.text = SELECT email FROM users WHERE id = $N\n" ++
-        "  server.address = " ++ sim.certificates.host ++ "\n  waited for N ns\n  answered after N ns\n" ++
-        "info(trompa): connection N, endpoint N, server process N: ended (closed)\n",
+    "time=N-N-NTN:N:N.NZ level=info msg=\"database connection\" connection=N server_process=N event=opened cause=null sqlstate=null\n" ++
+        "time=N-N-NTN:N:N.NZ level=info msg=\"database connection\" connection=N server_process=N event=ended cause=closed sqlstate=null\n" ++
+        "N bytes of spans for the collector\n",
     "ada@example.com\n",
     "Ada\n",
+    "put 1: anvil, 3 in stock\nsaved\n",
+    "The database was at version 1, and is at version 2.\n",
 };
 /// The program that finds its server by its name.
 const program_with_name = 1;
@@ -139,6 +168,8 @@ const password = "pencil";
 /// PostgreSQL's own count, which is the least that trompa takes by default.
 const login_iterations = 4096;
 const tick_ns = 10 * std.time.ns_per_ms;
+/// The ticks in which the server hears the last word of the last program.
+const last_ticks_max: usize = 100;
 /// A program that needs longer is stuck.
 const program_limit_ms = 30_000;
 
@@ -177,16 +208,21 @@ pub fn main(init: std.process.Init) !void {
     try replica.init(&loop, .{ .script = script, .session = .{ .login = with_password.login, .is_standby = true }, .tls = server_tls, .database = &server.database, .tag = loopback.constants.replica_tag });
     try name_server.init(&loop, .{ .name = sim.certificates.host, .ipv4 = loopback.constants.loopback_ipv4 });
 
+    server.database.log.slot = .{ .name = "search", .confirmed = 1 };
+    server.database.log.publication = "items";
+    server.database.log.commit(&.{added});
+
     var shared: Shared = .{ .init = init, .arguments = arguments };
     const thread = try std.Thread.spawn(.{}, run_programs, .{&shared});
     try serve(init.io, &shared);
     thread.join();
     try shared.result;
-    for ([_]usize{ record_place, advance_place, load_place }) |place| {
+    for ([_]usize{ record_place, advance_place, load_place, migration_place }) |place| {
         if (server.database.committed[place] != 1) return error.NotCommittedOnce;
     }
     if (server.database.committed[add_place] != jobs_count) return error.JobsNotAdded;
     if (replica.connections == 0) return error.ReplicaNotUsed;
+    if (!is_confirmed()) return error.ChangesNotConfirmed;
 }
 
 fn fill(pointer: *anyopaque, bytes: []u8) void {
@@ -196,18 +232,27 @@ fn fill(pointer: *anyopaque, bytes: []u8) void {
 
 /// Runs the servers until the programs have ended.
 fn serve(io: std.Io, shared: *Shared) !void {
+    while (!shared.has_ended.load(.acquire)) try serve_once(io);
+    // The last word of a program can still be on its way when the program has ended.
+    for (0..last_ticks_max) |_| if (!is_confirmed()) try serve_once(io);
+}
+
+fn serve_once(io: std.Io) !void {
     const servers = [_]*loopback.Server{ &server, &token_server, &replica };
     var events: [64]rotor.Event = undefined;
-    while (!shared.has_ended.load(.acquire)) {
-        const now_ns: u64 = @intCast(std.Io.Clock.awake.now(io).nanoseconds);
-        for (servers) |one| try one.drive(now_ns);
-        const count = try loop.tick(&events, tick_ns);
-        for (events[0..count]) |event| {
-            for (servers) |one| {
-                if (try one.apply(event, now_ns)) break;
-            } else if (!try name_server.apply(event)) return error.UnexpectedEvent;
-        }
+    const now_ns: u64 = @intCast(std.Io.Clock.awake.now(io).nanoseconds);
+    for (servers) |one| try one.drive(now_ns);
+    const count = try loop.tick(&events, tick_ns);
+    for (events[0..count]) |event| {
+        for (servers) |one| {
+            if (try one.apply(event, now_ns)) break;
+        } else if (!try name_server.apply(event)) return error.UnexpectedEvent;
     }
+}
+
+/// Whether the program that follows the changes has confirmed each of them.
+fn is_confirmed() bool {
+    return server.database.log.slot.?.confirmed == server.database.log.end;
 }
 
 fn run_programs(shared: *Shared) void {

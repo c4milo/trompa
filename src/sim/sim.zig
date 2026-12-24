@@ -6,11 +6,13 @@ pub const limits = @import("limits.zig");
 pub const certificates = @import("certificates.zig");
 pub const client_message = @import("client_message.zig");
 pub const random = @import("random.zig");
+pub const replication_log = @import("replication_log.zig");
 pub const script = @import("script.zig");
 pub const server_message = @import("server_message.zig");
 pub const server = @import("server.zig");
 pub const server_copy = @import("server_copy.zig");
 pub const server_login = @import("server_login.zig");
+pub const server_replication = @import("server_replication.zig");
 pub const server_token = @import("server_token.zig");
 pub const session = @import("session.zig");
 pub const stream = @import("stream.zig");
@@ -28,6 +30,9 @@ comptime {
 }
 
 test {
+    _ = @import("change_message.zig");
+    _ = replication_log;
+    _ = server_replication;
     _ = client_message;
     _ = server_message;
     _ = server;

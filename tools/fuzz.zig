@@ -1,7 +1,7 @@
-//! `zig build fuzz -- [<count> [<first seed>]]`: gives the decoder of `wire` broken messages, one stream
-//! for each seed, and the arrays of `value` one broken array (docs/design.md §13). A seed gives the same
-//! bytes on each machine, so a seed that fails is a test. `zig build test` runs the first seeds, and an
-//! hour of seeds is the gate of step 2.
+//! `zig build fuzz -- [<count> [<first seed>]]`: gives the decoder of `wire` broken messages, one stream and one broken
+//! change of a table for each seed, and the arrays of `value` one broken array (docs/design.md §13). A seed gives the
+//! same bytes on each machine, so a seed that fails is a test. `zig build test` runs the first seeds, and an hour of
+//! seeds is the gate of step 2.
 //!
 //! A stream is a few of the messages that PostgreSQL sent (`fixtures.zig`), with some bytes changed. The
 //! check reads it whole and in random parts. Both must give the same messages, no slice may leave the
@@ -19,13 +19,16 @@ const changes_max: usize = 8;
 /// The body that the check keeps whole. It is short enough that some streams have a longer one.
 const kept_bytes: usize = 180;
 
-const messages = blk: {
-    const declarations = @typeInfo(wire.fixtures).@"struct".decls;
+const messages = each_of(wire.fixtures);
+/// The changes of a table, as a server that replicates sends them.
+const changes = each_of(wire.recorded_changes);
+
+fn each_of(comptime recorded: type) [@typeInfo(recorded).@"struct".decls.len][]const u8 {
+    const declarations = @typeInfo(recorded).@"struct".decls;
     var list: [declarations.len][]const u8 = undefined;
-    for (declarations, &list) |declaration, *item| item.* = @field(wire.fixtures, declaration.name);
-    const final = list;
-    break :blk final;
-};
+    for (declarations, &list) |declaration, *item| item.* = @field(recorded, declaration.name);
+    return list;
+}
 
 /// Bytes that break a decoder more often than random ones: signs, ends and digits.
 const edges = [_]u8{ 0x00, 0x01, 0x7f, 0x80, 0xff, ' ', '9' };
@@ -181,6 +184,51 @@ fn run_seed(seed: u64) Outcome {
     return whole;
 }
 
+/// One change of a table, with some bytes changed. Returns whether it still read.
+fn run_change_seed(seed: u64) bool {
+    var generator = std.Random.DefaultPrng.init(seed);
+    const random = generator.random();
+    var stream: Stream = .{};
+    stream.append(changes[random.uintLessThan(usize, changes.len)]);
+    for (0..random.uintAtMost(usize, changes_max)) |_| stream.change(random);
+    const bytes = stream.bytes[0..stream.len];
+    const found = wire.replication.FromServer.parse(bytes) catch return false;
+    if (found == .keepalive) return true;
+    const change = wire.change.Change.parse(found.log_data.data) catch return false;
+    check_change(bytes, &change);
+    return true;
+}
+
+/// Reads each part of a change. All of them lie in its bytes.
+fn check_change(bytes: []const u8, change: *const wire.change.Change) void {
+    var hasher = std.hash.Wyhash.init(0);
+    switch (change.*) {
+        .begin, .commit, .origin, .type_name => {},
+        .table => |table| {
+            var columns = table.columns();
+            while (columns.left > 0) add(&hasher, bytes, columns.take().name);
+            std.debug.assert(columns.reader.rest().len == 0);
+        },
+        .insert => |insert| check_tuple(bytes, &insert.new),
+        .update => |update| {
+            if (update.old) |old| check_tuple(bytes, &old.tuple);
+            check_tuple(bytes, &update.new);
+        },
+        .delete => |delete| check_tuple(bytes, &delete.old.tuple),
+        .truncate => |truncate| for (0..truncate.table_count) |index| std.hash.autoHash(&hasher, truncate.table(index)),
+    }
+}
+
+fn check_tuple(bytes: []const u8, tuple: *const wire.change.Tuple) void {
+    var hasher = std.hash.Wyhash.init(0);
+    var columns = tuple.columns();
+    while (columns.left > 0) switch (columns.take()) {
+        .null, .unchanged => {},
+        .text, .binary => |part| add(&hasher, bytes, part),
+    };
+    std.debug.assert(columns.reader.rest().len == 0);
+}
+
 /// One array of random elements, with some bytes changed.
 fn run_array_seed(seed: u64) bool {
     var generator = std.Random.DefaultPrng.init(seed);
@@ -268,15 +316,17 @@ pub fn main(init: std.process.Init) !void {
     var ends = std.EnumArray(@FieldType(Outcome, "end"), u64).initFill(0);
     var message_count: u64 = 0;
     var array_count: u64 = 0;
+    var change_count: u64 = 0;
     for (first..first + count) |seed| {
         current_seed = seed;
         const outcome = run_seed(seed);
         ends.getPtr(outcome.end).* += 1;
         message_count += outcome.message_count;
         array_count += @intFromBool(run_array_seed(seed));
+        change_count += @intFromBool(run_change_seed(seed));
     }
-    std.debug.print("fuzz: {d} seeds from {d}: {d} messages read; {d} streams ended whole, {d} malformed, {d} too long; {d} arrays read\n", .{
-        count, first, message_count, ends.get(.incomplete), ends.get(.malformed), ends.get(.too_long), array_count,
+    std.debug.print("fuzz: {d} seeds from {d}: {d} messages read; {d} streams ended whole, {d} malformed, {d} too long; {d} arrays and {d} changes read\n", .{
+        count, first, message_count, ends.get(.incomplete), ends.get(.malformed), ends.get(.too_long), array_count, change_count,
     });
 }
 
@@ -302,4 +352,13 @@ test "the first seeds find no fault in an array, and some of them still read" {
         array_count += @intFromBool(run_array_seed(seed));
     }
     try std.testing.expect(array_count > count_default / 10 and array_count < count_default);
+}
+
+test "the first seeds find no fault in a change, and some of them still read" {
+    var change_count: usize = 0;
+    for (0..count_default) |seed| {
+        current_seed = seed;
+        change_count += @intFromBool(run_change_seed(seed));
+    }
+    try std.testing.expect(change_count > count_default / 10 and change_count < count_default);
 }

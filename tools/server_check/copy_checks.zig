@@ -64,7 +64,7 @@ fn next_of(client: *Client, handle: trompa.Handle) !Next {
         .copy_data => |reader| .{ .copy_data = reader },
         .done => |done| .{ .end = .{ .done = done } },
         .failed => |failure| .{ .end = .{ .failed = failure } },
-        .rows, .listening, .notification, .credential_wanted => error.UnexpectedEvent,
+        .rows, .listening, .notification, .credential_wanted, .replicating, .change => error.UnexpectedEvent,
     };
 }
 
@@ -244,7 +244,7 @@ fn terminated_load(client: *Client) !void {
         const event = try client.next();
         switch (event.kind) {
             .rows => continue,
-            .copy_writable, .copy_data, .listening, .notification, .credential_wanted => return error.UnexpectedEvent,
+            .copy_writable, .copy_data, .listening, .notification, .credential_wanted, .replicating, .change => return error.UnexpectedEvent,
             .done => if (event.handle != end) return error.LoadedAnyway,
             .failed => |failure| {
                 if (event.handle != handle) return error.OtherRequest;

@@ -2,6 +2,7 @@
 const std = @import("std");
 const constants = @import("constants.zig");
 const limits = @import("limits.zig");
+const Log = @import("replication_log.zig").Log;
 
 /// One column of a result, whose values are in binary.
 pub const Column = struct { name: []const u8, type_id: u32 };
@@ -99,6 +100,8 @@ pub const Database = struct {
     /// Each NOTIFY that committed, in the order of the commits.
     notices: [limits.notices_max]Notice = undefined,
     notice_count: usize = 0,
+    /// The log that a replication reads. A test writes it.
+    log: Log = .{},
 
     /// Adds the changes of a transaction that commits, and drops them from `pending`.
     pub fn commit(self: *Database, pending: *[limits.answers_max]u32) void {

@@ -7,6 +7,7 @@ const progress_module = @import("progress.zig");
 const connection_module = @import("connection.zig");
 const connection_copy = @import("connection_copy.zig");
 const connection_end = @import("connection_end.zig");
+const connection_replication = @import("connection_replication.zig");
 const connection_tls = @import("connection_tls.zig");
 const send = @import("connection_send.zig");
 const Connection = connection_module.Connection;
@@ -62,6 +63,7 @@ fn drop_long_row(self: *Connection) bool {
 
 /// Only a row or the data of a COPY can be longer than the input.
 fn start_long_row(self: *Connection, long: *const wire.frame.TooLong) void {
+    if (self.replication) |replication| return connection_replication.refuse_long(self, replication);
     const message: Received = switch (long.tag) {
         .data_row => .long_row,
         .copy_data => .long_copy_data,
@@ -73,7 +75,7 @@ fn start_long_row(self: *Connection, long: *const wire.frame.TooLong) void {
 }
 
 /// Takes one whole message out of the input.
-fn take(self: *Connection, frame: *const wire.Frame) ?*const Event {
+inline fn take(self: *Connection, frame: *const wire.Frame) ?*const Event {
     if (frame.tag == .data_row and self.phase == .ready) return take_row(self, frame);
     const event = read(self, frame) catch violate(self);
     // The rows stay in the input until the next call, and `rows_bytes` counts them.
@@ -88,19 +90,33 @@ fn read(self: *Connection, frame: *const wire.Frame) wire.frame.Error!?*const Ev
         .parameter_status => change_setting(self, &try .parse(frame.body)),
         .notification_response => on_notification(self, &try .parse(frame.body), frame.bytes()),
         .error_response => on_error(self, &try .parse(frame.body)),
-        else => if (self.phase == .starting) on_start(self, &try .parse(frame)) else on_request(self, frame),
+        else => if (self.phase == .starting) on_start(self, &try .parse(frame)) else on_answer(self, frame),
     };
+}
+
+fn on_answer(self: *Connection, frame: *const wire.Frame) wire.frame.Error!?*const Event {
+    const replication = self.replication orelse return on_request(self, frame);
+    // Its code stays out of what each request runs.
+    return @call(.never_inline, connection_replication.receive, .{ self, replication, frame });
 }
 
 /// Takes a row, with those behind it. Rows are most of what a server sends, so nothing here is done twice for one.
 fn take_row(self: *Connection, frame: *const wire.Frame) ?*const Event {
-    if (self.queue_count == 0) return violate(self);
+    if (self.queue_count == 0) return take_lone_row(self, frame);
     const step = self.queue[0].progress.receive(.row) catch return violate(self);
     if (step == .row) return collect_rows(self);
     // Nobody gets this row, so this is where it is checked.
     assert(step == .go_on);
     const row = wire.row.Row.parse(frame.body) catch return violate(self);
     if (row.column_count != columns_expected(self) and self.queue[0].request.kind != .script) return violate(self);
+    self.input.drop_messages(frame.bytes());
+    return null;
+}
+
+/// A row that no request asked for. A replication asks the server for some.
+fn take_lone_row(self: *Connection, frame: *const wire.Frame) ?*const Event {
+    const replication = self.replication orelse return violate(self);
+    connection_replication.take_row(self, replication, frame.body) catch return violate(self);
     self.input.drop_messages(frame.bytes());
     return null;
 }
@@ -112,6 +128,7 @@ fn on_notice(self: *Connection, report: *const wire.report.Report, bytes: usize)
         self.warning.store(report);
         self.has_warning = true;
     }
+    if (self.replication) |replication| if (report.severity == .warning) connection_replication.note_warning(self, replication, report);
     if (!self.hears_notices) return null;
     self.rows_bytes = bytes;
     return self.give(.{ .notice = report.* });
@@ -144,6 +161,7 @@ fn on_start(self: *Connection, message: *const Message) ?*const Event {
     send.fill(self);
     if (!has_started) return null;
     self.phase = .ready;
+    if (self.replication) |replication| connection_replication.begin(self, replication);
     return self.give(.started);
 }
 
@@ -152,7 +170,7 @@ fn on_error(self: *Connection, report: *const wire.report.Report) ?*const Event 
     if (report.severity != .failure) return on_fatal(self, report);
     if (self.phase == .starting or self.queue_count == 0) return on_fatal(self, report);
     const progress = &self.queue[0].progress;
-    if (!progress.has_error) self.server_error.store(report);
+    if (!progress.unusual.has_error) self.server_error.store(report);
     forget_statements(self, report);
     const kind: @FieldType(Received, "failure") = if (report.state == .in_failed_sql_transaction) .aborted_transaction else .other;
     _ = progress.receive(.{ .failure = kind }) catch return violate(self);
@@ -164,8 +182,9 @@ fn on_error(self: *Connection, report: *const wire.report.Report) ?*const Event 
 
 fn on_fatal(self: *Connection, report: *const wire.report.Report) ?*const Event {
     // An ERROR of the same request says more about it than the end of the session does.
-    const has_error = self.queue_count > 0 and self.queue[0].progress.has_error;
+    const has_error = self.queue_count > 0 and self.queue[0].progress.unusual.has_error;
     if (!has_error) self.server_error.store(report);
+    if (self.replication) |replication| connection_replication.note_error(self, replication, report);
     self.is_error_of_close = !has_error;
     self.close(.server);
     return null;
@@ -216,7 +235,7 @@ fn refuse_copy(self: *Connection, pending: *Pending) void {
     send.fill(self);
 }
 
-fn end_request(self: *Connection, end: *const progress_module.End) *const Event {
+pub fn end_request(self: *Connection, end: *const progress_module.End) *const Event {
     // The server has no error to say that the transaction must not commit.
     if (end.cause == .type_mismatch) self.spoil();
     if (self.queue[0].request.kind == .statements and !end.is_transaction_open) {
@@ -266,7 +285,7 @@ fn without_body(body: []const u8, received: Received) ?Received {
 }
 
 /// PREPARE TRANSACTION leaves the commit to a later command, so it is no commit either.
-fn command_of(tag: []const u8) progress_module.Command {
+pub fn command_of(tag: []const u8) progress_module.Command {
     if (tag.len == 0) return .other;
     return switch (tag[0]) {
         'C' => if (std.mem.eql(u8, tag, "COMMIT")) .commit else .other,
@@ -323,27 +342,24 @@ fn columns_expected(self: *const Connection) usize {
     return description.columns.len;
 }
 
-/// The rows that have arrived whole, from the one at the start of the input on. A message that is no row waits for the
-/// next call. What the rows hold is checked when the program takes them.
+/// The rows that have arrived whole, from the one at the start of the input on.
 fn collect_rows(self: *Connection) ?*const Event {
     const messages = self.input.messages();
-    const body_bytes_max = self.input.body_bytes_max();
-    var rest = messages;
-    // Each pass takes a byte at least.
-    for (0..messages.len) |_| {
-        rest = rest[wire.row.whole_len(rest, body_bytes_max) orelse break ..];
-    }
-    const len = messages.len - rest.len;
+    const len = wire.row.whole_rows_len(messages, self.input.body_bytes_max());
     // The first row has no count of columns.
-    if (len == 0) return violate(self);
-    self.rows_bytes = len;
+    return if (len == 0) violate(self) else give_rows(self, messages[0..len]);
+}
+
+/// Gives the program rows at the start of the input. What they hold is checked when the program takes them.
+pub fn give_rows(self: *Connection, messages: []const u8) *const Event {
+    self.rows_bytes = messages.len;
     const part = self.queue[0].progress.part;
     const is_dynamic = self.queue[0].request.parts[part].statement == .dynamic;
     return self.give(.{ .rows = .{
         .part = part,
         .column_type_ids = if (is_dynamic) self.column_type_ids[0..@min(self.column_count, self.column_type_ids.len)] else &.{},
         .column_count = columns_expected(self),
-        .messages = messages[0..len],
+        .messages = messages,
     } });
 }
 

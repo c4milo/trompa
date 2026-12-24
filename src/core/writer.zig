@@ -32,10 +32,10 @@ pub const Writer = struct {
     /// The next `count` bytes of the buffer, which the caller then writes.
     pub fn reserve(self: *Writer, count: usize) Error![]u8 {
         assert(self.index <= self.buffer.len);
-        const room = self.buffer[self.index..];
-        if (count > room.len) return error.NoSpaceLeft;
+        const free = self.buffer[self.index..];
+        if (count > free.len) return error.NoSpaceLeft;
         self.index += count;
-        return room[0..count];
+        return free[0..count];
     }
 
     pub fn put(self: *Writer, bytes: []const u8) Error!void {
@@ -45,16 +45,16 @@ pub const Writer = struct {
     /// Writes an integer, its most significant byte first.
     pub fn int(self: *Writer, comptime Int: type, number: Int) Error!void {
         const width = @divExact(@bitSizeOf(Int), @bitSizeOf(u8));
-        const room = try self.reserve(width);
-        std.mem.writeInt(Int, room[0..width], number, .big);
+        const field = try self.reserve(width);
+        std.mem.writeInt(Int, field[0..width], number, .big);
     }
 
     /// Writes a text and the zero byte that ends it.
     pub fn string(self: *Writer, text: []const u8) StringError!void {
         if (string_len(text) != null) return error.ZeroByteInText;
-        const room = try self.reserve(text.len + 1);
-        @memcpy(room[0..text.len], text);
-        room[text.len] = constants.string_end;
+        const field = try self.reserve(text.len + 1);
+        @memcpy(field[0..text.len], text);
+        field[text.len] = constants.string_end;
     }
 
     /// Writes a value: its length, then its bytes.
@@ -132,8 +132,8 @@ test "a value has its length before it, and one with no room writes nothing" {
     try writer.value("ab");
     try writer.null_value();
     try testing.expectEqualSlices(u8, expected, writer.written());
-    for (0..expected.len - 4) |room| {
-        var short = Writer.init(buffer[0..room]);
+    for (0..expected.len - 4) |size| {
+        var short = Writer.init(buffer[0..size]);
         try testing.expectError(error.NoSpaceLeft, short.value("ab"));
         try testing.expectEqual(@as(usize, 0), short.written().len);
     }

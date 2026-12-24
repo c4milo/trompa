@@ -88,7 +88,7 @@ pub const Ledger = struct {
     }
 
     /// Whether the program can start `count` more requests.
-    pub fn has_room(self: *const Ledger) bool {
+    pub fn has_space(self: *const Ledger) bool {
         return self.requests_count < self.requests.len;
     }
 
@@ -136,12 +136,17 @@ pub const Ledger = struct {
         return true;
     }
 
+    /// Notes that an event came now.
+    pub fn note(self: *Ledger, event: *const pool_module.Event, now_ns: u64) void {
+        self.trace = std.hash.int(self.trace ^ @intFromEnum(event.handle) ^ now_ns);
+    }
+
     /// Takes an event of the pool. Its slices are still valid.
     pub fn take(self: *Ledger, event: *const pool_module.Event, database: *const sim.Database, now_ns: u64) !void {
         const request = try self.find(event.handle);
         try testing.expectEqual(token_of(request), event.token);
         try log_check.check_span(&event.kind, now_ns);
-        self.trace = std.hash.int(self.trace ^ @intFromEnum(event.handle) ^ now_ns);
+        self.note(event, now_ns);
         switch (event.kind) {
             .rows => |rows| {
                 try testing.expect(request.stops_at_ns > now_ns);
@@ -155,8 +160,8 @@ pub const Ledger = struct {
                     request.rows += 1;
                 } else return error.TooManyRows;
             },
-            // The program takes it before the ledger.
-            .credential_wanted => unreachable,
+            // The program takes them before the ledger.
+            .credential_wanted, .replicating, .change => unreachable,
             .listening => try know(request, database, now_ns),
             .notification => |notification| {
                 const place = try fixtures.place_of(notification.payload);

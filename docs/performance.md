@@ -40,7 +40,8 @@ of its language. A load goes the other way: from values of the language to the t
 ## How it is measured
 
 - **One core for each side.** The program has core 0 alone. The server has the other cores of the same machine, so no
-  network is between them.
+  network is between them. The server listens on one address, `127.0.0.1`. Some libraries would take the IPv6 address of
+  `localhost`, which has a shorter way through the kernel on GitHub's machines.
 - **In turns.** A round runs each library once. So a slow minute of the machine meets all of them. The charts show the
   median of the rounds, and a thin line from the lowest one to the highest one.
 - **On three machines.** GitHub's arm64 machines do not all have the same processor, and one can be half as fast as
@@ -51,6 +52,9 @@ of its language. A load goes the other way: from values of the language to the t
   a server do. The time of a statement runs from the instant at which it was due. So a program that falls behind pays
   for the wait. The rate goes up until one library has a 99th percentile of 10 ms or more. The chart shows the last
   rate that every library held.
+- **A histogram of each library.** The chart of the latency shows all answers of all runs, in 20 bins for each power of ten.
+  The height of a bin is on a scale of logarithms: a fifth of the height less is ten times fewer answers. On a plain scale,
+  nearly all answers are in two or three bins, and the slow ones are too few to see.
 - **The same choice of a connection.** PostgreSQL has a process for each connection. A process that worked a moment ago
   answers faster, because its data is still in the caches of the processor. So each program gives a request to a
   connection that was busy a short time ago, and not to each one in turns. trompa and Postgres.js have pools that choose
@@ -134,10 +138,38 @@ on a cloud x86-64 machine:
 
 | Work | Time | Instructions |
 | --- | --- | --- |
-| A statement with one row of four columns | 0.45 µs | 7,579 |
-| A statement with 100 rows | 2.6 µs | 41,289 |
-| A transaction of two statements | 1.4 µs | 22,797 |
-| A load of 500 rows of five columns | 6.5 µs | 159,771 |
+| A statement with one row of four columns | 0.29 µs | 5,445 |
+| A statement with 100 rows | 1.1 µs | 22,606 |
+| A transaction of two statements | 1.2 µs | 21,471 |
+| A load of 500 rows of five columns | 6.7 µs | 153,939 |
 
 `zig build bench` measures them on your machine. CI fails when a count of instructions moves by 2%.
 [Section 12 of the design](design.md#12-named-limits-and-memory) has the whole table.
+
+## One query
+
+The kernel and the server need most of the time of one query, so the libraries are close to each other there. Two things
+make a difference:
+
+- **The amount of code.** At a low rate, the processor runs other programs between two queries. The code of the library is
+  then no longer in its fastest cache, and each 64 bytes of code take time to come back.
+- **The way to wait.** A program on an event loop waits for all its connections at once. A thread that waits for one
+  connection alone gets its answer with fewer steps.
+
+This is what each program of the comparison runs for one query with one row, its event loop included. The queries came one
+at a time. Valgrind counted them on x86-64:
+
+| Program | Instructions | Code |
+| --- | --- | --- |
+| trompa | 7,698 | 35 KiB |
+| trompa 0.2.0 | 12,725 | 45 KiB |
+| libpq | 7,848 | 18 KiB |
+| pg.zig | 2,117 | 9 KiB |
+
+trompa's code covers what the program of pg.zig leaves to a thread for each connection: the loop, the deadlines, the
+cancels and the claim about each outcome. To keep it short, a plain query has a way of its own
+([the design](design.md#the-short-way-of-a-plain-request) says how), and a turn of the pool runs no code for work that
+is not there.
+
+So pg.zig answers one query a little sooner when a program has little to do. When it has much to do, its threads cost more
+CPU time than one loop does. The charts show both.

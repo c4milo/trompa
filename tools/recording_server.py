@@ -118,8 +118,8 @@ def zig_string(data):
 
 
 @contextlib.contextmanager
-def server(programs):
-    """Starts a server with the programs of the directory `programs`, and gives its port."""
+def server(programs, *settings):
+    """Starts a server with the programs of the directory `programs` and these settings, and gives its port."""
     with tempfile.TemporaryDirectory() as directory:
         data = os.path.join(directory, "data")
         run = lambda *command: subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=sys.stderr)
@@ -133,7 +133,7 @@ def server(programs):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
-        options = f"-p {port} -c listen_addresses=127.0.0.1 -c unix_socket_directories= -c ssl=on -c fsync=off"
+        options = f"-p {port} -c listen_addresses=127.0.0.1 -c unix_socket_directories= -c ssl=on -c fsync=off" + "".join(f" -c {setting}" for setting in settings)
         control = os.path.join(programs, "pg_ctl")
         run(control, "-D", data, "-w", "-l", os.path.join(directory, "log"), "-o", options, "start")
         try:

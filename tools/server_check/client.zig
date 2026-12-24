@@ -86,6 +86,11 @@ pub fn ClientOf(comptime pool_options: trompa.PoolOptions) type {
             _ = try self.expect_done(try self.submit_sql(sql), .committed);
         }
 
+        /// The same for statements that run together, as those of a file.
+        pub fn execute_script(self: *Self, sql: []const u8) !void {
+            _ = try self.expect_done(try self.inner.submit_script(sql, options), .committed);
+        }
+
         /// One round of the loop.
         fn tick(self: *Self) !void {
             return run_once(self);
@@ -188,7 +193,7 @@ fn find_end(client: anytype, handle: trompa.Handle) !End {
         if (event.handle != handle) return error.OtherRequest;
         switch (event.kind) {
             .rows => {},
-            .copy_writable, .copy_data, .listening, .notification, .credential_wanted => return error.UnexpectedEvent,
+            .copy_writable, .copy_data, .listening, .notification, .credential_wanted, .replicating, .change => return error.UnexpectedEvent,
             .done => |done| return .{ .done = done },
             .failed => |failure| return .{ .failed = failure },
         }
@@ -206,7 +211,7 @@ fn read_row(comptime S: type, client: anytype, handle: trompa.Handle) !Answer(S)
             const done = try client.expect_done(handle, .committed);
             return .{ .value = row.value, .server = done.span.server.? };
         },
-        .done, .copy_writable, .copy_data, .listening, .notification, .credential_wanted => return error.NoRow,
+        .done, .copy_writable, .copy_data, .listening, .notification, .credential_wanted, .replicating, .change => return error.NoRow,
         .failed => |failure| print_failure(&failure),
     }
     return error.UnexpectedEnd;

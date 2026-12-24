@@ -61,6 +61,20 @@ pub const ListenOptions = struct {
     token: u64 = 0,
 };
 
+pub const ReplicateOptions = struct {
+    /// The slot, which `pg_create_logical_replication_slot` made with the plugin `pgoutput`.
+    slot: []const u8,
+    /// The publication, which `CREATE PUBLICATION` made before the slot. Its tables are those of `Options.replicated`.
+    publication: []const u8,
+    /// The position of the last commit that the program stored. Null for a program that has stored none.
+    after: ?Position = null,
+    /// Whether to go on when the server sets no limit to the log that a slot keeps. Then its disk can fill up while the
+    /// program is away.
+    accept_unlimited_log: bool = false,
+    /// The caller's own value, which each event of the replication carries.
+    token: u64 = 0,
+};
+
 pub const BeginOptions = struct {
     /// When it passes, the pool rolls the transaction back.
     deadline_ns: u64,
@@ -112,6 +126,11 @@ pub const Event = struct {
         listening,
         /// A NOTIFY on the channel.
         notification: *connection.Notification,
+        /// The changes of the replication come from now on. It comes again after each reconnect, and then the program drops
+        /// each change that it has not stored, because the server sends that one again.
+        replicating,
+        /// One change of a table, or the start or the end of its transaction.
+        change: *const connection.Change,
         done: Done,
         failed: Failure,
         /// The pool needs a password or a token to log in, and the program answers with `set_password` or `set_token`
@@ -160,6 +179,8 @@ pub const Failure = struct {
     outcome: core.Outcome,
     /// What the server said, when `cause` is `server` or `transaction_aborted`.
     server: ?*const ServerError,
+    /// The table that ended a replication, with its schema: one that the program did not list, or one of another form.
+    table: ?[]const u8 = null,
     span: *const Span,
 };
 
@@ -197,6 +218,19 @@ pub const ListenError = error{
     InvalidChannel,
     /// Another request listens to the channel, or has not had its final event.
     AlreadyListening,
+    /// The pool is closed.
+    Closed,
+};
+
+pub const ReplicateError = error{
+    /// Each slot for a request is in use. A replication has one for as long as it goes on.
+    QueueFull,
+    /// PostgreSQL's names of slots have from 1 to 63 bytes, each of them a small letter, a digit or `_`.
+    InvalidSlot,
+    /// The name is empty, longer than 63 bytes, not UTF-8, or it holds a zero byte.
+    InvalidPublication,
+    /// The pool has a replication, or the program has not taken the final event of the last one.
+    AlreadyReplicating,
     /// The pool is closed.
     Closed,
 };

@@ -50,6 +50,11 @@ pub const ConnectionSet = struct {
         return .{ .words = .{ self.words[0] & other.words[0], self.words[1] & other.words[1] } };
     }
 
+    /// Those that are not in the other one.
+    pub fn without(self: ConnectionSet, other: ConnectionSet) ConnectionSet {
+        return .{ .words = .{ self.words[0] & ~other.words[0], self.words[1] & ~other.words[1] } };
+    }
+
     pub fn is_empty(self: *const ConnectionSet) bool {
         return self.words[0] | self.words[1] == 0;
     }
@@ -97,6 +102,7 @@ test "two sets meet" {
     const high: ConnectionSet = .range(64, limits.sockets_max);
     try testing.expectEqual(ConnectionSet.range(64, 65), low.in(high));
     try testing.expectEqual(ConnectionSet.range(0, limits.sockets_max), low.with(high));
+    try testing.expectEqual(ConnectionSet.range(0, 64), low.without(high));
     try testing.expect(ConnectionSet.range(7, 7).is_empty());
     var rest = low;
     rest.remove(64);

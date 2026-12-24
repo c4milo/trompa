@@ -244,8 +244,8 @@ fn expect_written(numeric: Numeric, bytes: []const u8) !void {
     try numeric.write(&writer);
     var reader = core.Reader.init(writer.written());
     try testing.expectEqualSlices(u8, bytes, (try reader.value()).?);
-    for (0..written_bytes) |room| {
-        var short = core.Writer.init(buffer[0..room]);
+    for (0..written_bytes) |size| {
+        var short = core.Writer.init(buffer[0..size]);
         try testing.expectError(error.NoSpaceLeft, numeric.write(&short));
         try testing.expectEqual(@as(usize, 0), short.index);
     }

@@ -9,6 +9,7 @@ const constants = @import("constants.zig");
 const limits = @import("limits.zig");
 const log_check = @import("log_check.zig");
 const Network = @import("network.zig").Network;
+const replication_fixtures = @import("connection_test").replication_fixtures;
 const Event = pool_module.Event;
 const Handle = pool_module.Handle;
 const RequestOptions = pool_module.RequestOptions;
@@ -44,6 +45,17 @@ pub const Record = struct {
     news: [limits.news_max]News = undefined,
     news_count: usize = 0,
 
+    /// What a program has of a replication, and the count of the `replicating` events. The program confirms each commit that
+    /// it has stored, or none.
+    program: replication_fixtures.Program = .{},
+    stored: ?pool_module.Position = null,
+    confirms: bool = true,
+    replicating_count: usize = 0,
+    /// What ended the last request that failed.
+    failure_code: ?core.SqlState = null,
+    table: [limits.table_name_bytes_max]u8 = undefined,
+    table_len: usize = 0,
+
     /// The `credential_wanted` events, and when the last one came.
     asks: usize = 0,
     asked_at_ns: u64 = 0,
@@ -63,13 +75,7 @@ pub const Record = struct {
         const final = &self.finals[self.finals_count];
         switch (event.kind) {
             .rows => |rows| return self.count_rows(rows),
-            .copy_data => |reader| {
-                for (0..limits.event_rows_max) |_| {
-                    _ = reader.next() orelse return;
-                    self.rows_count += 1;
-                }
-                return error.TooManyRows;
-            },
+            .copy_data => |reader| return self.count_lines(reader),
             .copy_writable => |writer| {
                 self.writable_count += 1;
                 return if (self.give) |give| give(self, writer);
@@ -81,6 +87,14 @@ pub const Record = struct {
                 return;
             },
             .listening => return self.keep_news(event, null),
+            .replicating => {
+                self.replicating_count += 1;
+                return self.program.start_session();
+            },
+            .change => |change| {
+                self.stored = try self.program.take(change);
+                return;
+            },
             .notification => |notification| {
                 try testing.expectEqual(fixtures.other_session, notification.process_id);
                 return self.keep_news(event, try fixtures.place_of(notification.payload));
@@ -95,11 +109,16 @@ pub const Record = struct {
             .failed => |*failed| {
                 final.* = .{ .handle = event.handle, .cause = failed.cause, .outcome = failed.outcome };
                 self.keep_server(failed.span);
-                if (failed.server) |server| self.keep_constraint(server.constraint orelse "");
+                self.keep_failure(failed);
             },
         }
         self.ended_at_ns = now_ns;
         self.finals_count += 1;
+    }
+
+    fn take_confirmable(self: *Record) ?pool_module.Position {
+        defer self.stored = null;
+        return if (self.confirms) self.stored else null;
     }
 
     fn keep_server(self: *Record, span: *const pool_module.Span) void {
@@ -124,9 +143,23 @@ pub const Record = struct {
         return error.TooManyRows;
     }
 
-    fn keep_constraint(self: *Record, name: []const u8) void {
-        self.constraint_len = name.len;
-        @memcpy(self.constraint[0..name.len], name);
+    fn count_lines(self: *Record, reader: *pool_module.CopyReader) !void {
+        for (0..limits.event_rows_max) |_| {
+            _ = reader.next() orelse return;
+            self.rows_count += 1;
+        }
+        return error.TooManyRows;
+    }
+
+    fn keep_failure(self: *Record, failed: *const pool_module.Failure) void {
+        self.failure_code = if (failed.server) |server| server.sqlstate else null;
+        const table = failed.table orelse "";
+        self.table_len = table.len;
+        @memcpy(self.table[0..table.len], table);
+        const server = failed.server orelse return;
+        const constraint = server.constraint orelse "";
+        self.constraint_len = constraint.len;
+        @memcpy(self.constraint[0..constraint.len], constraint);
     }
 
     fn print(self: *const Record) void {
@@ -271,6 +304,7 @@ fn take_all(bench: anytype) !bool {
         had_event = true;
         try log_check.check_span(&event.kind, bench.network.now_ns);
         try bench.record.keep(&event, bench.network.now_ns);
+        if (bench.record.take_confirmable()) |position| try bench.pool.confirm(event.handle, position);
     } else return error.TooManyEvents;
     try bench.log.take_all(&bench.pool, bench.network.now_ns);
     return had_event;
@@ -291,5 +325,5 @@ fn finish_bench(bench: anytype, open: usize) !void {
     var held: usize = 0;
     for (&pool.internal.requests) |*slot| held += @intFromBool(slot.phase != .free);
     try testing.expectEqual(open, held);
-    for (&pool.internal.is_room_used) |is_used| try testing.expect(!is_used);
+    for (&pool.internal.is_handshake_used) |is_used| try testing.expect(!is_used);
 }

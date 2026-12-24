@@ -20,7 +20,7 @@ pub fn build(b: *std.Build) void {
 
     // A program that has a rotor of its own gives it to trompa.
     if (b.option(bool, "own-rotor", "Use the rotor of this project") orelse false) {
-        const rotor = b.lazyDependency("rotor", .{ .target = target, .release = optimize != .Debug }) orelse return;
+        const rotor = b.dependency("rotor", .{ .target = target, .release = optimize != .Debug });
         @import("trompa").use_rotor(trompa.module("trompa_rotor"), rotor.module("rotor"));
         exe.root_module.addImport("rotor", rotor.module("rotor"));
     }

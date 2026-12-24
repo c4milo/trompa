@@ -33,3 +33,8 @@ pub const iterations_min_default: u32 = 4096;
 
 /// About 0.1 s of work for one login. A server that asks for more could keep the program busy.
 pub const iterations_max_default: u32 = 100_000;
+
+/// The start of the text that PostgreSQL stores for a password, and the salt that its server draws for one
+/// (scram-common.c, `scram_build_secret`, and scram-common.h, `SCRAM_DEFAULT_SALT_LEN`).
+pub const stored_scheme: []const u8 = "SCRAM-SHA-256$";
+pub const stored_salt_bytes: usize = 16;

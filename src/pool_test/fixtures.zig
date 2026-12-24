@@ -5,6 +5,7 @@ const pool = @import("pool");
 const sim = @import("sim");
 const value = @import("value");
 const copy_fixtures = @import("copy_fixtures.zig");
+const replication_fixtures = @import("connection_test").replication_fixtures;
 const Answer = sim.Answer;
 const Statement = value.Statement;
 
@@ -119,15 +120,22 @@ const position_answer: Answer = .{
 
 /// The same script, but no server tells its place before `slow_ns`, which is longer than a probe can take.
 pub const answers_with_slow_position = answers_with_position_after(slow_ns);
+/// The same, and the insert of the number 1 needs `late_ns`.
+pub const answers_with_late_insert = delayed(answers_with_slow_position, Insert.description.sql, late_ns);
 /// The same script, and each server needs `late_ns` to tell its place, which a probe allows.
 pub const answers_with_late_position = answers_with_position_after(late_ns);
 const late_ns: u64 = second_ns / 4;
 
 fn answers_with_position_after(comptime delay_ns: u64) []const Answer {
+    return delayed(answers, position_answer.sql, delay_ns);
+}
+
+fn delayed(comptime script: []const Answer, comptime sql: []const u8, comptime delay_ns: u64) []const Answer {
     comptime {
-        var found: [answers.len]Answer = undefined;
-        @memcpy(&found, answers);
-        for (&found) |*answer| if (std.mem.eql(u8, answer.sql, position_answer.sql)) {
+        @setEvalBranchQuota(script.len * sql.len * 2);
+        var found: [script.len]Answer = undefined;
+        @memcpy(&found, script);
+        for (&found) |*answer| if (std.mem.eql(u8, answer.sql, sql)) {
             answer.delay_ns = delay_ns;
         };
         const list = found;
@@ -146,9 +154,17 @@ pub const answers: []const Answer = list: {
         position_answer,
         .{ .sql = "BEGIN ISOLATION LEVEL SERIALIZABLE", .failure = .{ .stage = .execute, .report = .{ .code = "0A000", .message = "cannot use serializable mode in a hot standby" } } },
         .{ .sql = "INSERT read only", .failure = .{ .stage = .execute, .report = .{ .code = "25006", .message = "cannot execute INSERT in a read-only transaction" } } },
+        .{ .sql = session_sql, .tag = "NOTIFY", .notifies = .{ .channel = "started" } },
+        .{ .sql = quiet_session_sql, .tag = "LOAD" },
+        .{ .sql = failing_session_sql, .failure = .{ .stage = .execute, .report = .{ .code = "58P01", .message = "could not access file" } } },
     };
     break :list &list;
 };
+
+/// What each session runs at its start. The database counts how often it ran.
+pub const session_sql = "NOTIFY started";
+pub const failing_session_sql = "LOAD 'nothing'";
+pub const quiet_session_sql = "LOAD 'auto_explain'";
 
 pub const endpoints = [_]pool.Endpoint{ .{ .host = .{ .name = "db0" } }, .{ .host = .{ .name = "db1" } }, .{ .host = .{ .name = "db2" } } };
 
@@ -205,6 +221,20 @@ pub const listening: pool.Options = .{
     .handshakes = 1,
 };
 
+/// A pool that replicates. It listens too, so that each connection which takes no request has its place.
+pub const replicating: pool.Options = .{
+    .statements = statements,
+    .connections = 1,
+    .listener = true,
+    .replicated = &.{ replication_fixtures.Items, replication_fixtures.Tags },
+    .requests = 6,
+    .request_bytes = 256,
+    .message_bytes = pool.limits.notification_bytes_max,
+    .output_bytes = 8192,
+    .token_bytes = token_bytes,
+    .handshakes = 1,
+};
+
 /// The channels of the tests. The second one needs its quotes.
 pub const channels = [_][]const u8{ "changes", "Jobs \"new\"", "third" };
 
@@ -229,6 +259,7 @@ pub const other_session: u32 = 99;
 pub const random: pool.Options = .{
     .statements = statements,
     .listener = true,
+    .replicated = &.{ replication_fixtures.Items, replication_fixtures.Tags },
     .connections = 3,
     .requests = 12,
     .request_bytes = 256,

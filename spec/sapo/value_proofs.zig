@@ -26,9 +26,13 @@ fn lies_in(part: []const u8, whole: []const u8) bool {
 // The loop over the count of elements that the server chose. Its invariant is that the reader is in its
 // bytes. The pass that lowers `left` shows that the loop ends.
 
+fn is_end_of(rest: []const u8, bytes: []const u8) bool {
+    return rest.len <= bytes.len and rest.ptr == bytes[bytes.len - rest.len ..].ptr;
+}
+
 fn elements_hold(reader: core.Reader, left: u32, elements: []const u8) bool {
     _ = left;
-    return reader.bytes.ptr == elements.ptr and reader.bytes.len == elements.len and reader.index <= elements.len;
+    return is_end_of(reader.left, elements);
 }
 
 fn elements_fall(reader: core.Reader, left: u32, elements: []const u8) u32 {
@@ -133,15 +137,16 @@ pub fn proof_an_address_reads_from_any_bytes() void {
 // down by four decimal digits for each two bytes. So `place` cannot overflow.
 
 fn digits_hold(reader: core.Reader, place: i32, digits: []const u8, weight: i16, scale: u16) bool {
-    if (reader.bytes.ptr != digits.ptr or reader.bytes.len != digits.len) return false;
-    if (reader.index > digits.len or reader.index % value.constants.numeric_digit_bytes != 0) return false;
-    const passes: i32 = @intCast(reader.index / value.constants.numeric_digit_bytes);
+    if (!is_end_of(reader.left, digits)) return false;
+    const taken = digits.len - reader.left.len;
+    if (taken % value.constants.numeric_digit_bytes != 0) return false;
+    const passes: i32 = @intCast(taken / value.constants.numeric_digit_bytes);
     return place == (@as(i32, weight) - passes) * value.constants.numeric_decimals + scale;
 }
 
 fn digits_fall(reader: core.Reader, place: i32, digits: []const u8, weight: i16, scale: u16) usize {
-    _ = .{ place, weight, scale };
-    return digits.len - reader.index;
+    _ = .{ place, digits, weight, scale };
+    return reader.left.len;
 }
 
 pub const proof_a_number_of_any_count_of_digits_is_read_in_its_value_options: sapo.Options = .{

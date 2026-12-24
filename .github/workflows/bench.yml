@@ -7,7 +7,7 @@ on:
       only:
         description: "The works"
         type: string
-        default: "one many"
+        default: "none"
 
 permissions:
   contents: read
@@ -33,11 +33,7 @@ jobs:
           sudo apt-get install -y -q postgresql-common
           echo 'create_main_cluster = false' | sudo tee /etc/postgresql-common/createcluster.conf
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y -q postgresql-18 pgbouncer
+          sudo apt-get install -y -q postgresql-18 postgresql-server-dev-18 libssl-dev libkrb5-dev pgbouncer
           sudo systemctl stop pgbouncer || true
-      - name: Build
-        run: |
-          git worktree add --detach ../tree "${{ inputs.only }}"
-          cd ../tree && zig build examples
-      - name: Try
-        run: BIN=$PWD/../tree/zig-out/bin bash bench/lab/pooler.sh
+      - run: zig build server-check
+      - run: python3 tools/check_servers.py /usr/lib/postgresql/18/bin

@@ -31,8 +31,24 @@ pub const token_demand_bytes_max: usize = 512;
 /// The bytes of a character of UTF-8 after its first.
 pub const continuation_bytes_max: usize = 3;
 
-/// The most settings of a startup message.
-pub const settings_max: usize = 8;
+/// The most settings that a program gives to its sessions.
+pub const session_settings_max: usize = 16;
+
+/// The most settings of a startup message: those of the program, and the user, the database, the options, the encoding, the
+/// name of the application, the timeout and the kind of a replication.
+pub const settings_max: usize = session_settings_max + 7;
 
 /// The digits of a timeout in milliseconds, which is a `u32`.
 pub const timeout_digits_max: usize = 10;
+
+/// The longest name of a slot, of a publication, of a schema or of a table: NAMEDATALEN of PostgreSQL, less the zero byte.
+pub const name_bytes_max: usize = 63;
+
+/// The longest command that starts a replication. A name can have a second byte for each of its own.
+pub const replication_command_bytes_max: usize = 1024;
+
+/// A name with its schema.
+pub const table_name_bytes_max: usize = 2 * name_bytes_max + 1;
+
+/// The longest text of a position, which has two halves of eight digits. A timeline is shorter.
+pub const position_digits_max: usize = 17;

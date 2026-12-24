@@ -33,3 +33,11 @@ pub const short_answers_min: u8 = 4;
 
 /// The events of the loop that `wait` takes in one tick. More wait for the next one.
 pub const events_per_tick_max: usize = 64;
+
+/// The longest name of a table of versions. PostgreSQL cuts a name after 63 bytes (NAMEDATALEN of pg_config_manual.h), and
+/// the name of the key has `_pkey` more.
+pub const schema_table_bytes_max: usize = 58;
+
+/// The tokens under this are of the program's own requests, on a client that has polled queries. The token of a polled
+/// query is an address, and no program has memory in the first page.
+pub const own_tokens_max: u64 = 4096;

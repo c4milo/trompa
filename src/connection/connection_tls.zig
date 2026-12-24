@@ -3,6 +3,8 @@ const assert = @import("std").debug.assert;
 const tls = @import("tls");
 const wire = @import("wire");
 const connection_module = @import("connection.zig");
+const limits = @import("limits.zig");
+const connection_replication = @import("connection_replication.zig");
 const send = @import("connection_send.zig");
 const Connection = connection_module.Connection;
 
@@ -12,6 +14,7 @@ pub fn begin(self: *Connection, session: *tls.Session, startup_bytes: usize) err
     assert(self.input.buffer.len > tls.limits.record_bytes_max + wire.constants.header_bytes);
     const least = @max(tls.sealed_bytes_max(startup_bytes), wire.constants.tls_request_bytes + tls.limits.flight_bytes_max);
     if (self.output.buffer.len < least) return error.NoSpaceLeft;
+    assert(self.replication == null or self.output.buffer.len >= tls.sealed_bytes_max(limits.replication_command_bytes_max));
     self.session = session;
     if (session.start == .direct) return start_handshake(self);
     var writer = self.output.writer().?;
@@ -42,10 +45,10 @@ fn start_handshake(self: *Connection) void {
 /// Takes the records that have come. The startup message goes out with the client's last ones.
 pub fn shake_hands(self: *Connection) void {
     const session = self.session.?;
-    // The answer to the server needs room, which comes with `sent`.
-    const room = self.output.record_room();
-    if (room.len >= tls.limits.flight_bytes_max) {
-        const progress = session.shake_hands(self.input.records(), room) catch return self.close(.tls);
+    // The answer to the server needs space, which comes with `sent`.
+    const space = self.output.record_space();
+    if (space.len >= tls.limits.flight_bytes_max) {
+        const progress = session.shake_hands(self.input.records(), space) catch return self.close(.tls);
         self.input.take_record(progress.taken, "");
         self.output.keep_records(progress.written);
         if (session.is_connected()) return start_session(self, session);
@@ -85,9 +88,9 @@ pub fn end(self: *Connection, says_terminate: bool) []const u8 {
     if (is_clear and says_terminate) write_terminate(self);
     const last = if (self.session) |session| session.end() else "";
     if (!is_clear) return "";
-    const room = self.output.record_room();
-    if (last.len <= room.len) {
-        @memcpy(room[0..last.len], last);
+    const space = self.output.record_space();
+    if (last.len <= space.len) {
+        @memcpy(space[0..last.len], last);
         self.output.keep_records(last.len);
     }
     return self.output.buffer[self.output.start..self.output.end];
@@ -95,6 +98,7 @@ pub fn end(self: *Connection, says_terminate: bool) []const u8 {
 
 fn write_terminate(self: *Connection) void {
     var writer = self.output.writer() orelse return;
+    if (self.replication) |replication| connection_replication.write_last_status(self, replication, &writer) catch return;
     wire.client.terminate(&writer) catch return;
     self.output.keep(&writer);
     _ = self.output.give() catch self.output.drop_waiting();

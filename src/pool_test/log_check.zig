@@ -49,6 +49,10 @@ pub const LogCheck = struct {
                 self.refused_logins += @intFromBool(is_refusal(entry));
             },
             .cancel_sent, .cancel_failed => try testing.expectEqual(session.*.?, entry.process_id),
+            .replication_late => |*late| {
+                try testing.expectEqual(session.*.?, entry.process_id);
+                try testing.expect(late.kept_bytes > late.limit_bytes / pool_module.constants.replication_late_divisor);
+            },
             .notice => {
                 if (session.*) |process_id| try testing.expectEqual(process_id, entry.process_id);
                 // The pool sent the end of a transaction that it did not begin.
@@ -91,7 +95,9 @@ pub fn check_span(kind: *const pool_module.Event.Kind, now_ns: u64) !void {
         .failed => |*failed| {
             // The server said nothing of a request that it never saw.
             if (span.sent_ns == null) try testing.expectEqual(.not_committed, failed.outcome);
-            if (failed.server != null) try testing.expect(span.answered_ns != null);
+            // A server that refuses the login of a replication never heard of it.
+            const is_heard = span.sent_ns != null or !std.mem.eql(u8, span.sql, "START_REPLICATION");
+            if (failed.server != null and is_heard) try testing.expect(span.answered_ns != null);
             try testing.expectEqual(0, span.rows);
         },
         else => unreachable,

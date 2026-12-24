@@ -280,6 +280,50 @@ test "a row that nobody gets must be right too" {
     }
 }
 
+test "an answer to a statement that has an unusual end says what is true" {
+    const start = wire.fixtures.bind_complete;
+    const selected = "C\x00\x00\x00\x0dSELECT 0\x00";
+    const idle = "Z\x00\x00\x00\x05I";
+    const Expected = struct { bytes: []const u8, cause: ?core.Cause, outcome: core.Outcome };
+    for ([_]Expected{
+        .{ .bytes = start ++ selected ++ idle, .cause = null, .outcome = .committed },
+        // The SQL of the program can have ended another transaction than its own.
+        .{ .bytes = start ++ "C\x00\x00\x00\x0dROLLBACK\x00" ++ idle, .cause = null, .outcome = .unknown },
+        .{ .bytes = start ++ selected ++ "Z\x00\x00\x00\x05T", .cause = .transaction_left_open, .outcome = .not_committed },
+        .{ .bytes = start ++ selected ++ "Z\x00\x00\x00\x05E", .cause = .transaction_left_open, .outcome = .not_committed },
+        .{ .bytes = "2\x00\x00\x00\x05I" ++ selected ++ idle, .cause = .protocol, .outcome = .unknown },
+        .{ .bytes = start ++ start ++ selected ++ idle, .cause = .protocol, .outcome = .unknown },
+        .{ .bytes = start ++ idle, .cause = .protocol, .outcome = .unknown },
+        .{ .bytes = start ++ selected ++ selected ++ idle, .cause = .protocol, .outcome = .unknown },
+    }, 0..) |expected, index| {
+        errdefer std.debug.print("answer {d}\n", .{index});
+        var link: Link = undefined;
+        try link.run_requests(find("a statement, at its first use and at its second"), &.{});
+        ask_again(&link.connection, &link.scenario.requests[0], expected.bytes);
+        const ended = link.connection.next().?.ended;
+        try testing.expectEqual(expected.cause, ended.cause);
+        try testing.expectEqual(expected.outcome, ended.outcome);
+    }
+}
+
+test "what is in a row that is too long is no message, whatever it looks like" {
+    const like_an_end = "C\x00\x00\x00\x0dSELECT 7\x00";
+    const value_bytes = 64 * like_an_end.len;
+    const row_start = comptime "D" ++ std.mem.toBytes(std.mem.nativeToBig(i32, 10 + value_bytes)) ++ "\x00\x01" ++
+        std.mem.toBytes(std.mem.nativeToBig(i32, value_bytes));
+    var link: Link = undefined;
+    try link.run_requests(find("a row that is too long"), &.{});
+    ask_again(&link.connection, &link.scenario.requests[0], wire.fixtures.bind_complete ++ row_start);
+    for (0..value_bytes / like_an_end.len) |_| {
+        try testing.expectEqual(null, link.connection.next());
+        give(&link.connection, like_an_end);
+    }
+    try testing.expectEqual(null, link.connection.next());
+    give(&link.connection, "C\x00\x00\x00\x0dSELECT 1\x00Z\x00\x00\x00\x05I");
+    const ended = link.connection.next().?.ended;
+    try testing.expect(ended.cause == .row_too_large and ended.outcome == .committed and ended.rows == 1);
+}
+
 /// A row of one column whose value ends behind the row.
 const bad_row = "D\x00\x00\x00\x0b\x00\x01\x00\x00\x00\x02a";
 

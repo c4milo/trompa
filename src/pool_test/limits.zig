@@ -27,8 +27,9 @@ pub const cancel_ns_max: u64 = 5_000_000_000;
 
 pub const servers_max: usize = 3;
 
-/// The longest name that a test keeps.
+/// The longest name that a test keeps, and the longest one of a table with its schema.
 pub const name_bytes_max: usize = 64;
+pub const table_name_bytes_max: usize = @import("connection").limits.table_name_bytes_max;
 
 /// The rounds in which a connection starts, on a network that works.
 pub const opening_steps_max: usize = 12;
@@ -57,3 +58,9 @@ pub const news_max: usize = 16;
 
 /// The entries of a log that a check keeps for the test that asks for them.
 pub const log_entries_max: usize = 16;
+
+/// What another database writes to the log at one time.
+pub const grown_bytes_max: usize = 1000;
+
+/// The steps of a network in which a replica says its position, with as many again.
+pub const position_steps_max: usize = 40;

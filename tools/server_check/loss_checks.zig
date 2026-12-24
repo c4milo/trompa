@@ -13,7 +13,7 @@ const search_ns: u64 = 60 * std.time.ns_per_s;
 const tries_max: usize = 1000;
 
 /// Kill the server, and start it again without a standby to wait for.
-const restart_order = "restart\n";
+pub const restart_order = "restart\n";
 /// Kill the primary, and make the standby the new one.
 const promote_order = "promote\n";
 
@@ -22,7 +22,7 @@ pub fn give_order(io: std.Io, order: []const u8) !void {
 }
 
 /// Waits until a session of the server waits for what `event` names.
-fn wait_for_session(client: *Client, event: []const u8) !void {
+pub fn wait_for_session(client: *Client, event: []const u8) !void {
     for (0..tries_max) |_| {
         if (try client.read(statements.IsWaiting, .{ .event = event })) return;
     }
@@ -90,7 +90,7 @@ pub fn value_of(client: anytype, comptime S: type, handle: trompa.Handle) !?@Fie
             },
             .done => return value,
             .failed => return null,
-            .copy_writable, .copy_data, .listening, .notification, .credential_wanted => return error.UnexpectedEvent,
+            .copy_writable, .copy_data, .listening, .notification, .credential_wanted, .replicating, .change => return error.UnexpectedEvent,
         }
     }
     return error.Stuck;

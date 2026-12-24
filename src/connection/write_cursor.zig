@@ -40,6 +40,9 @@ pub const WriteCursor = struct {
     /// Whether a commit must roll back, because a statement of its transaction did not run.
     rolls_back: bool = false,
 
+    /// That of a request which is one statement, once it is whole.
+    pub const at_end: WriteCursor = .{ .next = .end, .part = 1, .unprepared = .initEmpty() };
+
     pub fn init(request: *const Request, unprepared: Parts, rolls_back: bool) WriteCursor {
         assert(!rolls_back or request.kind == .commit);
         const after_begin = first_after_begin(request, unprepared);
@@ -172,6 +175,12 @@ fn write_part(writer: *Writer, part: *const request_module.Part) Error!void {
     try wire.client.execute(writer);
 }
 
+/// Writes all that a request of one prepared statement needs. After an error, the caller drops the writer.
+pub fn write_alone(writer: *Writer, part: *const request_module.Part) Error!void {
+    try write_bind(writer, names[part.statement.declared], &part.parameters);
+    try wire.client.execute_and_sync(writer);
+}
+
 /// BEGIN goes through the extended protocol. After an error there, the server drops the statements that
 /// follow. In a query of its own, BEGIN could fail and the statements would then commit one by one.
 fn write_begin(writer: *Writer, sql: []const u8) Error!void {
@@ -250,14 +259,14 @@ const tested: Request = .{
     },
 };
 
-/// Writes `tested` into outputs of `room` bytes, one after the other, and returns all that they held.
-fn write_in_pieces(whole: []u8, room: usize) ![]const u8 {
+/// Writes `tested` into outputs of `size` bytes, one after the other, and returns all that they held.
+fn write_in_pieces(whole: []u8, size: usize) ![]const u8 {
     var unprepared: Parts = .empty;
     unprepared.set(1);
     var cursor: WriteCursor = .init(&tested, unprepared, false);
     var written: usize = 0;
     for (0..limits.write_steps_max) |_| {
-        var writer = Writer.init(whole[written..][0..room]);
+        var writer = Writer.init(whole[written..][0..size]);
         cursor.write(&writer, &tested, &tested_statements, false) catch try testing.expect(writer.index > 0);
         written += writer.index;
         if (cursor.is_whole()) return whole[0..written];
@@ -280,8 +289,8 @@ test "a request is the same however little the output holds, and the server desc
     try testing.expectEqualStrings("PBE" ++ "CPD" ++ "S" ++ "BE" ++ "BE" ++ "PDBE" ++ "S", tags[0..count]);
     // The longest step is the last statement.
     const longest = 61;
-    for (longest..expected.len) |room| {
+    for (longest..expected.len) |size| {
         var buffer: [1024]u8 = undefined;
-        try testing.expectEqualSlices(u8, expected, try write_in_pieces(&buffer, room));
+        try testing.expectEqualSlices(u8, expected, try write_in_pieces(&buffer, size));
     }
 }

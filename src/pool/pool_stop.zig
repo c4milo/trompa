@@ -3,7 +3,9 @@ const assert = @import("std").debug.assert;
 const core = @import("core");
 const connect = @import("pool_connect.zig");
 const listen = @import("pool_listen.zig");
+const replicate = @import("pool_replicate.zig");
 const request_slot = @import("request_slot.zig");
+const submit = @import("pool_submit.zig");
 const Index = request_slot.Index;
 const RequestSlot = request_slot.RequestSlot;
 const State = @import("pool_state.zig").State;
@@ -43,7 +45,7 @@ fn expire_requests(state: *State) void {
 fn is_timed(slot: *const RequestSlot) bool {
     return switch (slot.phase) {
         .free, .ended => false,
-        .queued, .sent, .ending, .listening => true,
+        .queued, .sent, .ending, .listening, .replicating => true,
         .open => slot.transaction.loss == null,
     };
 }
@@ -72,6 +74,7 @@ pub fn stop_request(state: *State, index: Index, cause: core.Cause) void {
             listen.stop(state, index, cause);
             drop_rows(state, state.memory.listener.?);
         },
+        .replicating => replicate.stop(state, index, cause),
         .open, .ending => {
             if (slot.connection) |connection| stop_running(state, connection, cause);
             lose_transaction(state, slot, cause);
@@ -102,13 +105,10 @@ pub fn end_waiting(state: *State, owner: *RequestSlot, cause: core.Cause) void {
 pub fn spoil(state: *State, owner: *RequestSlot) void {
     owner.transaction.is_spoiled = true;
     end_waiting(state, owner, .transaction_aborted);
-    if (owner.connection) |index| {
-        // Its end can go out now.
-        _ = state.connections.change(index);
-        return;
-    }
+    if (owner.phase == .ending and submit.is_unheard(owner)) return submit.end_unheard(state, owner);
+    // Its end can go out now.
+    if (owner.connection) |index| _ = state.connections.change(index);
     if (owner.transaction.is_queued) leave_queue(state, owner);
-    if (owner.phase == .ending) state.end_request(RequestSlot.index_of(owner.id), .transaction_aborted, .not_committed);
 }
 
 /// The transaction is over, and the program has not ended it. What the program asks of it from now on fails with
@@ -149,8 +149,8 @@ fn stop_connection(state: *State, index: u8) void {
     if (slot.cancel == .none and slot.running_count > 0 and slot.connection.cancel_key() != null) slot.cancel = .wanted;
 }
 
-/// The program gets no more rows of a request that it stopped.
-fn drop_rows(state: *State, index: u8) void {
+/// The program gets no more events of a request that it stopped, but for the final one.
+pub fn drop_rows(state: *State, index: u8) void {
     const slot = state.connections.change(index);
     if (slot.paused_by) |request| if (state.memory.requests[request].stop != null) {
         slot.paused_by = null;
@@ -167,6 +167,7 @@ pub fn end_all(state: *State) void {
     for (state.memory.requests, 0..) |*slot, index| switch (slot.phase) {
         .free, .ended, .sent, .listening => {},
         .open, .ending => lose_transaction(state, slot, .closed),
+        .replicating => replicate.stop(state, @intCast(index), .closed),
         .queued => if (slot.waits_in == null) {
             leave_queue(state, slot);
             state.end_request(@intCast(index), .closed, .not_committed);

@@ -13,9 +13,8 @@ When a connection dies in the middle of a commit, the commit may or may not have
 of these it knows: `committed`, `not_committed` or `unknown`. It never sends a write again by itself.
 
 > [!NOTE]
-> 0.1.0 is the first release. Until 1.0, a minor version can change the API. This page is about `main`, which also has
-> COPY, LISTEN and NOTIFY, logs and traces, tokens, and replicas. They come with 0.2.0. The
-> [page of 0.1.0](https://github.com/c4milo/trompa/tree/v0.1.0#readme) is about that release.
+> Until 1.0, a minor version can change the API. The [notes of each release](https://github.com/c4milo/trompa/releases)
+> say what your program must change.
 
 The name is Spanish for an elephant's trunk. The elephant is PostgreSQL's animal.
 
@@ -41,7 +40,9 @@ The name is Spanish for an elephant's trunk. The elephant is PostgreSQL's animal
 | Security | TLS 1.3, with trusted authorities or pinned keys. SCRAM-SHA-256 and SCRAM-SHA-256-PLUS. Tokens of OAuth |
 | Queries | Prepared statements, batches in one round trip, transactions, SQL built at run time, and scripts for migrations |
 | Many rows | COPY in both directions: rows as Zig structs into a table, and text or CSV into a table and out of it |
+| Migrations | Your program holds its SQL migrations and applies the missing ones in order. Two copies can start together |
 | Notifications | LISTEN and NOTIFY, on a connection of its own that comes back after a loss |
+| Logical replication | Each committed change of your tables as a typed event, with a guard for the disk of the server |
 | Types | [23 types of PostgreSQL](#types), your own enums, arrays of all these, and NULL |
 | Control | A timeout on each request, cancel, and a flow that waits until you ask for more rows |
 | Pool | A fixed count of connections, with health checks, reconnects and failover to another server |
@@ -89,7 +90,7 @@ It prints the id and the email of each user, and then `2 users`. `docker stop tr
 Add trompa to your `build.zig.zon`:
 
 ```bash
-zig fetch --save git+https://github.com/c4milo/trompa#v0.1.0
+zig fetch --save git+https://github.com/c4milo/trompa#v0.3.0
 ```
 
 Then add its modules to your program in `build.zig`. `target`, `optimize` and `exe` are the names that `zig init`
@@ -156,12 +157,16 @@ The settings can also come from a `postgres://` URL. `anchors` are the certifica
 
 ```zig
 settings.url = try trompa.ConnectionUrl.parse(text, &settings.url_texts);
-const anchors = if (settings.url.is_cleartext) &.{} else try settings.read_anchors(init, settings.url.root_certificates);
+const anchors = if (settings.url.needs_anchors()) try settings.read_anchors(init, settings.url.root_certificates) else &.{};
 settings.config = settings.url.config(anchors);
 ```
 
 trompa checks the server's certificate unless the URL says `sslmode=disable`. It refuses `sslmode=prefer`, which lets
 a client fall back to cleartext.
+
+A server on the same machine can be reached through its Unix socket. Its directory then stands for the host, as in
+`postgres://app@/shop?host=/var/run/postgresql`. PostgreSQL has no TLS there, so trompa uses none. Give it a directory
+that no other user can write to, because nothing else proves which program listens there.
 
 **Submit a request.** The call copies the parameters and returns at once. A request without a `timeout` has 30
 seconds:
@@ -212,6 +217,8 @@ Give each request a `token`, such as the index of its caller. Each event of the 
 | [logs_and_traces.zig](examples/logs_and_traces.zig) | What to give to your log and your tracer |
 | [token_login.zig](examples/token_login.zig) | A login with a token of an identity provider, and a new one when its time is over |
 | [read_from_replica.zig](examples/read_from_replica.zig) | A write on the primary, and a read from a replica that sees it |
+| [follow_changes.zig](examples/follow_changes.zig) | A search index that follows a table |
+| [run_migrations.zig](examples/run_migrations.zig) | Database migrations, before the program does anything else |
 
 ### Many rows at once
 
@@ -285,33 +292,66 @@ trompa writes no log of its own, and it calls none of your functions. It keeps w
 
 The last event of each request has a `span`. It holds the SQL, the server, and four times: when you submitted the
 request, when a connection took it, when the first answer came, and when it ended. So you see whether a slow request
-waited for the server or for a free connection. The times come from a clock that never jumps, so add the difference to
-the time of day:
+waited for the server or for a free connection.
+
+Give these values to the tracer of your program. With `stdx.trace` of [stdx](https://github.com/c4milo/stdx), which
+writes the format of [OpenTelemetry](https://opentelemetry.io), that is one call when the request has ended:
 
 ```zig
-const unix_ns = std.Io.Clock.real.now(io).nanoseconds - std.Io.Clock.awake.now(io).nanoseconds;
-std.debug.print("span from {d} to {d}\n", .{ unix_ns + span.submitted_ns, unix_ns + span.ended_ns });
+var span: ReadUserSpan = .start(&tracer, null, timing.submitted_ns);
+span.end(&.{ .time = timing.ended_ns, .status = if (failure == null) .unset else .err }, .{
+    .@"db.system.name" = "postgresql",
+    .@"db.query.text" = timing.sql,
+    .@"server.address" = if (timing.endpoint) |index| settings.config.endpoints[index].certificate_name() else null,
+    .@"error.type" = if (failure) |failed| @tagName(failed.cause) else null,
+    .@"db.response.status_code" = if (sqlstate) |*text| @as([]const u8, text) else null,
+    // How long the request waited for a connection.
+    .@"shop.waited_ns" = if (timing.sent_ns) |sent_ns| sent_ns - timing.submitted_ns else null,
+});
 ```
 
 `take_log` says what happened to the connections: each one that opened, failed to start or ended, and why. Take the
-entries each time that you take events:
+entries each time that you take events, and give them to your log. With `stdx.log`, an entry is one record, with a name
+for each value:
 
 ```zig
-while (client.take_log()) |entry| switch (entry.level()) {
-    .err, .warn => log.warn("{f}", .{entry}),
-    .info, .debug => log.info("{f}", .{entry}),
-};
+while (client.take_log()) |entry| {
+    const sqlstate = if (entry.server) |server| server.sqlstate.to_text() else null;
+    const fields = .{
+        .connection = entry.connection,
+        .server_process = entry.process_id,
+        .event = std.meta.activeTag(entry.kind),
+        .cause = cause_of(&entry),
+        .sqlstate = if (sqlstate) |*text| @as([]const u8, text) else null,
+    };
+    switch (entry.level()) {
+        .err, .warn => logger.warn(&stamp_of(entry.at_ns), "database connection", fields),
+        .info, .debug => logger.info(&stamp_of(entry.at_ns), "database connection", fields),
+    }
+}
 ```
 
 This writes lines such as these:
 
 ```text
-info(trompa): connection 0, endpoint 0, server process 4711: opened in 11 ms
-warning(trompa): connection 0, endpoint 0, server process 4711: ended (lost), next try in 87 ms
+time=2026-12-24T06:33:12.482Z level=info msg="database connection" connection=0 server_process=4711 event=opened cause=null sqlstate=null
+time=2026-12-24T06:41:50.017Z level=warn msg="database connection" connection=0 server_process=4711 event=ended cause=lost sqlstate=null
 ```
 
-Neither one holds a password or a parameter. The server's own message can hold a value from a table, so the line has
-its code alone. [logs_and_traces.zig](examples/logs_and_traces.zig) prints both, with the names of OpenTelemetry.
+Neither one holds a password or a parameter. The server's own message can hold a value from a table, so the record has
+its code alone. `cause_of` and `stamp_of` are functions of the example below. If your program uses Zig's `std.log`, the
+format `{f}` writes an entry as one line of text.
+
+When a query fails, write a record with the identifier of its trace. You then find the trace from the log:
+
+```zig
+if (failure) |failed| logger.warn(&stamp_of(timing.ended_ns), "query failed", .{
+    .cause = failed.cause,
+    .trace_id = stdx.log.Hex{ .bytes = &span.context.trace_id },
+});
+```
+
+[logs_and_traces.zig](examples/logs_and_traces.zig) is a whole program that does all this.
 
 ### Tokens and passwords that change
 
@@ -382,6 +422,98 @@ You get one answer, and it has the write. The replica says how far it is in the 
 no time. A position is a number: you can keep it with the session of a user, for the reads of the next page.
 [read_from_replica.zig](examples/read_from_replica.zig) is a whole program.
 
+### Database migrations
+
+Your tables change over time. Write each change as a SQL file, and give the files to your program in their order:
+
+```zig
+const Migrations = trompa_rotor.SchemaVersions(&.{
+    @embedFile("migrations/1_create_users.sql"),
+    @embedFile("migrations/2_add_last_seen.sql"),
+}, .{});
+```
+
+When your program starts, it runs the migrations that the database does not have:
+
+```zig
+switch (try Migrations.run(&client, .migrate, .fromSeconds(60))) {
+    .version => |version| std.debug.print("The database was at version {d}, and is at version {d}.\n", .{ version.before, version.now }),
+    // A newer copy of the program has been here.
+    .newer => |version| {
+        std.debug.print("The database is at version {d}, and this program knows only {d}.\n", .{ version, Migrations.latest });
+        return error.ProgramTooOld;
+    },
+    // The migration changed nothing. Those before it stay.
+    .failed => |failed| {
+        const reason = if (failed.failure.server) |server| server.message else @tagName(failed.failure.cause);
+        std.debug.print("Migration {d} failed: {s}\n", .{ failed.version, reason });
+        return error.MigrationFailed;
+    },
+}
+```
+
+- **trompa keeps the version in a table**, `schema_versions`. A migration and its version commit together, so one that
+  fails changes nothing.
+- **Many copies of your program can start together.** Each migration runs once, and the other copies wait for it.
+- **There are no down migrations.** To undo a change, write a new migration. Never change one that a database has.
+
+[run_migrations.zig](examples/run_migrations.zig) is a whole program. [The design](docs/design.md#versions-of-a-schema)
+has each rule.
+
+### Follow the changes of a table
+
+Your search index or your cache must follow a table. Your program can ask for new rows again and again, or PostgreSQL
+can send it each change after the commit, in the order of the commits. PostgreSQL calls this logical replication. It
+needs two things in the database, which you make once:
+
+- A **publication** names the tables: `CREATE PUBLICATION items FOR TABLE items`.
+- A **slot** remembers how far your program is: `SELECT pg_create_logical_replication_slot('search', 'pgoutput')`.
+
+The server also needs the settings `wal_level = logical` and `max_slot_wal_keep_size`, and your user needs the right
+`REPLICATION`. Then say which columns you want. The first struct is the primary key, and the second one is the row:
+
+```zig
+const Items = trompa.Replicated("items", struct { id: i64 }, struct { id: i64, name: []const u8, stock: i32 });
+```
+
+Give the table to your client with `.replicated = &.{Items}`, and start:
+
+```zig
+const handle = try client.replicate(.{ .slot = "search", .publication = "items" });
+```
+
+Each change is an event:
+
+```zig
+.replicating => index.start_again(),
+.change => |change| switch (change.kind) {
+    .begin => {},
+    .insert => index.put(try change.new(Items)),
+    .update => index.replace(try change.key(Items), try change.new(Items)),
+    .delete => index.remove(try change.key(Items)),
+    .truncate => index.clear(),
+    .commit => |position| {
+        index.save(position);
+        // The server can now drop its log up to here.
+        try client.confirm(handle, position);
+    },
+},
+```
+
+- **`confirm`** tells the server that you have stored each change up to there. After a lost connection, the server sends
+  the changes after it again, so you miss none.
+- **`replicating`** comes at the start and after each reconnect. Drop the changes that you have not stored, because they
+  come again.
+- **Store the position together with your changes.** When your program starts again, give it as `.after`.
+
+A slot has a price: the server keeps its log until your program has read it. While your program runs, trompa moves the
+slot, also when your tables are quiet and others are busy. When your program is down, only the server can guard its disk.
+So trompa refuses to start when `max_slot_wal_keep_size` has no limit. When you no longer need a slot, drop it with
+`pg_drop_replication_slot`.
+
+[follow_changes.zig](examples/follow_changes.zig) is a whole program. [The design](docs/design.md#logical-replication)
+says what happens when a slot is lost.
+
 ### Types
 
 A value travels in PostgreSQL's binary form. trompa checks each type of a statement against the server before the
@@ -441,10 +573,9 @@ design](docs/design.md#4-the-public-api) has the rules.
 
 - **You want a call that blocks until the rows arrive.** [pg.zig](https://github.com/karlseguin/pg.zig) and
   [libpq](https://www.postgresql.org/docs/current/libpq.html) have that.
-- **You need logical replication.** trompa does not have it yet.
 - **You read a type that is not [in the table](#types),** such as a range or a type of PostGIS. Cast it to `text`
   in the SQL, or use another client.
-- **Your server is reached through a Unix socket,** or it logs in with GSSAPI or a client certificate.
+- **Your server logs in with GSSAPI or a client certificate.**
 - **Your program runs on Windows.** rotor has no backend for it.
 
 ## How it is tested

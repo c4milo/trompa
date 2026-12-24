@@ -21,7 +21,8 @@ const long_row_bytes: i32 = 100_000;
 pub const statement_timeout_ms: u32 = 3000;
 
 pub const Check = struct { name: []const u8, run: *const fn (client: *Client) anyerror!void };
-pub const checks = [_]Check{
+/// Those that need no session of their own.
+pub const transaction_checks = [_]Check{
     .{ .name = "an error has its code and the names of its constraint and its table", .run = constraint_error },
     .{ .name = "a deferred check fails at the commit", .run = deferred_error },
     .{ .name = "a transaction commits, and another one rolls back", .run = transactions },
@@ -29,6 +30,8 @@ pub const checks = [_]Check{
     .{ .name = "a batch commits as a whole", .run = batch },
     .{ .name = "a script commits as a whole", .run = script },
     .{ .name = "a long result comes in parts that the program asks for", .run = manual_flow },
+};
+pub const checks = transaction_checks ++ [_]Check{
     .{ .name = "a row that is too long ends its request alone", .run = long_row },
     .{ .name = "a COPY is refused, and the session goes on", .run = copy },
     .{ .name = "the server ends a statement at its timeout", .run = server_timeout },

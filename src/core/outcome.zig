@@ -30,6 +30,15 @@ pub const Cause = enum {
     transaction_left_open,
     /// The statement is a COPY, which trompa does not run. Its data was dropped.
     copy,
+    /// A replication got a change of a table that is not in `Options.replicated`. `Failure.table` names it.
+    unlisted_table,
+    /// The server has no such publication, or it had none when it wrote the change. So it would pass over changes.
+    no_publication,
+    /// The server sets no limit to the log that it keeps for a slot, so a slot could fill its disk. A program that wants to go
+    /// on sets `accept_unlimited_log`.
+    unlimited_log,
+    /// The server cannot send each change after the last one that the program has. The program must copy its tables again.
+    slot_lost,
     /// The server broke the protocol.
     protocol,
     /// The program closed the pool.

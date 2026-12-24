@@ -6,8 +6,8 @@
 
 It takes one directory for each version. For each one, it starts a server with a certificate of
 src/sim/certificates, and a role that logs in with SCRAM. zig-out/bin/server_check then does the checks, and
-this script kills and starts servers when it asks for that. Run it as a user that is not root, because
-PostgreSQL refuses root.
+this script kills and starts servers when it asks for that. When PgBouncer is installed, the checks also run
+through it. Run it as a user that is not root, because PostgreSQL refuses root.
 """
 
 import os
@@ -32,6 +32,9 @@ DIRECT_TLS_VERSION = 17
 # The first version that takes a token of OAuth.
 OAUTH_VERSION = 18
 PART_SECONDS_MAX = 180
+POOLER_PROGRAM = shutil.which("pgbouncer", path=os.environ.get("PATH", "") + ":/usr/sbin")
+# What `server_check refused_settings` can start a session with.
+REFUSED = ("unknown_setting", "bad_value", "failing_sql", "open_transaction")
 # How much of the log of a server that does not start is shown.
 LOG_LINES = 10
 
@@ -47,8 +50,36 @@ hostnossl app app 127.0.0.1/32 scram-sha-256
 OAUTH_RULE = """
 hostssl all bearer 127.0.0.1/32 oauth issuer="https://issuer.example" scope="read_items" delegate_ident_mapping=1
 """
+# What a slot for the changes of tables needs. The limit has the same value in tools/server_check/replication_checks.zig.
+LOGICAL = """
+wal_level = logical
+max_slot_wal_keep_size = '48MB'
+"""
+# 32 MB of log, which belongs to no table.
+BUSY = "SELECT count(pg_logical_emit_message(false, 'busy', repeat('x', 1048576))) FROM generate_series(1, 32)"
 # `peer` compares the user with that of the machine, and this map takes each one.
 PEERS = "anyone /^.*$ by_peer\n"
+# PgBouncer in front of a server. It has two sessions, as many as the pool of the checks has connections.
+POOLER = """
+[databases]
+app = host={server.sockets} port={server.port} dbname={self.database} user=app
+[pgbouncer]
+listen_addr = 127.0.0.1
+listen_port = {self.port}
+unix_socket_dir =
+auth_type = scram-sha-256
+auth_file = {self.path}.users
+client_tls_sslmode = require
+client_tls_cert_file = {server.data}/server.crt
+client_tls_key_file = {server.data}/server.key
+default_pool_size = 2
+max_prepared_statements = 100
+server_login_retry = 0.1
+logfile = {self.path}.log
+pool_mode = {mode}
+"""
+# What makes PgBouncer take the settings that some checks use.
+TRACKED = "track_extra_parameters = IntervalStyle, statement_timeout, idle_in_transaction_session_timeout"
 # The users of `server_check login` and `server_check socket`.
 USERS = f"""
 CREATE ROLE by_peer LOGIN;
@@ -90,6 +121,8 @@ class Server:
         if self.has_oauth:
             with open(os.path.join(self.data, "postgresql.conf"), "a") as file:
                 file.write(f"oauth_validator_libraries = '{self.build_validator()}'\n")
+        with open(os.path.join(self.data, "postgresql.conf"), "a") as file:
+            file.write(LOGICAL)
         self.set_certificate()
         self.start()
         self.execute("CREATE DATABASE app", USERS)
@@ -156,6 +189,45 @@ class Server:
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+class Pooler:
+    """PgBouncer in front of a server, with a database of its own. A client has a session of the server for one
+    transaction, or for as long as it is there."""
+
+    def __init__(self, server, mode, *settings):
+        self.database = f"pooled_{free_port()}"
+        self.port = free_port()
+        self.path = os.path.join(server.sockets, self.database)
+        server.execute(f"CREATE DATABASE {self.database}")
+        with open(self.path + ".users", "w") as file:
+            file.write(f'"app" "{PASSWORD}"\n')
+        with open(self.path + ".ini", "w") as file:
+            file.write(POOLER.format(self=self, server=server, mode=mode) + "\n".join(settings) + "\n")
+
+    def __enter__(self):
+        self.process = subprocess.Popen([POOLER_PROGRAM, "-q", self.path + ".ini"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        while self.process.poll() is None:
+            with socket.socket() as probe:
+                if probe.connect_ex(("127.0.0.1", self.port)) == 0:
+                    return self
+            time.sleep(0.01)
+        self.show_log()
+        raise SystemExit("PgBouncer did not start")
+
+    def __exit__(self, *_):
+        self.process.terminate()
+        self.process.wait()
+
+    def show_log(self):
+        with open(self.path + ".log") as log:
+            print("".join(log.readlines()[-LOG_LINES:]), flush=True)
+
+    def check(self, *arguments, orders=None):
+        is_good = check(self, *arguments, orders=orders, PGCHANNELBINDING="prefer")
+        if not is_good:
+            self.show_log()
+        return is_good
+
+
 def free_port():
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -179,11 +251,11 @@ def environment(**more):
     return kept | more
 
 
-def check(server, *arguments, orders=None):
+def check(server, *arguments, orders=None, **more):
     """Runs one part of the checks. Each line of its output is an order, whose name `orders` holds."""
     return run_part(arguments, orders, environment(
         PGHOST=HOST_NAME, PGHOSTADDR="127.0.0.1", PGPORT=str(server.port), PGUSER="app", PGDATABASE="app", PGPASSWORD=PASSWORD,
-        PGSSLROOTCERT=os.path.join(CERTIFICATES, "root.pem")))
+        PGSSLROOTCERT=os.path.join(CERTIFICATES, "root.pem"), **more))
 
 
 def check_socket(server, user, **password):
@@ -211,6 +283,39 @@ def check_starts(server, version):
         check(server, "start", "direct", "3.0", "ready" if has_direct else "ended"),
         check(server, "start", "request", "3.2", "ready" if has_3_2 else "version"),
     ]
+
+
+def check_poolers(server):
+    if POOLER_PROGRAM is None:
+        print("  no PgBouncer here, so nothing runs through it", flush=True)
+        return []
+    results = []
+    with Pooler(server, "transaction") as pooler:
+        results += [pooler.check("tables"), pooler.check("pooler", orders={"restart": server.restart_after_kill})]
+    with Pooler(server, "transaction", TRACKED) as pooler:
+        results += [pooler.check(part) for part in ("tables", "types", "copies", "schema", "polled", "idle")]
+    with Pooler(server, "session", TRACKED) as pooler:
+        results += [pooler.check(part) for part in ("tables", "requests", "channels")]
+    return results
+
+
+def check_replication(server):
+    """Another program has the slot for a while, another database is busy, and the server dies."""
+    program = [os.path.join(server.programs, "pg_recvlogical"), "-h", server.sockets, "-p", str(server.port), "-U", "app", "-d", "app",
+               "-S", "search", "--start", "-f", os.devnull, "-o", "proto_version=1", "-o", "publication_names=goods"]
+    held = []
+
+    def release():
+        other = held.pop()
+        other.terminate()
+        other.wait()
+
+    return check(server, "replication", orders={
+        "hold": lambda: held.append(subprocess.Popen(program, stderr=subprocess.DEVNULL, env=environment())),
+        "release": release,
+        "busy": lambda: server.execute(BUSY, "CHECKPOINT"),
+        "restart": server.restart_after_kill,
+    })
 
 
 def check_replicas(primary, first, second):
@@ -242,11 +347,14 @@ def check_version(programs):
         try:
             primary.create()
             results = check_starts(primary, version)
-            results += [check(primary, part) for part in ("tables", "types", "requests", "copies", "channels", "logs", "idle")]
+            results += [check(primary, part) for part in ("tables", "types", "requests", "copies", "channels", "logs", "schema", "polled", "idle")]
             logins = ("asked_password", "clear_text") + (("bearer",) if version >= OAUTH_VERSION else ())
             results += [check(primary, "login", kind) for kind in logins]
+            results += [check(primary, "settings"), *(check(primary, "refused_settings", what) for what in REFUSED)]
             results += [check_socket(primary, "app"), check_socket(primary, "by_peer"), check_socket(primary, "by_password", PGPASSWORD=PASSWORD)]
             results.append(check(primary, "losses", orders={"restart": primary.restart_after_kill}))
+            results += check_poolers(primary)
+            results.append(check_replication(primary))
             standby.copy_from(primary)
 
             def promote():

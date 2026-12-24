@@ -41,8 +41,9 @@ pub const backoff_doublings_max: u32 = 32;
 /// What a connection that carries a cancel receives and sends: its handshake, one short message, and an error.
 pub const cancel_message_bytes_max: usize = 1024;
 
-/// The sockets of the largest pool: its connections, the one that hears notifications, and those that carry a cancel.
-pub const sockets_max: usize = connections_max + 1 + cancels_max;
+/// The sockets of the largest pool: its connections, the one that hears notifications, the one of a replication, and those
+/// that carry a cancel.
+pub const sockets_max: usize = connections_max + 2 + cancels_max;
 
 /// The longest name of a channel: `NAMEDATALEN` of PostgreSQL's pg_config_manual.h, less its zero byte.
 pub const channel_bytes_max: usize = 63;

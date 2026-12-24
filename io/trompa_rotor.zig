@@ -6,6 +6,8 @@ const std = @import("std");
 const trompa = @import("trompa");
 const client = @import("client.zig");
 const driver = @import("driver.zig");
+const polled_queries = @import("polled_queries.zig");
+const schema_versions = @import("schema_versions.zig");
 
 pub const Client = client.Client;
 pub const ClientWithTag = client.ClientWithTag;
@@ -18,6 +20,18 @@ pub const TokenOptions = client.TokenOptions;
 pub const InitError = client.InitError;
 pub const WaitError = client.WaitError;
 
+pub const PolledQueries = polled_queries.PolledQueries;
+pub const PolledError = polled_queries.PolledError;
+pub const PolledEvent = polled_queries.PolledEvent;
+pub const Page = polled_queries.Page;
+
+pub const SchemaVersions = schema_versions.SchemaVersions;
+pub const SchemaVersionsOptions = schema_versions.SchemaVersionsOptions;
+pub const SchemaGoal = schema_versions.SchemaGoal;
+pub const SchemaResult = schema_versions.SchemaResult;
+pub const SchemaError = schema_versions.SchemaError;
+pub const SchemaRunError = schema_versions.SchemaRunError;
+
 // What the client is made of. A program that gives the time and the names itself uses it with a `trompa.Pool`.
 pub const Driver = driver.Driver;
 pub const DriverOptions = driver.DriverOptions;
@@ -28,7 +42,7 @@ comptime {
 }
 
 test "the root exports each name of docs/design.md §4, and nothing else" {
-    const expected = [_][]const u8{ "Client", "ClientWithTag", "InitOptions", "NameServer", "RequestOptions", "BeginOptions", "CopyOptions", "TokenOptions", "InitError", "WaitError", "Driver", "DriverOptions" };
+    const expected = [_][]const u8{ "Client", "ClientWithTag", "InitOptions", "NameServer", "RequestOptions", "BeginOptions", "CopyOptions", "TokenOptions", "InitError", "WaitError", "PolledQueries", "PolledError", "PolledEvent", "Page", "SchemaVersions", "SchemaVersionsOptions", "SchemaGoal", "SchemaResult", "SchemaError", "SchemaRunError", "Driver", "DriverOptions" };
     const declarations = @typeInfo(@This()).@"struct".decls;
     try std.testing.expectEqual(expected.len, declarations.len);
     inline for (declarations, expected) |declaration, name| try std.testing.expectEqualStrings(name, declaration.name);
@@ -37,4 +51,6 @@ test "the root exports each name of docs/design.md §4, and nothing else" {
 test {
     _ = client;
     _ = driver;
+    _ = polled_queries;
+    _ = schema_versions;
 }

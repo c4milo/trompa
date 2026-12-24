@@ -87,9 +87,31 @@ pub fn next(input: []const u8, body_bytes_max: usize) Error!Next {
     return .{ .frame = frame };
 }
 
+/// The bytes of the message at the start of `input`, when it has arrived whole. It does not look at the tag, and it says less
+/// than `next`: null for a message that is not whole, too long or malformed.
+pub fn whole_len(input: []const u8, body_bytes_max: usize) ?usize {
+    if (input.len < constants.header_bytes) return null;
+    const length = std.mem.readInt(i32, input[constants.tag_bytes..constants.header_bytes], .big);
+    if (length < constants.length_bytes) return null;
+    const body_bytes = @as(usize, @intCast(length)) - constants.length_bytes;
+    if (body_bytes > body_bytes_max or body_bytes > input.len - constants.header_bytes) return null;
+    return constants.header_bytes + body_bytes;
+}
+
 // Tests.
 
 const testing = std.testing;
+
+test "a message that is whole has its length, and each other start of a stream has none" {
+    const message = "Z\x00\x00\x00\x05I";
+    for (0..message.len) |cut| try testing.expectEqual(null, whole_len(message[0..cut], 1));
+    try testing.expectEqual(message.len, whole_len(message ++ "Z", 1));
+    try testing.expectEqual(null, whole_len(message, 0));
+    try testing.expectEqual(constants.header_bytes, whole_len("2\x00\x00\x00\x04", 0));
+    for ([_][]const u8{ "Z\x00\x00\x00\x03I", "Z\x80\x00\x00\x05I", "Z\xff\xff\xff\xffI" }) |wrong| {
+        try testing.expectEqual(null, whole_len(wrong, limits.message_length_max));
+    }
+}
 const fixtures = @import("fixtures.zig");
 const kept_bytes: usize = 1024;
 

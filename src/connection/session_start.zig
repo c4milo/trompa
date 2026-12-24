@@ -9,7 +9,7 @@ const scram = @import("scram");
 const server_error = @import("server_error.zig");
 const tls = @import("tls");
 const Authentication = wire.authentication.Authentication;
-const Setting = wire.session.Setting;
+pub const Setting = wire.session.Setting;
 
 /// How the client and the server prove who they are.
 pub const Login = union(enum) {
@@ -63,8 +63,14 @@ pub const Options = struct {
     /// Null for the database that has the name of the user.
     database: ?[]const u8 = null,
     application_name: []const u8 = "",
-    /// The server ends a statement that takes longer. Zero sets no limit.
+    /// The server ends a statement that takes longer. Zero says nothing, so the setting of the server holds.
     statement_timeout_ms: u32 = 0,
+    /// Options as the command line of the server has them.
+    server_options: ?[]const u8 = null,
+    /// Those of the program. None has the name of another field.
+    settings: []const Setting = &.{},
+    /// Whether the session is for a replication. The server then takes its commands beside SQL.
+    replicates: bool = false,
     /// The oldest version of the protocol that the session accepts.
     protocol_min: u32 = wire.constants.protocol_3_0,
 };
@@ -164,6 +170,7 @@ pub const SessionStart = struct {
         const self: SessionStart = .{ .options = options.*, .login = options.login };
         assert(options.user.len > 0);
         assert(options.protocol_min <= self.version);
+        assert(options.settings.len <= limits.session_settings_max);
         const is_clear = options.login == .oauth or options.login == .clear_text;
         assert(!is_clear or options.security == .tls);
         return self;
@@ -175,24 +182,31 @@ pub const SessionStart = struct {
         const options = &self.options;
         var digits: [limits.timeout_digits_max]u8 = undefined;
         const timeout = std.fmt.bufPrint(&digits, "{d}", .{options.statement_timeout_ms}) catch unreachable;
-        const settings = [_]Setting{
+        var buffer: [limits.settings_max]Setting = undefined;
+        var settings: std.ArrayList(Setting) = .initBuffer(&buffer);
+        settings.appendSliceAssumeCapacity(&.{
             .{ .name = "user", .value = options.user },
             .{ .name = "database", .value = options.database orelse options.user },
             .{ .name = "client_encoding", .value = "UTF8" },
             .{ .name = "application_name", .value = options.application_name },
-            .{ .name = "statement_timeout", .value = timeout },
-        };
-        return wire.client.startup(writer, self.version, &settings);
+        });
+        // A pooler such as PgBouncer refuses a setting that it does not know, so this one goes out only with a value.
+        if (options.statement_timeout_ms > 0) settings.appendAssumeCapacity(.{ .name = "statement_timeout", .value = timeout });
+        if (options.server_options) |text| settings.appendAssumeCapacity(.{ .name = "options", .value = text });
+        // libpqrcv_connect in libpqwalreceiver.c.
+        if (options.replicates) settings.appendAssumeCapacity(.{ .name = "replication", .value = "database" });
+        settings.appendSliceAssumeCapacity(options.settings);
+        return wire.client.startup(writer, self.version, settings.items);
     }
 
     /// Writes the startup message or the next one of the login, when it waits.
     pub fn write_due(self: *SessionStart, writer: *core.Writer) core.Writer.Error!void {
         if (self.is_startup_due) {
-            self.write(writer) catch |err| return no_room(err);
+            self.write(writer) catch |err| return no_space(err);
             self.is_startup_due = false;
         }
         const due = self.due orelse return;
-        self.write_login(writer, &due) catch |err| return no_room(err);
+        self.write_login(writer, &due) catch |err| return no_space(err);
         self.due = null;
     }
 
@@ -215,7 +229,7 @@ pub const SessionStart = struct {
     }
 
     /// The texts were checked before, so only the room can be missing.
-    fn no_room(err: core.Writer.StringError) core.Writer.Error {
+    fn no_space(err: core.Writer.StringError) core.Writer.Error {
         return switch (err) {
             error.NoSpaceLeft => error.NoSpaceLeft,
             error.ZeroByteInText => unreachable,
@@ -377,6 +391,7 @@ pub const SessionStart = struct {
 
 const testing = std.testing;
 const longest_bytes: usize = 256;
+const longest_startup_bytes: usize = 512;
 
 fn receive_all(start: *SessionStart, messages: []const wire.Message) Error!bool {
     var key: StoredKey = .{};
@@ -401,6 +416,17 @@ test "the startup message asks for version 3.2, the user, UTF-8 and the timeout"
     const expected = "\x00\x00\x00\x63\x00\x03\x00\x02user\x00app\x00database\x00app\x00client_encoding\x00UTF8\x00" ++
         "application_name\x00\x00statement_timeout\x004294967295\x00\x00";
     try testing.expectEqualStrings(expected, writer.written());
+}
+
+test "the startup message has the settings of the program, and no timeout of zero" {
+    var buffer: [longest_startup_bytes]u8 = undefined;
+    var writer: core.Writer = .init(&buffer);
+    const settings = [_]Setting{.{ .name = "search_path", .value = "shop" }} ** limits.session_settings_max;
+    const start: SessionStart = .init(&.{ .security = .cleartext, .login = .trust, .user = "app", .server_options = "-c geqo=off", .settings = &settings, .replicates = true });
+    try start.write(&writer);
+    const expected = "\x00\x03\x00\x02user\x00app\x00database\x00app\x00client_encoding\x00UTF8\x00application_name\x00\x00" ++
+        "options\x00-c geqo=off\x00replication\x00database\x00" ++ "search_path\x00shop\x00" ** limits.session_settings_max ++ "\x00";
+    try testing.expectEqualStrings(expected, writer.written()["\x00\x00\x00\x00".len..]);
 }
 
 test "a session starts at the version that the server speaks" {

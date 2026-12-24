@@ -59,6 +59,16 @@ pub fn whole_len(input: []const u8, body_bytes_max: usize) ?usize {
     return constants.header_bytes + body_bytes;
 }
 
+/// The bytes of the rows that have arrived whole, from the one at the start of `input` up to a message that is none.
+pub fn whole_rows_len(input: []const u8, body_bytes_max: usize) usize {
+    var rest = input;
+    // Each pass takes a byte at least.
+    for (0..input.len) |_| {
+        rest = rest[whole_len(rest, body_bytes_max) orelse break ..];
+    }
+    return input.len - rest.len;
+}
+
 /// A row, and the bytes behind it.
 pub const Taken = struct { row: Row, rest: []const u8 };
 
@@ -119,6 +129,20 @@ test "a row that is whole has its length, and each other start of a stream has n
     }
     try testing.expectEqual(null, whole_len("D\x00\x00\x00\x05\x00\x00", body_bytes));
     try testing.expectEqual(least_bytes, whole_len("D\x00\x00\x00\x06\x00\x00", body_bytes));
+}
+
+test "the rows that are whole end before a part of one, and before another message" {
+    const row = "D\x00\x00\x00\x0c\x00\x01\x00\x00\x00\x02ab";
+    const body_bytes = row.len - constants.header_bytes;
+    for ([_][]const u8{ "", row[0 .. row.len - 1], "C\x00\x00\x00\x04" }) |behind| {
+        var input: [3 * row.len]u8 = undefined;
+        for (0..3) |count| {
+            const start = count * row.len;
+            for (0..count) |index| @memcpy(input[index * row.len ..][0..row.len], row);
+            @memcpy(input[start..][0..behind.len], behind);
+            try testing.expectEqual(start, whole_rows_len(input[0 .. start + behind.len], body_bytes));
+        }
+    }
 }
 
 test "a row that is taken has its values and no more, and says whether they are right" {

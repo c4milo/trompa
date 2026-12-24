@@ -19,17 +19,18 @@ pub const EndCause = enum {
     protocol,
     /// The TLS session failed.
     tls,
-    /// A probe got no answer.
+    /// A probe got no answer, or the server of a replication said nothing for too long.
     no_answer,
     /// The server did not end a stopped request in time, or did not roll back in time.
     timeout,
-    /// A request left the session in a state that no other request can follow.
+    /// A request left the session in a state that no other request can follow. Or a replication cannot go on, and its final
+    /// event says why.
     unusable,
     /// It came to `Config.connection_age_ns`.
     age,
     /// Its server became a standby, or its replica became a primary, or a cancel that came late could hit the next request.
     retired,
-    /// The program closed the pool.
+    /// The program closed the pool, or it ended the replication.
     closed,
 
     fn is_expected(self: EndCause) bool {
@@ -76,6 +77,9 @@ pub const LogEntry = struct {
         cancel_failed: ConnectCause,
         /// The server said something that is no error.
         notice: connection.Severity,
+        /// The slot of the replication keeps more than half of the log that the server allows. When it comes to the limit,
+        /// the server drops the log, and changes are lost.
+        replication_late: struct { kept_bytes: u64, limit_bytes: u64 },
     };
 
     pub const ServerText = struct {
@@ -103,7 +107,7 @@ pub const LogEntry = struct {
             .opened, .cancel_sent => true,
             // The pool looks for the replicas among all endpoints, so it finds the primary too.
             .start_failed => |*failed| failed.cause == .not_replica,
-            .cancel_failed => false,
+            .cancel_failed, .replication_late => false,
             .ended => |*ended| ended.cause.is_expected(),
             .notice => |severity| switch (severity) {
                 .notice, .debug, .info, .log => true,
@@ -133,6 +137,7 @@ pub const LogEntry = struct {
             .cancel_sent => try writer.writeAll(": sent a cancel"),
             .cancel_failed => |cause| try writer.print(": could not send a cancel ({t})", .{cause}),
             .notice => |severity| try writer.print(": the server sent a message ({t})", .{severity}),
+            .replication_late => |*late| try writer.print(": the replication is late, and its slot keeps {d} of {d} bytes", .{ late.kept_bytes, late.limit_bytes }),
         }
         if (self.server) |*server| try writer.print(", SQLSTATE {s}", .{&server.sqlstate.to_text()});
     }

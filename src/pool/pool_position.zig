@@ -28,13 +28,16 @@ pub const request: connection_module.Request = .{
 /// Asks for the position alone, before a transaction starts.
 pub fn ask(state: *State, slot: *ConnectionSlot) void {
     slot.connection.submit(&request);
-    limit_wait(state, slot);
+    limit_wait(state, slot, never);
 }
 
-/// A program waits for this, or nobody does. The server gets the time of a probe.
-pub fn limit_wait(state: *State, slot: *ConnectionSlot) void {
+/// A program waits for this, or nobody does. The server gets the time of a probe, and no more than a request had that was
+/// stopped: its end comes no later than without the position.
+pub fn limit_wait(state: *State, slot: *ConnectionSlot, stop_at_ns: u64) void {
     const next = slot.connection.oldest() orelse return;
-    if (next.reads_position and slot.running_count == 0) slot.limit_ns = state.now.monotonic_ns +| state.config.probe_wait_ns;
+    if (!next.reads_position or slot.running_count > 0) return;
+    const now_ns = state.now.monotonic_ns;
+    slot.start_wait(now_ns, @min(state.config.probe_wait_ns, stop_at_ns -| now_ns));
 }
 
 pub fn on_rows(slot: *ConnectionSlot, rows: *const connection_module.Rows) void {
@@ -54,7 +57,7 @@ pub fn on_ended(state: *State, index: u8, ended: *const connection_module.Ended)
     const slot = state.connections.change(index);
     const position = if (ended.cause == null) slot.position else null;
     slot.position = null;
-    slot.limit_ns = never;
+    slot.end_wait();
     if (slot.held) |held| {
         slot.held = null;
         return give_done(state, index, &held, position);

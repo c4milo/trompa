@@ -7,6 +7,7 @@ const stdx = @import("stdx");
 const array = @import("array.zig");
 const field = @import("field.zig");
 pub const numeric = @import("numeric.zig");
+pub const replicated = @import("replicated.zig");
 const scalar = @import("scalar.zig");
 const statement = @import("statement.zig");
 
@@ -19,6 +20,7 @@ pub const Interval = @import("interval.zig").Interval;
 pub const Json = scalar.Json;
 pub const Jsonb = scalar.Jsonb;
 pub const LocalTimestamp = @import("timestamp.zig").LocalTimestamp;
+pub const MaybeUnchanged = replicated.MaybeUnchanged;
 pub const Numeric = numeric.Numeric;
 pub const Time = @import("time.zig").Time;
 pub const Timestamp = @import("timestamp.zig").Timestamp;
@@ -26,6 +28,7 @@ pub const Uuid = @import("uuid.zig").Uuid;
 
 pub const Load = @import("load.zig").Load;
 pub const Notify = @import("notify.zig").Notify;
+pub const Replicated = replicated.Replicated;
 pub const Statement = statement.Statement;
 pub const Description = statement.Description;
 pub const Field = field.Field;
@@ -56,6 +59,7 @@ test {
     _ = @import("load.zig");
     _ = @import("notify.zig");
     _ = numeric;
+    _ = replicated;
     _ = @import("time.zig");
     _ = @import("timestamp.zig");
     _ = @import("transaction_control.zig");

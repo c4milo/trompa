@@ -2,7 +2,7 @@
 const trompa = @import("trompa");
 const type_checks = @import("type_checks.zig");
 
-pub const all = type_checks.statements ++ [_]type{ InsertItem, InsertLater, Sleep, Numbers, LongRow, Backend, IsOverSocket, Session, HasItem, Copy, SleepAtCommit, IsWaiting, Sessions, CountLoaded, SumLoaded, IsEachType, EndListener, trompa.Notify };
+pub const all = type_checks.statements ++ [_]type{ InsertItem, InsertLater, Sleep, Numbers, LongRow, Backend, IsOverSocket, Session, HasItem, CheckSetting, Copy, SleepAtCommit, IsWaiting, Sessions, CountLoaded, SumLoaded, IsEachType, EndListener, trompa.Notify };
 
 /// `item` has a primary key that is checked at once.
 pub const InsertItem = trompa.Statement("INSERT INTO item (id) VALUES ($1)", struct { id: i64 }, struct {});
@@ -25,6 +25,8 @@ pub const PauseReplay = trompa.Statement("SELECT -inet_server_port() AS value FR
 pub const ResumeReplay = trompa.Statement("SELECT -inet_server_port() AS value FROM pg_wal_replay_resume()", struct {}, struct { value: i32 });
 /// Whether a row is in one of the tables.
 pub const HasItem = trompa.Statement("SELECT EXISTS (SELECT FROM item WHERE id = $1 UNION ALL SELECT FROM slow WHERE id = $1) AS value", struct { id: i64 }, struct { value: bool });
+/// It fails when the setting has another value.
+pub const CheckSetting = trompa.Statement("SELECT 1 / (current_setting($1) = $2)::int AS value", struct { name: []const u8, value: []const u8 }, struct { value: i32 });
 /// Whether another session waits for what `event` names.
 pub const IsWaiting = trompa.Statement("SELECT EXISTS (SELECT FROM pg_stat_activity WHERE wait_event = $1 AND pid <> pg_backend_pid()) AS value", struct { event: []const u8 }, struct { value: bool });
 /// Ends the session whose last command was a LISTEN.

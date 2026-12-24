@@ -12,11 +12,13 @@ const examples = [_][]const u8{
     @embedFile("examples/answer_later.zig"),
     @embedFile("examples/common.zig"),
     @embedFile("examples/compare_and_swap.zig"),
+    @embedFile("examples/follow_changes.zig"),
     @embedFile("examples/job_queue.zig"),
     @embedFile("examples/load_items.zig"),
     @embedFile("examples/logs_and_traces.zig"),
     @embedFile("examples/one_query.zig"),
     @embedFile("examples/read_from_replica.zig"),
+    @embedFile("examples/run_migrations.zig"),
     @embedFile("examples/token_login.zig"),
     @embedFile("examples/consumer/build.zig"),
 };

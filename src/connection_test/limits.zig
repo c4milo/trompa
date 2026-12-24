@@ -20,3 +20,13 @@ pub const login_input_bytes_max: usize = 256;
 
 /// The certificate of the root that the tests trust.
 pub const root_bytes_max: usize = 1024;
+
+/// The most times that a client says how far it is while nothing moves.
+pub const statuses_max: usize = 256;
+
+/// The rows of a table that a program copies, and the longest text of one.
+pub const replicated_rows_max: usize = 8;
+pub const replicated_text_bytes_max: usize = 8;
+
+/// The connections of one replication. The first one can be lost.
+pub const sessions_max: usize = 4;

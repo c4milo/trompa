@@ -8,9 +8,12 @@ const wire = @import("wire");
 const connection = @import("connection");
 const progress_copy = connection.progress_copy;
 const progress_module = connection.progress;
+const progress_plain = connection.progress_plain;
 const Progress = progress_module.Progress;
 const Received = progress_module.Received;
 const Sent = progress_module.Sent;
+const Place = connection.replication_place.Place;
+const Server = connection.replication_place.Server;
 
 fn any_valid() Progress {
     const progress = sapo.any(Progress);
@@ -20,17 +23,17 @@ fn any_valid() Progress {
 
 /// Whether the messages so far show that the transaction of the request committed.
 fn has_proof_of_commit(progress: *const Progress, last: Received) bool {
-    if (progress.kind == .commit) return progress.has_commit;
+    if (progress.kind == .commit) return progress.unusual.has_commit;
     const is_idle = last == .ready and last.ready == .idle;
-    return is_idle and !progress.is_in_transaction and progress.stage == .running and !progress.has_error and !progress.has_rollback;
+    return is_idle and !progress.is_in_transaction and progress.stage == .running and !progress.unusual.has_error and !progress.unusual.has_rollback;
 }
 
 /// Whether the messages so far show that nothing of the request is in the database.
 fn has_proof_of_no_commit(progress: *const Progress, last: Received) bool {
     if (progress.kind == .rollback or progress.kind == .probe) return true;
-    if (progress.has_commit) return false;
-    if (progress.has_error or progress.stage == .describing) return true;
-    if (progress.kind == .commit and progress.has_rollback) return true;
+    if (progress.unusual.has_commit) return false;
+    if (progress.unusual.has_error or progress.stage == .describing) return true;
+    if (progress.kind == .commit and progress.unusual.has_rollback) return true;
     // The transaction is still open, and the end of the session rolls it back.
     return last == .ready and last.ready != .idle and !progress.is_in_transaction;
 }
@@ -77,7 +80,7 @@ pub fn proof_an_end_claims_only_what_the_server_showed() void {
         .unknown => {},
     }
     sapo.assert(end.is_session_usable or end.cause != null, "a request that leaves the session broken fails");
-    sapo.assert(!progress.has_error or end.cause != null, "a request with an error fails");
+    sapo.assert(!progress.unusual.has_error or end.cause != null, "a request with an error fails");
 }
 
 pub fn proof_a_lost_connection_claims_only_what_the_server_showed() void {
@@ -88,12 +91,53 @@ pub fn proof_a_lost_connection_claims_only_what_the_server_showed() void {
     const end = progress.end_at_loss(.connection, sent);
     const could_commit = if (progress.is_in_transaction and progress.kind == .statements) sent.is_commit_whole else sent.is_whole;
     switch (end.outcome) {
-        .committed => sapo.assert(progress.kind == .commit and progress.has_commit, "only the answer to COMMIT is a proof"),
+        .committed => sapo.assert(progress.kind == .commit and progress.unusual.has_commit, "only the answer to COMMIT is a proof"),
         .not_committed => sapo.assert(!could_commit or has_proof_of_no_commit(&progress, .row), "not_committed needs a proof, or a commit that never went out"),
         .in_transaction => sapo.assert(false, "no transaction outlives its connection"),
-        .unknown => sapo.assert(could_commit or progress.has_commit, "unknown is said only when the server could have committed"),
+        .unknown => sapo.assert(could_commit or progress.unusual.has_commit, "unknown is said only when the server could have committed"),
     }
     sapo.assert(end.cause != null and !end.is_session_usable, "the request fails");
+}
+
+fn is_same_state(one: *const Progress, other: *const Progress) bool {
+    if (one.expects != other.expects or one.part != other.part or one.rows != other.rows or one.has_result != other.has_result) return false;
+    if (one.unusual != other.unusual or one.cause != other.cause or one.stage != other.stage or one.kind != other.kind) return false;
+    return one.part_count == other.part_count and one.mismatched_part == other.mismatched_part and one.is_in_transaction == other.is_in_transaction;
+}
+
+/// What the short way of a plain request says to a message. Null when it leaves the message to `receive`.
+fn take_short_way(progress: *Progress, message: Received) ?progress_module.Step {
+    switch (message) {
+        .bind_complete => return if (progress_plain.on_bind_complete(progress)) .go_on else null,
+        .row => return if (progress_plain.takes_row(progress)) .row else null,
+        .complete => |complete| {
+            sapo.assume(complete.command == .other);
+            return if (progress_plain.on_complete(progress, complete.rows)) .go_on else null;
+        },
+        .ready => |status| {
+            const outcome = progress_plain.outcome_at_ready(progress, status) orelse return null;
+            return .{ .ended = progress_plain.end_of(progress, outcome, status) };
+        },
+        else => return null,
+    }
+}
+
+/// The short way of a plain request does what `receive` does, and it changes nothing when it says no.
+pub fn proof_the_short_way_of_a_plain_request_is_the_long_one() void {
+    var short = sapo.any(Progress);
+    sapo.assume(short.is_plain());
+    const before = short;
+    var long = short;
+    const message = sapo.any(Received);
+    const step = take_short_way(&short, message) orelse return sapo.assert(is_same_state(&short, &before), "a no changes nothing");
+    const same = long.receive(message) catch return sapo.assert(false, "the short way takes only what the long one takes");
+    sapo.assert(is_same_state(&short, &long), "both ways lead to one state");
+    sapo.assert(std.meta.activeTag(step) == std.meta.activeTag(same), "both ways give one step");
+    if (step != .ended) return;
+    sapo.assert(step.ended.outcome == same.ended.outcome and step.ended.cause == same.ended.cause, "both claim the same");
+    sapo.assert(step.ended.rows == same.ended.rows and step.ended.part == same.ended.part, "both count the same");
+    sapo.assert(step.ended.is_session_usable == same.ended.is_session_usable, "both leave the same session");
+    sapo.assert(step.ended.is_transaction_open == same.ended.is_transaction_open, "both leave the same transaction");
 }
 
 /// A statement of a transaction says that it ran only after the server's result, and with no error before it.
@@ -103,14 +147,14 @@ pub fn proof_a_part_ends_only_with_a_result_in_a_transaction() void {
     const step = progress.receive(message) catch return;
     if (step != .part_ended) return;
     sapo.assert(message == .complete or message == .empty_query, "a part ends with a result");
-    sapo.assert(progress.is_in_transaction and !progress.has_error, "its transaction goes on");
+    sapo.assert(progress.is_in_transaction and !progress.unusual.has_error, "its transaction goes on");
     sapo.assert(step.part_ended.part < progress.part_count, "the part is one of the request");
 }
 
 /// An error takes away the server's reason to go on, so only "ReadyForQuery" can follow it.
 pub fn proof_nothing_but_the_end_follows_an_error() void {
     var progress = any_valid();
-    sapo.assume(progress.has_error);
+    sapo.assume(progress.unusual.has_error);
     const message = sapo.any(Received);
     const step = progress.receive(message) catch return;
     sapo.assert(message == .ready or message == .failure, "no other message is taken");
@@ -121,13 +165,13 @@ pub fn proof_nothing_but_the_end_follows_an_error() void {
 /// once.
 pub fn proof_data_goes_only_to_a_copy_of_the_program() void {
     var progress = any_valid();
-    const has_copied = progress.has_copied;
+    const has_copied = progress.unusual.has_copied;
     const message = sapo.any(Received);
     const step = progress.receive(message) catch return;
     if (step != .take_data) return;
     sapo.assert(message == .copy_in and progress.copy != .none, "the server asked for the data of a COPY");
-    sapo.assert(progress.cause == null and !progress.has_error, "nothing is wrong before the first row");
-    sapo.assert(!progress.is_data_unwanted and !has_copied, "the program still has its data to give");
+    sapo.assert(progress.cause == null and !progress.unusual.has_error, "nothing is wrong before the first row");
+    sapo.assert(!progress.unusual.is_data_unwanted and !has_copied, "the program still has its data to give");
     sapo.assert(!progress_copy.is_sync_safe(&progress), "a Sync here could be lost");
 }
 
@@ -140,10 +184,54 @@ pub fn proof_the_program_keeps_a_copy_valid() void {
 /// A COPY that the program stopped before the end of its data takes none of it, whatever the server says next.
 pub fn proof_a_stopped_copy_takes_no_data() void {
     var progress = any_valid();
-    sapo.assume(progress.copy != .none and !progress.has_copied);
+    sapo.assume(progress.copy != .none and !progress.unusual.has_copied);
     const is_refusal_due = progress_copy.refuse(&progress);
-    sapo.assert(is_refusal_due or progress.is_data_unwanted, "the refusal goes out now, or once the server asks");
+    sapo.assert(is_refusal_due or progress.unusual.is_data_unwanted, "the refusal goes out now, or once the server asks");
     const step = progress.receive(sapo.any(Received)) catch return;
     sapo.assert(step != .take_data, "no data goes out");
-    sapo.assert(!progress.has_copied or progress.is_copying, "the server has no end of the data");
+    sapo.assert(!progress.unusual.has_copied or progress.unusual.is_copying, "the server has no end of the data");
+}
+
+// How far a replication is. The proof takes any place that is valid and any one call, so it holds after any calls.
+
+/// The code compares positions and does nothing else with them. Sixteen of them give each order of the seven that a proof
+/// takes.
+fn any_position() core.Position {
+    return @enumFromInt(sapo.any(u4));
+}
+
+/// The program has confirmed no more than what came.
+fn is_valid_place(place: *const Place) bool {
+    return place.given.includes(place.confirmed);
+}
+
+fn change_place(place: *Place) void {
+    switch (sapo.any(enum { confirm, give, see, start })) {
+        .confirm => {
+            const position = any_position();
+            const came = place.given.includes(position);
+            sapo.assert(place.confirm(position) == came, "a program confirms what came, and nothing else");
+        },
+        .give => place.give(any_position()),
+        .see => place.see(any_position()),
+        .start => {
+            const server: Server = .{ .slot = any_position(), .end = any_position(), .shared = any_position() };
+            if (!place.can_start(&server)) return;
+            const from = place.start(&server);
+            sapo.assert(server.end.includes(from), "no session starts behind the log of its server");
+        },
+    }
+}
+
+pub fn proof_a_server_hears_only_what_the_program_stored() void {
+    var place: Place = .{ .is_first = sapo.any(bool), .confirmed = any_position(), .given = any_position(), .seen = any_position(), .said = any_position() };
+    sapo.assume(is_valid_place(&place));
+    const stored = place.confirmed;
+    change_place(&place);
+    sapo.assert(is_valid_place(&place), "the place stays valid");
+    sapo.assert(place.confirmed.includes(stored), "a program never takes back what it stored");
+    const said = place.say();
+    sapo.assert(said.includes(place.confirmed), "the server hears of each commit that the program stored");
+    sapo.assert(place.confirmed.includes(place.given) or said == place.confirmed, "a commit that is not stored holds the slot");
+    sapo.assert(place.said.includes(said), "the client knows what it said");
 }

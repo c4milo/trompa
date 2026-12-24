@@ -9,6 +9,9 @@ const string_len = core.reader.string_len;
 /// what longer inputs cost.
 const input_bytes_max = 64;
 
+/// The size of an `int8`. The code compares with it and does nothing else with it.
+const sized_bytes = @sizeOf(i64);
+
 fn string_len_holds(index: usize, bytes: []const u8) bool {
     return index <= bytes.len;
 }
@@ -36,17 +39,15 @@ pub fn proof_a_string_ends_at_a_zero_byte() void {
     string_len_contract.check(.{sapo.any_new_slice(u8, input_bytes_max)});
 }
 
-/// A reader that has taken any count of the bytes.
 fn any_reader() core.Reader {
-    const reader: core.Reader = .{ .bytes = sapo.any_new_slice(u8, input_bytes_max), .index = sapo.any(usize) };
-    sapo.assume(reader.index <= reader.bytes.len);
-    return reader;
+    return .init(sapo.any_new_slice(u8, input_bytes_max));
 }
 
-/// The reader took `count` bytes from where it was.
+/// The reader took the first `count` bytes that were left.
 fn assert_took(before: core.Reader, after: core.Reader, count: usize) void {
-    sapo.assert(after.index == before.index + count, "a read takes the bytes of its field");
-    sapo.assert(after.index <= after.bytes.len, "a read stays in its input");
+    sapo.assert(count <= before.left.len, "a read stays in its input");
+    sapo.assert(after.left.ptr == before.left.ptr + count, "a read takes the bytes of its field");
+    sapo.assert(after.left.len == before.left.len - count, "a read leaves the other bytes");
 }
 
 pub fn proof_take_gives_the_next_bytes_or_takes_nothing() void {
@@ -72,6 +73,18 @@ pub fn proof_string_gives_the_next_string_or_takes_nothing() void {
     assert_took(before, reader, text.len + 1);
 }
 
+/// A value of one size is what `value` gives, or it takes nothing.
+pub fn proof_a_value_of_one_size_is_the_next_value() void {
+    var reader = any_reader();
+    const before = reader;
+    var other = reader;
+    const bytes = reader.sized_value(sized_bytes) orelse return assert_took(before, reader, 0);
+    const same = (other.value() catch unreachable).?;
+    sapo.assert(same.ptr == bytes and same.len == sized_bytes, "both ways give the same bytes");
+    assert_took(before, reader, @sizeOf(i32) + sized_bytes);
+    assert_took(before, other, @sizeOf(i32) + sized_bytes);
+}
+
 /// An integer that a writer wrote reads back as itself, wherever the writer was.
 fn assert_int_reads_back(comptime Int: type) void {
     var buffer: [input_bytes_max]u8 = undefined;
@@ -83,7 +96,7 @@ fn assert_int_reads_back(comptime Int: type) void {
         sapo.assert(writer.index == start, "a write that fails writes nothing");
         return;
     };
-    var reader: core.Reader = .{ .bytes = writer.written(), .index = start };
+    var reader = core.Reader.init(writer.written()[start..]);
     sapo.assert((reader.int(Int) catch unreachable) == value, "an integer reads back as itself");
     sapo.assert(reader.rest().len == 0, "an integer reads back to its last byte");
 }

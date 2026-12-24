@@ -15,10 +15,10 @@ pub const RandomPool = union(enum) {
     with_replicas: pool_module.Pool(fixtures.random_with_replicas),
 
     /// The most connections of the two that log in or carry a cancel at one time.
-    pub const rooms_max: usize = rooms_of(fixtures.random_with_replicas);
+    pub const handshakes_max: usize = handshakes_of(fixtures.random_with_replicas);
 
-    fn rooms_of(options: pool_module.Options) usize {
-        return options.connections + options.replica_connections + options.cancels;
+    fn handshakes_of(options: pool_module.Options) usize {
+        return options.connections + options.replica_connections + options.cancels + @intFromBool(options.replicated.len > 0);
     }
 
     pub fn state(self: *RandomPool) *State {
@@ -79,6 +79,18 @@ pub const RandomPool = union(enum) {
     pub fn listen(self: *RandomPool, channel: []const u8, options: *const pool_module.ListenOptions, now_ns: u64) pool_module.ListenError!Handle {
         switch (self.*) {
             inline else => |*pool| return pool.listen(channel, options, now_ns),
+        }
+    }
+
+    pub fn replicate(self: *RandomPool, options: *const pool_module.ReplicateOptions, now_ns: u64) pool_module.ReplicateError!Handle {
+        switch (self.*) {
+            inline else => |*pool| return pool.replicate(options, now_ns),
+        }
+    }
+
+    pub fn confirm(self: *RandomPool, handle: Handle, position: pool_module.Position) error{UnknownPosition}!void {
+        switch (self.*) {
+            inline else => |*pool| return pool.confirm(handle, position),
         }
     }
 

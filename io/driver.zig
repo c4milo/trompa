@@ -152,8 +152,29 @@ fn run_turn(self: anytype, now: trompa.Now) void {
 fn start_operation(self: anytype, operation: *const trompa.Operation, now: trompa.Now) void {
     const id = operation.id;
     const socket = &self.sockets[id.connection];
+    switch (operation.kind) {
+        .receive => |bytes| {
+            assert(socket.receiving.wanted == null and bytes.len > 0);
+            socket.receiving.wanted = bytes;
+            const own: trompa.OperationId = .{ .connection = id.connection, .kind = .receive };
+            if (!give(self, own, now) and socket.receiving.staying == null) start_receive(self, own);
+        },
+        .send => |bytes| {
+            const own: trompa.OperationId = .{ .connection = id.connection, .kind = .send };
+            if (send_now(socket.descriptor.?, bytes)) |count| return complete(self, own, .{ .sent = count }, now);
+            submit(self, .send(user_data_of(@TypeOf(self.*).tag, own), socket.descriptor.?, bytes));
+        },
+        .resolve, .connect, .connect_unix, .close => start_rare(self, operation, now),
+    }
+}
+
+/// Starts an operation that a connection has when it opens or ends.
+noinline fn start_rare(self: anytype, operation: *const trompa.Operation, now: trompa.Now) void {
+    const id = operation.id;
+    const socket = &self.sockets[id.connection];
     const user_data = user_data_of(@TypeOf(self.*).tag, id);
     switch (operation.kind) {
+        .receive, .send => unreachable,
         .resolve => |text| start_name(self, id, text, now),
         .connect => |*to| {
             assert(socket.descriptor == null);
@@ -166,15 +187,6 @@ fn start_operation(self: anytype, operation: *const trompa.Operation, now: tromp
             socket.address = .{ .unix = unix_address_of(to) };
             socket.descriptor = rotor.sync.open_unix_socket() catch return complete(self, id, .failed, now);
             submit(self, .connect_unix(user_data, socket.descriptor.?, &socket.address.unix));
-        },
-        .receive => |bytes| {
-            assert(socket.receiving.wanted == null and bytes.len > 0);
-            socket.receiving.wanted = bytes;
-            if (!give(self, id, now) and socket.receiving.staying == null) start_receive(self, id);
-        },
-        .send => |bytes| {
-            if (send_now(socket.descriptor.?, bytes)) |count| return complete(self, id, .{ .sent = count }, now);
-            submit(self, .send(user_data, socket.descriptor.?, bytes));
         },
         .close => {
             // The pool closes a connection without a socket only while it waits for a name.
@@ -282,7 +294,11 @@ fn submit_waiting(self: anytype) void {
 }
 
 fn end_operation(self: anytype, id: trompa.OperationId, event: rotor.Event, now: trompa.Now) void {
-    if (id.kind == .receive) return end_receive(self, id, event, now);
+    if (id.kind == .receive) return end_receive(self, .{ .connection = id.connection, .kind = .receive }, event, now);
+    end_other(self, id, event, now);
+}
+
+noinline fn end_other(self: anytype, id: trompa.OperationId, event: rotor.Event, now: trompa.Now) void {
     assert(event.is_final());
     const socket = &self.sockets[id.connection];
     const count: ?usize = if (event.outcome()) |found| found else |_| null;
@@ -306,7 +322,7 @@ fn end_operation(self: anytype, id: trompa.OperationId, event: rotor.Event, now:
     }
 }
 
-fn complete(self: anytype, id: trompa.OperationId, result: trompa.Result, now: trompa.Now) void {
+inline fn complete(self: anytype, id: trompa.OperationId, result: trompa.Result, now: trompa.Now) void {
     self.pool.complete(id, &result, now);
 }
 

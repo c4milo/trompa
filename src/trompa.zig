@@ -5,6 +5,7 @@ const std = @import("std");
 const connection = @import("connection");
 const core = @import("core");
 const pool = @import("pool");
+const scram = @import("scram");
 const tls_module = @import("tls");
 const value = @import("value");
 
@@ -16,6 +17,8 @@ pub const SqlState = core.SqlState;
 pub const Statement = value.Statement;
 pub const Load = value.Load;
 pub const Notify = value.Notify;
+pub const Replicated = value.Replicated;
+pub const MaybeUnchanged = value.MaybeUnchanged;
 pub const Value = value.Value;
 pub const Array = value.Array;
 pub const Bytes = value.Bytes;
@@ -53,15 +56,26 @@ pub const tls = struct {
     pub const read_anchors = tls_module.read_anchors;
 };
 
+/// What a server stores for a password, for a program that makes roles (docs/design.md §10).
+pub const stored_password = struct {
+    pub const Salt = scram.stored_password.Salt;
+    pub const Options = scram.stored_password.Options;
+    pub const Error = scram.stored_password.Error;
+    pub const text_bytes_max = scram.stored_password.text_bytes_max;
+    pub const write = scram.stored_password.write;
+};
+
 pub const RequestOptions = pool.RequestOptions;
 pub const BeginOptions = pool.BeginOptions;
 pub const CopyOptions = pool.CopyOptions;
 pub const ListenOptions = pool.ListenOptions;
+pub const ReplicateOptions = pool.ReplicateOptions;
 pub const Flow = pool.Flow;
 pub const Position = pool.Position;
 pub const ServerRole = pool.ServerRole;
 pub const SubmitError = pool.SubmitError;
 pub const ListenError = pool.ListenError;
+pub const ReplicateError = pool.ReplicateError;
 pub const Handle = pool.Handle;
 pub const Transaction = pool.Transaction;
 pub const Event = pool.Event;
@@ -77,9 +91,13 @@ pub const CopyWriter = pool.CopyWriter;
 pub const CopyWriterError = pool.CopyWriterError;
 pub const CopyReader = pool.CopyReader;
 pub const Notification = pool.Notification;
+pub const Change = pool.Change;
+pub const ChangeError = pool.ChangeError;
 pub const Status = pool.Status;
 pub const ReplicaStatus = pool.ReplicaStatus;
+pub const ReplicationStatus = pool.ReplicationStatus;
 pub const ConnectCause = pool.ConnectCause;
+pub const SessionSetting = pool.SessionSetting;
 pub const ConnectFailure = pool.ConnectFailure;
 
 // What a driver needs. A program that uses `trompa_rotor` needs none of it.
@@ -96,11 +114,13 @@ comptime {
 
 test "the root exports each name of docs/design.md §4 that a step has built, and nothing else" {
     const expected = [_][]const u8{
-        "Cause", "Outcome", "ServerError", "SqlState", "Statement", "Load", "Notify", "Value", "Array", "Bytes", "CalendarDay", "Date", "Inet", "Interval", "Json", "Jsonb", "LocalTimestamp", "Numeric", "Time", "Timestamp", "Uuid", "Pool", "PoolOptions", "Config", "ConnectionUrl", "Endpoint", "UnixSocket", "Address", "Auth", "TokenForm", "Tls", "InitError", "PasswordError", "TokenError", "tls", "RequestOptions", "BeginOptions", "CopyOptions", "ListenOptions", "Flow", "Position", "ServerRole", "SubmitError", "ListenError", "Handle", "Transaction", "Event", "Done", "Failure", "Span", "LogEntry", "EndCause", "Severity", "Rows", "RowsError", "CopyWriter", "CopyWriterError", "CopyReader", "Notification", "Status", "ReplicaStatus", "ConnectCause", "ConnectFailure", "Now", "Operation", "OperationId", "Result",
+        "Cause", "Outcome", "ServerError", "SqlState", "Statement", "Load", "Notify", "Replicated", "MaybeUnchanged", "Value", "Array", "Bytes", "CalendarDay", "Date", "Inet", "Interval", "Json", "Jsonb", "LocalTimestamp", "Numeric", "Time", "Timestamp", "Uuid", "Pool", "PoolOptions", "Config", "ConnectionUrl", "Endpoint", "UnixSocket", "SessionSetting", "Address", "Auth", "TokenForm", "Tls", "InitError", "PasswordError", "TokenError", "tls", "stored_password", "RequestOptions", "BeginOptions", "CopyOptions", "ListenOptions", "ReplicateOptions", "Flow", "Position", "ServerRole", "SubmitError", "ListenError", "ReplicateError", "Handle", "Transaction", "Event", "Done", "Failure", "Span", "LogEntry", "EndCause", "Severity", "Rows", "RowsError", "CopyWriter", "CopyWriterError", "CopyReader", "Notification", "Change", "ChangeError", "Status", "ReplicaStatus", "ReplicationStatus", "ConnectCause", "ConnectFailure", "Now", "Operation", "OperationId", "Result",
     };
     const declarations = @typeInfo(@This()).@"struct".decls;
     try std.testing.expectEqual(expected.len, declarations.len);
     inline for (declarations, expected) |declaration, name| {
         try std.testing.expectEqualStrings(name, declaration.name);
     }
+    // The functions that check them are for the pool alone.
+    try std.testing.expectEqual(0, @typeInfo(PoolOptions).@"struct".decls.len);
 }
