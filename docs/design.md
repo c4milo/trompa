@@ -57,6 +57,10 @@ program with a database of its own needs around the client: the text that a serv
 for another role"), the versions of a schema (§4, "Versions of a schema"), and queries that waiting code polls (§4, "Queries
 to poll").
 
+Version 0.4.0 adds the settings of a session (§4, "Settings of a session"), sessions through a connection pooler such as
+PgBouncer (§9, "Behind a connection pooler"), and more types (§11): ranges, vectors, `hstore`, composite types, and any
+type that a program describes itself.
+
 Left out: physical replication, an ORM, MD5, GSSAPI and client certificates.
 
 ## 2. What the libraries give today
@@ -531,8 +535,8 @@ pub const Notification = struct { channel: []const u8, payload: []const u8, proc
 7. **The program must take the events.** While one waits, the connection reads nothing. The server then keeps each
    notification of all databases in one queue of 8 GB, and a NOTIFY fails when the queue is full.
 8. The connection has the probes of §9, and no age. A new session would lose notifications for no gain.
-9. A LISTEN needs a primary and a session of its own. A standby refuses it. PgBouncer gives a session to each
-   transaction with `pool_mode = transaction`, so the LISTEN is lost there and no error says so.
+9. A LISTEN needs a primary and a session of its own. A standby refuses it. Behind a connection pooler it can be lost,
+   and no error says so (§9, "Behind a connection pooler").
 
 To send one, a program runs a statement that trompa has ready. It can be in a transaction, and the others hear it
 only after the commit:
@@ -843,14 +847,43 @@ pub const ConnectionUrl = struct {
 1. The URL has the form of libpq: `postgres://user:password@host:port,host:port/database?name=value`. The scheme can
    also be `postgresql`. The texts go to `buffer`, and one with the length of the URL is always long enough.
 2. What the URL leaves out has the default of `Config`. `Config.check` then refuses a URL without a host or a user.
-3. The settings are `application_name`, `channel_binding`, `connect_timeout`, `min_protocol_version`, `sslmode`,
-   `sslnegotiation`, `sslrootcert` and `target_session_attrs`. Another one is `error.UnknownSetting`, so a word with
-   a spelling error never passes.
+3. The settings are `application_name`, `channel_binding`, `connect_timeout`, `min_protocol_version`, `options`,
+   `sslmode`, `sslnegotiation`, `sslrootcert` and `target_session_attrs`. Another one is `error.UnknownSetting`, so a
+   word with a spelling error never passes. A setting of PostgreSQL goes into `options`, as `options=-c%20geqo%3Doff`.
 4. The session checks the certificate, also with `sslmode=require` and `verify-ca`, for which libpq checks less. The
    word `disable` gives cleartext. `allow` and `prefer` are `error.InvalidSetting`, because libpq then falls back to
    cleartext.
 5. `sslrootcert` is a path, or the word `system`. The core opens no file, so the program reads the anchors.
 6. A URL without a password means `Auth.trust`: a server that asks for one is refused.
+
+### Settings of a session
+
+A program can set PostgreSQL's settings for each session of the pool, such as `search_path` or `lock_timeout`:
+
+```zig
+config.settings = &.{
+    .{ .name = "search_path", .value = "shop, public" },
+    .{ .name = "lock_timeout", .value = "2s" },
+};
+```
+
+1. Each setting goes out in the startup message, so it costs no round trip. It is then the default of the session, and
+   `RESET` goes back to it.
+2. A server that does not know a setting, or does not let the user change it, refuses the session. The log then has an
+   entry `start_failed` with the server's SQLSTATE.
+3. The names `user`, `database`, `options`, `replication`, `client_encoding`, `application_name` and `statement_timeout`
+   are `error.InvalidSetting`, because `Config` has a field for each or trompa needs its own value. So is a name that
+   starts with `_pq_.`, which the protocol keeps for itself. A pool has 16 settings at most.
+4. `Config.server_options` holds options as the command line of the server has them, such as `-c geqo=off`. It is
+   libpq's parameter `options`, and a URL can have it by that name. Some hosted services read the name of a project
+   from it.
+5. `Config.session_sql` is SQL that runs once at the start of each session, before the first request. It is for what no
+   setting can do, such as `LOAD`. It can hold several statements, as a script can, and it has the rest of
+   `startup_ns`. When it fails or leaves a transaction open, the session ends, and the log has an entry `start_failed`
+   with the cause `session_sql`.
+6. The connections of `listen` and `replicate` have the settings too. They do not run `session_sql`.
+7. A session goes back to the pool as a request leaves it. So a `SET` stays for the next request, and `SET LOCAL` in a
+   transaction does not (§9).
 
 ### A server on the same machine
 
@@ -1131,7 +1164,7 @@ A second try then waits for the first one to end. `examples/compare_and_swap.zig
 Three limits, from the inside out:
 
 1. `Config.statement_timeout_ms` is sent when the connection starts, and the server enforces it. It
-   holds even when the client has died. The default is 30 s.
+   holds even when the client has died. The default is 30 s. Zero sends nothing, so the server's own setting holds.
 2. `RequestOptions.deadline_ns` covers the queue, the connection and the query. The pool has no
    default for it, and the client's `timeout` has 30 s. So no query waits forever by accident.
 3. `cancel` ends a request early.
@@ -1205,6 +1238,37 @@ Rules:
   session says goodbye, for `farewell_ns_max` at most.
 - **A deadlock that the pool cannot see.** A caller that holds a transaction and waits for a request
   outside it can wait for its own connection. The deadline ends it.
+
+### Behind a connection pooler
+
+A pooler such as PgBouncer stands between the clients and the server. It has fewer sessions with the server than it has
+clients. With `pool_mode = transaction`, a client has one of them for one transaction, and maybe another one for the next.
+With `pool_mode = session`, a client keeps its session until it goes.
+
+What works through both modes: statements, batches, transactions, scripts, COPY, database migrations, deadlines and
+cancels. PgBouncer 1.21 and later follow prepared statements when `max_prepared_statements` is more than zero, which is
+the default since 1.24.
+
+1. **PgBouncer refuses a setting that it does not know, and `statement_timeout` is one of them.** trompa sends that one
+   unless `Config.statement_timeout_ms` is zero. The log then has `start_failed` with the server's error `08P01`,
+   "unsupported startup parameter: statement_timeout". There are two ways out:
+   - `track_extra_parameters = IntervalStyle, statement_timeout` in the configuration of PgBouncer. It then gives the
+     timeout to each session of the server that it takes for this client.
+   - `Config.statement_timeout_ms = 0`. The timeouts of the requests still hold, because trompa cancels a statement that
+     is late. What is lost is the limit that holds when the program itself has died. The role can have one:
+     `ALTER ROLE app SET statement_timeout = '30s'`.
+2. The same holds for each name in `Config.settings`. A setting of the role or of the database needs nothing from the
+   pooler.
+3. With `pool_mode = transaction`, what belongs to a session is lost or goes to another client: `listen`, `SET` without
+   `LOCAL`, temporary tables, advisory locks of a session, and `Config.session_sql`. trompa cannot see the mode, so it
+   does not refuse them.
+4. A replication goes to the server itself.
+5. **An error of a pooler proves nothing.** When the server dies in a commit, the pooler ends its client with a FATAL error
+   of its own. FATAL says nothing of the commit (§7), so the outcome is `unknown`.
+6. trompa asks each session at its start whether the server is a standby. A pooler answers that for the server which it
+   knew first. So an endpoint is a pooler in front of one server, and not one that shares its clients between a primary and
+   its replicas.
+7. PgBouncer has no SCRAM-SHA-256-PLUS, so `is_binding_required` must be false there.
 
 ### What a turn looks at
 
@@ -1429,12 +1493,10 @@ const text = try trompa.stored_password.write(&buffer, password, .{ .salt = &sal
 - `client_encoding` is set to UTF-8 at the start, and a server that reports another one is refused.
 - A column of a domain reads as its base type.
 - Each database gives an enum an id of its own, which trompa cannot know when a program compiles. So a Zig enum
-  takes each type that is not built in, and it checks the names in each value. A field of another Zig type never
-  takes such a type.
+  without `postgres_type` takes each type that is not built in, and it checks the names in each value.
 - The server chooses the type of each parameter, and trompa checks it. PostgreSQL gives a parameter of a
-  domain the type of the domain, and an array the exact type of its column. So such a parameter needs a
-  cast in the SQL, as `$1::text` or `$1::text[]`. A `[]const u8` goes to each of the four text types. An
-  array of an enum needs two casts, as `$1::text[]::mood[]`.
+  domain the type of the domain, so such a parameter needs a cast in the SQL, as `$1::text`. A `[]const u8` goes to each
+  of the four text types, and a `[]const []const u8` to an array of each.
 - `$1 IS NULL` alone gives the server no type to choose, and it answers with an error. A cast helps here
   too.
 - A `timestamptz` or a `timestamp` later than January 294247 reads as `error.TimestampOutOfRange`. PostgreSQL
@@ -1446,6 +1508,87 @@ const text = try trompa.stored_password.write(&buffer, password, .{ .salt = &sal
   reads a text of a date or a time, because PostgreSQL has a setting for the order of its parts.
 - An array is read in place by an iterator, so its length needs no limit of its own. The read of the row
   checks each element first, so no step of the iterator can fail.
+
+### Ranges
+
+`trompa.Range(T)` holds a range of `i32`, `i64`, `trompa.Numeric`, `trompa.Date`, `trompa.LocalTimestamp` or
+`trompa.Timestamp`, which are PostgreSQL's six ranges. `trompa.Multirange(T)` holds a list of ranges, such as an
+`int4multirange`.
+
+```zig
+const stay: trompa.Range(trompa.Date) = .from(arrival, departure); // with the first day and without the last one
+```
+
+A range is `empty`, or it is `between` two bounds. A bound is `none`, `included` or `excluded`. PostgreSQL writes a range of
+whole numbers or days with its lower bound included and its upper bound excluded.
+
+### Types that a database made
+
+Such a type has a name in the SQL of the database, and an id that is another one in each database. A Zig type says the name in
+`postgres_type`, as SQL writes it:
+
+```zig
+const Address = struct {
+    street: []const u8,
+    zip: ?i32,
+
+    pub const postgres_type = "shop.address"; // CREATE TYPE shop.address AS (street text, zip int4)
+};
+```
+
+| PostgreSQL | Zig |
+| --- | --- |
+| a composite type, or the row type of a table | a struct with the attributes in their order, and `postgres_type` |
+| `record`, as `ROW(id, name)` gives | the same, with the name `record`; for a column alone |
+| an enum | an enum with `postgres_type`; it then takes that type alone |
+| `vector` and `halfvec` of pgvector | `trompa.Vector`, `trompa.HalfVector` |
+| `hstore` | `trompa.Hstore` |
+| another type, such as `geometry` of PostGIS | `trompa.Binary("geometry")`, with the bytes that PostgreSQL sends and takes |
+| another type that the program reads and writes itself | a struct with `postgres_type`, `from_postgres` and `to_postgres` |
+| arrays of these | as arrays of the other types |
+
+1. **trompa checks such a type before the statement runs, as it checks each other one.** When a connection prepares a
+   statement, it also asks the server to describe the names, with a query that never runs:
+   `SELECT NULL::shop.address, (NULL::shop.address).*`. The answer has the id of each name, and the name and the type of each
+   attribute. It comes in the round trip that the preparation takes anyway.
+2. The attributes must have the names, the order and the types of the struct's fields. When one differs, the request fails
+   with `type_mismatch`.
+3. A name that the database does not have fails the request with the server's own error. The next use asks again. So a
+   program can make an extension with a migration, and then use its types on the same connections.
+4. The name is looked up as in all SQL, along the `search_path` of the session.
+5. A value of a composite type also holds the count of its attributes and the id of each. trompa checks them in each value,
+   up to the ids that only the database knows.
+6. The server gives no names for a `record`. So a field of one cannot have a type with a `postgres_type`.
+7. `rows.get` for SQL that is known only at run time does not take such types, because nothing has checked them. A cast to
+   a built-in type helps, such as `embedding::real[]`. `Replicated` does not take them yet.
+8. `trompa.Vector.from(numbers)` is a parameter. A vector from a row keeps its numbers there: `count`, `at` and `copy_to`
+   read them. `trompa.Hstore` has the same two forms, and an iterator.
+
+A type of the program's own has two functions. `from_postgres` reads what `typsend` of the type writes, and `to_postgres` writes
+what `typreceive` reads:
+
+```zig
+const Point = struct {
+    x: f64,
+    y: f64,
+
+    pub const postgres_type = "point";
+
+    pub fn from_postgres(bytes: []const u8) trompa.ReadError!Point {
+        var reader: trompa.BinaryReader = .init(bytes);
+        const point: Point = .{ .x = try reader.float(f64), .y = try reader.float(f64) };
+        try reader.finish();
+        return point;
+    }
+
+    pub fn to_postgres(point: *const Point, writer: *trompa.BinaryWriter) trompa.WriteError!void {
+        try writer.float(f64, point.x);
+        try writer.float(f64, point.y);
+    }
+};
+```
+
+trompa writes the length before the value itself. `from_postgres` gets bytes that a server sent, so it must check each length.
 
 ## 12. Named limits and memory
 
@@ -1465,7 +1608,8 @@ measured, unless the reason says otherwise.
 | `numeric_scale_max` | 16,383 | PostgreSQL's own limit for the decimals of a `numeric` |
 | `numeric_digits_max` | 11 | the digits of base 10,000 that an `i128` can fill |
 | `requests_max` | 32 | the requests of one transaction that a connection has sent or will send |
-| `settings_max` | 8 | the settings of a startup message |
+| `session_settings_max` | 16 | the settings that a program gives to each session |
+| `settings_max` | 23 | the settings of a startup message, with 7 of trompa |
 | `request_bytes` | 8,192, option | the parameters of one request; more is `error.RequestTooLarge` |
 | `message_bytes` | 65,536, option | the longest server message that is kept whole, such as a row |
 | `record_bytes_max` | 16,645 | RFC 9846: 5 for the header, 16,384, and 256 for expansion |
