@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import platform
+import random
 import resource
 import socket
 import statistics
@@ -71,7 +72,7 @@ class Comparison:
         results = {panel: {library.name: [] for library in self.able(work)} for panel, (work, _) in self.panels(THROUGHPUT_PANELS).items()}
         for number in range(self.options.rounds):
             for panel, (work, is_secure) in self.panels(THROUGHPUT_PANELS).items():
-                for library in self.able(work):
+                for library in in_random_order(self.able(work)):
                     results[panel][library.name].append(self.run_closed(library, work, is_secure))
             print(f"throughput: round {number + 1} of {self.options.rounds}", flush=True)
         return results
@@ -107,9 +108,9 @@ class Comparison:
         before is no library of the chart, so it does not count."""
         results = {library.name: {} for library in self.able(work)}
         for rate in RATES:
-            rounds = [[self.run_at_rate(library, work, is_secure, rate) for library in self.able(work)] for _ in range(self.options.latency_rounds)]
-            for index, library in enumerate(self.able(work)):
-                results[library.name][rate] = [runs[index] for runs in rounds]
+            for _ in range(self.options.latency_rounds):
+                for library in in_random_order(self.able(work)):
+                    results[library.name].setdefault(rate, []).append(self.run_at_rate(library, work, is_secure, rate))
             failed = [name for name, runs in results.items() if name != release_before.NAME and not all(holds(run) for run in runs[rate])]
             print(f"latency, {panel}: {rate} a second" + (f", which {', '.join(failed)} did not hold" if failed else ""), flush=True)
             if failed:
@@ -139,6 +140,11 @@ class Comparison:
         return json.loads(output) | {"cpu_seconds": busy_seconds}
 
 
+def in_random_order(libraries):
+    """What ran before can change the next run by a few percent. In a fixed order, that would always meet the same library."""
+    return random.sample(libraries, len(libraries))
+
+
 def chosen(names):
     """The libraries of these names, or all of them."""
     if not names:
@@ -151,7 +157,7 @@ def chosen(names):
 
 
 def with_release_before(names, tag):
-    """The libraries to run. The release before comes right before trompa, which is the first of all libraries."""
+    """The libraries to run, with the release that has this tag."""
     if tag is None:
         return chosen(names)
     if tag == LAST:
@@ -159,7 +165,7 @@ def with_release_before(names, tag):
     if tag is None:
         print("no release comes before this commit", flush=True)
         return chosen(names)
-    return [release_before.library(tag, METHOD), *chosen(names)]
+    return [*chosen(names), release_before.library(tag, METHOD)]
 
 
 def set_apart(results):
