@@ -30,25 +30,27 @@ static void build(int describe) {
    lines of data of a connection, each RAW_DATA_STRIDE bytes after the other. Half of them are written. */
 static int code_lines, data_lines, code_stride = 64, data_stride = 64; static unsigned turn; static volatile char seen;
 static char *sled, *touched;
+static int code_run; /* So many lines after each other, and the next ones in the next page. */
+static size_t place(int i) { return code_run ? (size_t)(i / code_run) * 4096 + (size_t)(i % code_run) * 64 + 64 * ((i / code_run * 7) % 40) : (size_t)i * code_stride; }
 static int number(const char *name, int other) { return getenv(name) ? atoi(getenv(name)) : other; }
 static void make_library(void) {
-    code_lines = number("RAW_CODE", 0); data_lines = number("RAW_DATA", 0); code_stride = number("RAW_CODE_STRIDE", 64); data_stride = number("RAW_DATA_STRIDE", 64);
-    size_t bytes = (size_t)(code_lines + 1) * code_stride + 64;
+    code_lines = number("RAW_CODE", 0); data_lines = number("RAW_DATA", 0); code_stride = number("RAW_CODE_STRIDE", 64); data_stride = number("RAW_DATA_STRIDE", 64); code_run = number("RAW_CODE_RUN", 0);
+    size_t bytes = place(code_lines + 1) + 8192;
     sled = mmap(0, bytes, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     touched = mmap(0, (size_t)N * (data_lines + 1) * data_stride, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (sled == MAP_FAILED || touched == MAP_FAILED) { perror("mmap"); exit(1); }
     for (int i = 0; i <= code_lines; i++) {
-        char *at = sled + (size_t)i * code_stride;
+        char *at = sled + place(i); size_t step = place(i + 1) - place(i);
 #if defined(__aarch64__)
-        uint32_t word = i < code_lines ? 0x14000000u | (uint32_t)(code_stride / 4) : 0xd65f03c0u; memcpy(at, &word, 4);
+        uint32_t word = i < code_lines ? 0x14000000u | (uint32_t)(step / 4) : 0xd65f03c0u; memcpy(at, &word, 4);
 #else
-        int32_t far = code_stride - 5; if (i < code_lines) { at[0] = (char)0xe9; memcpy(at + 1, &far, 4); } else at[0] = (char)0xc3;
+        int32_t far = (int32_t)step - 5; if (i < code_lines) { at[0] = (char)0xe9; memcpy(at + 1, &far, 4); } else at[0] = (char)0xc3;
 #endif
     }
     __builtin___clear_cache(sled, sled + bytes);
 }
 static void act_as_library(void) {
-    if (code_lines) ((void (*)(void))sled)();
+    if (code_lines) ((void (*)(void))(sled + place(0)))();
     char *own = touched + (size_t)(turn++ % N) * data_lines * data_stride;
     for (int i = 0; i < data_lines; i++) { char *at = own + (size_t)i * data_stride; if (i & 1) *at = (char)i; else seen = *at; }
 }
