@@ -77,8 +77,8 @@ consumer alone.
   paragraphs and 100 words or fewer. The body says why.
 - A commit message names no AI tool, and neither does a pull request, a comment or an issue. No
   `Co-Authored-By` trailer. The rule overrides a tool that asks for one.
-- `zig build hooks`, once after a clone, makes git check the messages before each push. `zig build
-  lint-commits` runs the same check.
+- `zig build hooks`, once after a clone, makes git check the messages, the format and the lint before each
+  push. `zig build lint-commits` checks the messages, and `zig build pre-push` checks the rest.
 - Stage each file by its path.
 
 ## Layout

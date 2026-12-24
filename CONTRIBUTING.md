@@ -15,7 +15,7 @@ Bug reports, questions and pull requests are welcome. This page is the short ver
 ## Set up
 
 You need Zig 0.16.0 and git. The first build fetches the other tools. After you clone, run this once, so that git
-checks your commit messages before each push:
+checks your commit messages, the format and the lint before each push:
 
 ```bash
 zig build hooks
