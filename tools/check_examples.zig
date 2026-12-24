@@ -135,9 +135,8 @@ const outputs = [_][]const u8{
     // The script has one answer for each job that the program takes.
     "send the welcome mail\nsend the welcome mail\n",
     "info(trompa): connection N, endpoint N, server process N: opened in N ms\n" ++
-        "span from N to N\n  db.system.name = postgresql\n  db.query.text = SELECT email FROM users WHERE id = $N\n" ++
-        "  server.address = " ++ sim.certificates.host ++ "\n  waited for N ns\n  answered after N ns\n" ++
-        "info(trompa): connection N, endpoint N, server process N: ended (closed)\n",
+        "info(trompa): connection N, endpoint N, server process N: ended (closed)\n" ++
+        "N bytes of spans for the collector\n",
     "ada@example.com\n",
     "Ada\n",
     "put 1: anvil, 3 in stock\nsaved\n",

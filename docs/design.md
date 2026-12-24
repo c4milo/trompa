@@ -827,7 +827,8 @@ pub const LogEntry = struct {
 6. A connection to a replica that finds the primary says `not_replica`. Its level is `.info`, because the pool looks
    at each endpoint.
 
-[logs_and_traces.zig](../examples/logs_and_traces.zig) prints both, with the names that OpenTelemetry has for them.
+[logs_and_traces.zig](../examples/logs_and_traces.zig) prints the entries, and gives each span to `stdx.trace` with the
+names that OpenTelemetry has for its values.
 
 ### A `postgres://` URL
 

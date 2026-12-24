@@ -290,12 +290,22 @@ trompa writes no log of its own, and it calls none of your functions. It keeps w
 
 The last event of each request has a `span`. It holds the SQL, the server, and four times: when you submitted the
 request, when a connection took it, when the first answer came, and when it ended. So you see whether a slow request
-waited for the server or for a free connection. The times come from a clock that never jumps, so add the difference to
-the time of day:
+waited for the server or for a free connection.
+
+Give these values to the tracer of your program. With `stdx.trace` of [stdx](https://github.com/c4milo/stdx), which
+writes the format of [OpenTelemetry](https://opentelemetry.io), that is one call when the request has ended:
 
 ```zig
-const unix_ns = std.Io.Clock.real.now(io).nanoseconds - std.Io.Clock.awake.now(io).nanoseconds;
-std.debug.print("span from {d} to {d}\n", .{ unix_ns + span.submitted_ns, unix_ns + span.ended_ns });
+var span: ReadUserSpan = .start(&tracer, null, timing.submitted_ns);
+span.end(&.{ .time = timing.ended_ns, .status = if (failure == null) .unset else .err }, .{
+    .@"db.system.name" = "postgresql",
+    .@"db.query.text" = timing.sql,
+    .@"server.address" = if (timing.endpoint) |index| settings.config.endpoints[index].certificate_name() else null,
+    .@"error.type" = if (failure) |failed| @tagName(failed.cause) else null,
+    .@"db.response.status_code" = if (sqlstate) |*text| @as([]const u8, text) else null,
+    // How long the request waited for a connection.
+    .@"shop.waited_ns" = if (timing.sent_ns) |sent_ns| sent_ns - timing.submitted_ns else null,
+});
 ```
 
 `take_log` says what happened to the connections: each one that opened, failed to start or ended, and why. Take the
@@ -316,7 +326,7 @@ warning(trompa): connection 0, endpoint 0, server process 4711: ended (lost), ne
 ```
 
 Neither one holds a password or a parameter. The server's own message can hold a value from a table, so the line has
-its code alone. [logs_and_traces.zig](examples/logs_and_traces.zig) prints both, with the names of OpenTelemetry.
+its code alone. [logs_and_traces.zig](examples/logs_and_traces.zig) is a whole program that does both.
 
 ### Tokens and passwords that change
 
