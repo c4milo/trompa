@@ -1,0 +1,311 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 410 1332" width="410" height="1332" role="img" aria-labelledby="title">
+<title id="title">CPU time, compared with trompa</title>
+<style>
+svg { --surface:#fcfcfb; --ink:#0b0b0b; --ink2:#52514e; --muted:#73726c; --grid:#e4e3df; --other:#a3a29c; --own:#2a78d6; --better:#1a7f37; --worse:#cf222e; }
+@media (prefers-color-scheme: dark) {
+  svg { --surface:#1a1a19; --ink:#f0efec; --ink2:#c3c2b7; --muted:#9a998f; --grid:#33332f; --other:#7d7c75; --own:#3987e5; --better:#3fb950; --worse:#f85149; }
+}
+text { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: var(--ink); }
+.title { font-size: 16px; font-weight: 600; }
+.line, .row { font-size: 12px; fill: var(--ink2); }
+.own { font-size: 12px; font-weight: 600; fill: var(--own); }
+.panel { font-size: 13.5px; font-weight: 600; }
+.value { font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.tick, .lack { font-size: 11px; fill: var(--muted); }
+.better { fill: var(--better); font-weight: 600; }
+.worse { fill: var(--worse); font-weight: 600; }
+</style>
+<rect width="410" height="1332" rx="8" fill="var(--surface)"/>
+<text class="title" x="14.0" y="28.0" text-anchor="start">CPU time, compared with trompa</text>
+<text class="line" x="14.0" y="48.0" text-anchor="start">Left is better. Each dot compares a library with trompa, which is</text>
+<text class="line" x="14.0" y="64.0" text-anchor="start">the line at 1×. At 2×, it needs twice the CPU time. A thin line spans</text>
+<text class="line" x="14.0" y="80.0" text-anchor="start">all runs. “Level” says that the runs of both overlap.</text>
+<text class="line" x="14.0" y="96.0" text-anchor="start">trompa 0.3.0, commit 1ce97779 on io_uring. Run 51523985370.</text>
+<text class="line" x="14.0" y="112.0" text-anchor="start">3 × Neoverse-N2. PostgreSQL 18.7.</text>
+<text class="panel" x="14.0" y="154.0" text-anchor="start">One row</text>
+<text class="row" x="106.0" y="183.0" text-anchor="end">libpq</text>
+<text class="own" x="106.0" y="205.0" text-anchor="end">trompa</text>
+<text class="row" x="106.0" y="227.0" text-anchor="end">tokio-postgres</text>
+<text class="row" x="106.0" y="249.0" text-anchor="end">pg.zig</text>
+<text class="row" x="106.0" y="271.0" text-anchor="end">pgx</text>
+<text class="row" x="106.0" y="293.0" text-anchor="end">Postgres.js</text>
+<text class="row" x="106.0" y="315.0" text-anchor="end">asyncpg</text>
+<text class="row" x="106.0" y="337.0" text-anchor="end">node-postgres</text>
+<path d="M114.0 168.0V344.0" stroke="var(--grid)"/>
+<text class="tick" x="114.0" y="357.0" text-anchor="middle">0.5×</text>
+<path d="M137.4 168.0V344.0" stroke="var(--ink2)"/>
+<text class="tick" x="137.4" y="357.0" text-anchor="middle">1×</text>
+<path d="M160.9 168.0V344.0" stroke="var(--grid)"/>
+<text class="tick" x="160.9" y="357.0" text-anchor="middle">2×</text>
+<path d="M184.3 168.0V344.0" stroke="var(--grid)"/>
+<text class="tick" x="184.3" y="357.0" text-anchor="middle">4×</text>
+<path d="M207.7 168.0V344.0" stroke="var(--grid)"/>
+<text class="tick" x="207.7" y="357.0" text-anchor="middle">8×</text>
+<path d="M231.1 168.0V344.0" stroke="var(--grid)"/>
+<text class="tick" x="231.1" y="357.0" text-anchor="middle">16×</text>
+<path d="M254.6 168.0V344.0" stroke="var(--grid)"/>
+<text class="tick" x="254.6" y="357.0" text-anchor="middle">32×</text>
+<path d="M278.0 168.0V344.0" stroke="var(--grid)"/>
+<text class="tick" x="278.0" y="357.0" text-anchor="middle">64×</text>
+<path d="M133.3 179.0H137.1" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="134.9" cy="179.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M134.8 201.0H138.1" stroke="var(--own)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="137.4" cy="201.0" r="4.5" fill="var(--own)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M140.3 223.0H145.1" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="142.3" cy="223.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M140.6 245.0H144.6" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="142.6" cy="245.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M151.9 267.0H156.4" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="153.3" cy="267.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M177.7 289.0H182.2" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="180.1" cy="289.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M172.6 311.0H183.7" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="181.5" cy="311.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M193.6 333.0H198.3" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="196.6" cy="333.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<text class="tick" x="346.0" y="154.0" text-anchor="end">µs</text>
+<text class="tick" x="396.0" y="154.0" text-anchor="end">ratio</text>
+<text class="value" x="346.0" y="183.0" text-anchor="end">8.12</text>
+<text class="value" x="396.0" y="183.0" text-anchor="end">level</text>
+<text class="value" x="346.0" y="205.0" text-anchor="end">8.52</text>
+<text class="value" x="396.0" y="205.0" text-anchor="end"></text>
+<text class="value" x="346.0" y="227.0" text-anchor="end">10.0</text>
+<text class="value" x="396.0" y="227.0" text-anchor="end">1.16×</text>
+<text class="value" x="346.0" y="249.0" text-anchor="end">10.1</text>
+<text class="value" x="396.0" y="249.0" text-anchor="end">1.16×</text>
+<text class="value" x="346.0" y="271.0" text-anchor="end">14.0</text>
+<text class="value" x="396.0" y="271.0" text-anchor="end">1.60×</text>
+<text class="value" x="346.0" y="293.0" text-anchor="end">31.3</text>
+<text class="value" x="396.0" y="293.0" text-anchor="end">3.5×</text>
+<text class="value" x="346.0" y="315.0" text-anchor="end">32.9</text>
+<text class="value" x="396.0" y="315.0" text-anchor="end">3.7×</text>
+<text class="value" x="346.0" y="337.0" text-anchor="end">48.6</text>
+<text class="value" x="396.0" y="337.0" text-anchor="end">5.8×</text>
+<text class="panel" x="14.0" y="396.0" text-anchor="start">Batch of 16, for each statement</text>
+<text class="own" x="106.0" y="425.0" text-anchor="end">trompa</text>
+<text class="row" x="106.0" y="447.0" text-anchor="end">libpq</text>
+<text class="row" x="106.0" y="469.0" text-anchor="end">pgx</text>
+<text class="row" x="106.0" y="491.0" text-anchor="end">tokio-postgres</text>
+<text class="row" x="106.0" y="513.0" text-anchor="end">Postgres.js</text>
+<text class="row" x="106.0" y="535.0" text-anchor="end">node-postgres</text>
+<text class="lack" x="106.0" y="557.0" text-anchor="end">pg.zig</text>
+<text class="lack" x="396.0" y="557.0" text-anchor="end">no call for this</text>
+<text class="lack" x="106.0" y="579.0" text-anchor="end">asyncpg</text>
+<text class="lack" x="396.0" y="579.0" text-anchor="end">no call for this</text>
+<path d="M114.0 410.0V586.0" stroke="var(--grid)"/>
+<text class="tick" x="114.0" y="599.0" text-anchor="middle">0.5×</text>
+<path d="M137.4 410.0V586.0" stroke="var(--ink2)"/>
+<text class="tick" x="137.4" y="599.0" text-anchor="middle">1×</text>
+<path d="M160.9 410.0V586.0" stroke="var(--grid)"/>
+<text class="tick" x="160.9" y="599.0" text-anchor="middle">2×</text>
+<path d="M184.3 410.0V586.0" stroke="var(--grid)"/>
+<text class="tick" x="184.3" y="599.0" text-anchor="middle">4×</text>
+<path d="M207.7 410.0V586.0" stroke="var(--grid)"/>
+<text class="tick" x="207.7" y="599.0" text-anchor="middle">8×</text>
+<path d="M231.1 410.0V586.0" stroke="var(--grid)"/>
+<text class="tick" x="231.1" y="599.0" text-anchor="middle">16×</text>
+<path d="M254.6 410.0V586.0" stroke="var(--grid)"/>
+<text class="tick" x="254.6" y="599.0" text-anchor="middle">32×</text>
+<path d="M278.0 410.0V586.0" stroke="var(--grid)"/>
+<text class="tick" x="278.0" y="599.0" text-anchor="middle">64×</text>
+<path d="M136.7 421.0H139.9" stroke="var(--own)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="137.4" cy="421.0" r="4.5" fill="var(--own)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M146.6 443.0H150.4" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="148.7" cy="443.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M179.6 465.0H184.5" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="183.0" cy="465.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M200.4 487.0H204.9" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="201.8" cy="487.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M202.4 509.0H208.8" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="206.1" cy="509.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M255.7 531.0H260.2" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="258.2" cy="531.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<text class="tick" x="346.0" y="396.0" text-anchor="end">µs</text>
+<text class="tick" x="396.0" y="396.0" text-anchor="end">ratio</text>
+<text class="value" x="346.0" y="425.0" text-anchor="end">0.71</text>
+<text class="value" x="396.0" y="425.0" text-anchor="end"></text>
+<text class="value" x="346.0" y="447.0" text-anchor="end">1.00</text>
+<text class="value" x="396.0" y="447.0" text-anchor="end">1.40×</text>
+<text class="value" x="346.0" y="469.0" text-anchor="end">2.71</text>
+<text class="value" x="396.0" y="469.0" text-anchor="end">3.8×</text>
+<text class="value" x="346.0" y="491.0" text-anchor="end">5.01</text>
+<text class="value" x="396.0" y="491.0" text-anchor="end">6.7×</text>
+<text class="value" x="346.0" y="513.0" text-anchor="end">5.45</text>
+<text class="value" x="396.0" y="513.0" text-anchor="end">7.6×</text>
+<text class="value" x="346.0" y="535.0" text-anchor="end">26.2</text>
+<text class="value" x="396.0" y="535.0" text-anchor="end">35.6×</text>
+<text class="panel" x="14.0" y="638.0" text-anchor="start">100 rows</text>
+<text class="own" x="106.0" y="667.0" text-anchor="end">trompa</text>
+<text class="row" x="106.0" y="689.0" text-anchor="end">pg.zig</text>
+<text class="row" x="106.0" y="711.0" text-anchor="end">libpq</text>
+<text class="row" x="106.0" y="733.0" text-anchor="end">tokio-postgres</text>
+<text class="row" x="106.0" y="755.0" text-anchor="end">pgx</text>
+<text class="row" x="106.0" y="777.0" text-anchor="end">Postgres.js</text>
+<text class="row" x="106.0" y="799.0" text-anchor="end">asyncpg</text>
+<text class="row" x="106.0" y="821.0" text-anchor="end">node-postgres</text>
+<path d="M114.0 652.0V828.0" stroke="var(--grid)"/>
+<text class="tick" x="114.0" y="841.0" text-anchor="middle">0.5×</text>
+<path d="M137.4 652.0V828.0" stroke="var(--ink2)"/>
+<text class="tick" x="137.4" y="841.0" text-anchor="middle">1×</text>
+<path d="M160.9 652.0V828.0" stroke="var(--grid)"/>
+<text class="tick" x="160.9" y="841.0" text-anchor="middle">2×</text>
+<path d="M184.3 652.0V828.0" stroke="var(--grid)"/>
+<text class="tick" x="184.3" y="841.0" text-anchor="middle">4×</text>
+<path d="M207.7 652.0V828.0" stroke="var(--grid)"/>
+<text class="tick" x="207.7" y="841.0" text-anchor="middle">8×</text>
+<path d="M231.1 652.0V828.0" stroke="var(--grid)"/>
+<text class="tick" x="231.1" y="841.0" text-anchor="middle">16×</text>
+<path d="M254.6 652.0V828.0" stroke="var(--grid)"/>
+<text class="tick" x="254.6" y="841.0" text-anchor="middle">32×</text>
+<path d="M278.0 652.0V828.0" stroke="var(--grid)"/>
+<text class="tick" x="278.0" y="841.0" text-anchor="middle">64×</text>
+<path d="M136.5 663.0H139.5" stroke="var(--own)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="137.4" cy="663.0" r="4.5" fill="var(--own)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M139.5 685.0H142.8" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="140.7" cy="685.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M146.7 707.0H148.7" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="148.0" cy="707.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M163.8 729.0H167.3" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="165.7" cy="729.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M171.8 751.0H175.5" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="174.6" cy="751.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M204.9 773.0H208.8" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="207.4" cy="773.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M230.2 795.0H233.7" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="232.0" cy="795.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M240.8 817.0H245.2" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="244.0" cy="817.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<text class="tick" x="346.0" y="638.0" text-anchor="end">µs</text>
+<text class="tick" x="396.0" y="638.0" text-anchor="end">ratio</text>
+<text class="value" x="346.0" y="667.0" text-anchor="end">11.7</text>
+<text class="value" x="396.0" y="667.0" text-anchor="end"></text>
+<text class="value" x="346.0" y="689.0" text-anchor="end">12.7</text>
+<text class="value" x="396.0" y="689.0" text-anchor="end">1.10×</text>
+<text class="value" x="346.0" y="711.0" text-anchor="end">15.8</text>
+<text class="value" x="396.0" y="711.0" text-anchor="end">1.37×</text>
+<text class="value" x="346.0" y="733.0" text-anchor="end">26.7</text>
+<text class="value" x="396.0" y="733.0" text-anchor="end">2.3×</text>
+<text class="value" x="346.0" y="755.0" text-anchor="end">34.1</text>
+<text class="value" x="396.0" y="755.0" text-anchor="end">3.0×</text>
+<text class="value" x="346.0" y="777.0" text-anchor="end">92.1</text>
+<text class="value" x="396.0" y="777.0" text-anchor="end">7.9×</text>
+<text class="value" x="346.0" y="799.0" text-anchor="end">189</text>
+<text class="value" x="396.0" y="799.0" text-anchor="end">16.4×</text>
+<text class="value" x="346.0" y="821.0" text-anchor="end">269</text>
+<text class="value" x="396.0" y="821.0" text-anchor="end">23.4×</text>
+<text class="panel" x="14.0" y="880.0" text-anchor="start">Load of 1,000 rows with COPY</text>
+<text class="row" x="106.0" y="909.0" text-anchor="end">libpq</text>
+<text class="own" x="106.0" y="931.0" text-anchor="end">trompa</text>
+<text class="row" x="106.0" y="953.0" text-anchor="end">tokio-postgres</text>
+<text class="row" x="106.0" y="975.0" text-anchor="end">pgx</text>
+<text class="row" x="106.0" y="997.0" text-anchor="end">node-postgres</text>
+<text class="row" x="106.0" y="1019.0" text-anchor="end">Postgres.js</text>
+<text class="row" x="106.0" y="1041.0" text-anchor="end">asyncpg</text>
+<text class="lack" x="106.0" y="1063.0" text-anchor="end">pg.zig</text>
+<text class="lack" x="396.0" y="1063.0" text-anchor="end">no call for this</text>
+<path d="M114.0 894.0V1070.0" stroke="var(--grid)"/>
+<text class="tick" x="114.0" y="1083.0" text-anchor="middle">0.5×</text>
+<path d="M137.4 894.0V1070.0" stroke="var(--ink2)"/>
+<text class="tick" x="137.4" y="1083.0" text-anchor="middle">1×</text>
+<path d="M160.9 894.0V1070.0" stroke="var(--grid)"/>
+<text class="tick" x="160.9" y="1083.0" text-anchor="middle">2×</text>
+<path d="M184.3 894.0V1070.0" stroke="var(--grid)"/>
+<text class="tick" x="184.3" y="1083.0" text-anchor="middle">4×</text>
+<path d="M207.7 894.0V1070.0" stroke="var(--grid)"/>
+<text class="tick" x="207.7" y="1083.0" text-anchor="middle">8×</text>
+<path d="M231.1 894.0V1070.0" stroke="var(--grid)"/>
+<text class="tick" x="231.1" y="1083.0" text-anchor="middle">16×</text>
+<path d="M254.6 894.0V1070.0" stroke="var(--grid)"/>
+<text class="tick" x="254.6" y="1083.0" text-anchor="middle">32×</text>
+<path d="M278.0 894.0V1070.0" stroke="var(--grid)"/>
+<text class="tick" x="278.0" y="1083.0" text-anchor="middle">64×</text>
+<path d="M135.5 905.0H138.5" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="137.2" cy="905.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M135.0 927.0H138.8" stroke="var(--own)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="137.4" cy="927.0" r="4.5" fill="var(--own)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M158.6 949.0H162.5" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="160.5" cy="949.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M204.5 971.0H208.8" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="205.6" cy="971.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M229.4 993.0H232.4" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="230.4" cy="993.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M231.2 1015.0H234.5" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="232.0" cy="1015.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M232.4 1037.0H235.4" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="233.3" cy="1037.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<text class="tick" x="346.0" y="880.0" text-anchor="end">µs</text>
+<text class="tick" x="396.0" y="880.0" text-anchor="end">ratio</text>
+<text class="value" x="346.0" y="909.0" text-anchor="end">64.4</text>
+<text class="value" x="396.0" y="909.0" text-anchor="end">level</text>
+<text class="value" x="346.0" y="931.0" text-anchor="end">64.1</text>
+<text class="value" x="396.0" y="931.0" text-anchor="end"></text>
+<text class="value" x="346.0" y="953.0" text-anchor="end">127</text>
+<text class="value" x="396.0" y="953.0" text-anchor="end">2.0×</text>
+<text class="value" x="346.0" y="975.0" text-anchor="end">498</text>
+<text class="value" x="396.0" y="975.0" text-anchor="end">7.5×</text>
+<text class="value" x="346.0" y="997.0" text-anchor="end">1,021</text>
+<text class="value" x="396.0" y="997.0" text-anchor="end">15.6×</text>
+<text class="value" x="346.0" y="1019.0" text-anchor="end">1,073</text>
+<text class="value" x="396.0" y="1019.0" text-anchor="end">16.4×</text>
+<text class="value" x="346.0" y="1041.0" text-anchor="end">1,113</text>
+<text class="value" x="396.0" y="1041.0" text-anchor="end">17.0×</text>
+<text class="panel" x="14.0" y="1122.0" text-anchor="start">One row, over TLS</text>
+<text class="own" x="106.0" y="1151.0" text-anchor="end">trompa</text>
+<text class="row" x="106.0" y="1173.0" text-anchor="end">libpq</text>
+<text class="row" x="106.0" y="1195.0" text-anchor="end">pg.zig</text>
+<text class="row" x="106.0" y="1217.0" text-anchor="end">tokio-postgres</text>
+<text class="row" x="106.0" y="1239.0" text-anchor="end">pgx</text>
+<text class="row" x="106.0" y="1261.0" text-anchor="end">Postgres.js</text>
+<text class="row" x="106.0" y="1283.0" text-anchor="end">node-postgres</text>
+<text class="row" x="106.0" y="1305.0" text-anchor="end">asyncpg</text>
+<path d="M114.0 1136.0V1312.0" stroke="var(--grid)"/>
+<text class="tick" x="114.0" y="1325.0" text-anchor="middle">0.5×</text>
+<path d="M137.4 1136.0V1312.0" stroke="var(--ink2)"/>
+<text class="tick" x="137.4" y="1325.0" text-anchor="middle">1×</text>
+<path d="M160.9 1136.0V1312.0" stroke="var(--grid)"/>
+<text class="tick" x="160.9" y="1325.0" text-anchor="middle">2×</text>
+<path d="M184.3 1136.0V1312.0" stroke="var(--grid)"/>
+<text class="tick" x="184.3" y="1325.0" text-anchor="middle">4×</text>
+<path d="M207.7 1136.0V1312.0" stroke="var(--grid)"/>
+<text class="tick" x="207.7" y="1325.0" text-anchor="middle">8×</text>
+<path d="M231.1 1136.0V1312.0" stroke="var(--grid)"/>
+<text class="tick" x="231.1" y="1325.0" text-anchor="middle">16×</text>
+<path d="M254.6 1136.0V1312.0" stroke="var(--grid)"/>
+<text class="tick" x="254.6" y="1325.0" text-anchor="middle">32×</text>
+<path d="M278.0 1136.0V1312.0" stroke="var(--grid)"/>
+<text class="tick" x="278.0" y="1325.0" text-anchor="middle">64×</text>
+<path d="M135.7 1147.0H138.7" stroke="var(--own)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="137.4" cy="1147.0" r="4.5" fill="var(--own)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M145.2 1169.0H148.7" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="146.5" cy="1169.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M150.1 1191.0H153.1" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="151.0" cy="1191.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M152.8 1213.0H155.8" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="154.7" cy="1213.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M155.9 1235.0H159.1" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="157.3" cy="1235.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M196.2 1257.0H201.9" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="199.4" cy="1257.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M205.0 1279.0H210.8" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="208.7" cy="1279.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<path d="M207.1 1301.0H212.6" stroke="var(--other)" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+<circle cx="210.5" cy="1301.0" r="4.5" fill="var(--other)" stroke="var(--surface)" stroke-width="1.75"/>
+<text class="tick" x="346.0" y="1122.0" text-anchor="end">µs</text>
+<text class="tick" x="396.0" y="1122.0" text-anchor="end">ratio</text>
+<text class="value" x="346.0" y="1151.0" text-anchor="end">9.65</text>
+<text class="value" x="396.0" y="1151.0" text-anchor="end"></text>
+<text class="value" x="346.0" y="1173.0" text-anchor="end">12.8</text>
+<text class="value" x="396.0" y="1173.0" text-anchor="end">1.31×</text>
+<text class="value" x="346.0" y="1195.0" text-anchor="end">14.6</text>
+<text class="value" x="396.0" y="1195.0" text-anchor="end">1.50×</text>
+<text class="value" x="346.0" y="1217.0" text-anchor="end">16.0</text>
+<text class="value" x="396.0" y="1217.0" text-anchor="end">1.67×</text>
+<text class="value" x="346.0" y="1239.0" text-anchor="end">17.6</text>
+<text class="value" x="396.0" y="1239.0" text-anchor="end">1.80×</text>
+<text class="value" x="346.0" y="1261.0" text-anchor="end">59.9</text>
+<text class="value" x="396.0" y="1261.0" text-anchor="end">6.3×</text>
+<text class="value" x="346.0" y="1283.0" text-anchor="end">77.2</text>
+<text class="value" x="396.0" y="1283.0" text-anchor="end">8.2×</text>
+<text class="value" x="346.0" y="1305.0" text-anchor="end">82.8</text>
+<text class="value" x="396.0" y="1305.0" text-anchor="end">8.7×</text>
+</svg>
