@@ -22,7 +22,7 @@ on:
         type: boolean
         default: false
       only:
-        description: "Arguments of compare.py for a part of the comparison, such as: --only trompa --before --panel one"
+        description: "Arguments of compare.py for a part of the comparison, such as: --only trompa --before last --panel one"
         type: string
         default: ""
       run:
@@ -72,19 +72,25 @@ jobs:
           echo "$PG_ZIG_SHA256  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
           tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
           echo "PG_ZIG_ZIG=$RUNNER_TEMP/$name/zig" >> "$GITHUB_ENV"
+      - name: Restore the packages of pg.zig from the cache
+        uses: actions/cache@v6
+        with:
+          path: bench/competitors/pg_zig/zig-pkg
+          key: pg-zig-packages-${{ hashFiles('bench/competitors/pg_zig/build.zig.zon') }}
       - name: Download the packages of pg.zig
-        # One of these downloads fails at times, and Zig does not try again. The last try says why.
+        # Two of them come from codeberg.org, which refuses downloads for some minutes at times, and Zig does not try
+        # again. A try keeps what the one before it has downloaded. The last one says why it failed.
         working-directory: bench/competitors/pg_zig
         run: |
-          for _ in 1 2 3 4; do
+          for pause in 10 30 60 120 240; do
             if "$PG_ZIG_ZIG" build --fetch; then exit 0; fi
-            sleep 10
+            sleep "$pause"
           done
           "$PG_ZIG_ZIG" build --fetch
       - name: Build the programs, and run them in turns
         env:
           QUICK: ${{ inputs.quick && '--quick' || '' }}
-          ONLY: ${{ inputs.only || '--before' }}
+          ONLY: ${{ inputs.only || '--before last' }}
         run: |
           # shellcheck disable=SC2086 # Each word is an argument.
           python3 bench/competitors/compare.py --build $QUICK $ONLY /usr/lib/postgresql/18/bin "results-${{ matrix.machine }}.json"

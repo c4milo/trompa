@@ -7,7 +7,7 @@ It builds one program for each library, starts a server, and runs the programs o
 has one core of its own. chart.py draws the results. Run it on Linux, as a user that is not root, on a machine with
 four cores that does nothing else. `--quick` measures for less time, to see that everything works.
 
-`--before` also runs trompa of the release before, so that the charts show what changed since then.
+`--before last` also runs trompa of the release before, so that the charts show what changed since then.
 """
 
 import argparse
@@ -38,6 +38,9 @@ LATENCY_PANELS = {"one": ("one", False), "many": ("many", False), "one_tls": ("o
 # A number goes up when trompa's program does that work in another way. The release before then does not run it, because
 # the difference would not be one of the library.
 METHOD = {"one": 1, "batch": 1, "many": 1, "copy": 1}
+
+# What `--before` takes in place of a tag.
+LAST = "last"
 
 # The rows of one load of the work `copy`.
 COPY_ROWS = 1000
@@ -151,7 +154,8 @@ def with_release_before(names, tag):
     """The libraries to run. The release before comes right before trompa, which is the first of all libraries."""
     if tag is None:
         return chosen(names)
-    tag = tag or release_before.tag_before()
+    if tag == LAST:
+        tag = release_before.tag_before()
     if tag is None:
         print("no release comes before this commit", flush=True)
         return chosen(names)
@@ -198,7 +202,7 @@ def main():
     parser.add_argument("--only", action="append", help="a library to run; repeat it for more. trompa-epoll is trompa without io_uring")
     parser.add_argument("--panel", action="append", help="a panel to measure: one, batch, many, copy or one_tls")
     parser.add_argument("--no-latency", action="store_true", help="measure the throughput alone")
-    parser.add_argument("--before", nargs="?", const="", metavar="TAG", help="also run trompa of the release before, or of the release with this tag")
+    parser.add_argument("--before", metavar="TAG", help=f"also run trompa of the release with this tag. {LAST} is the release before this commit")
     options = parser.parse_args()
     if options.quick:
         options.rounds = options.latency_rounds = options.seconds = 1

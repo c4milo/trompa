@@ -93,7 +93,7 @@ python3 bench/competitors/chart.py charts results.json
 
 It takes about 45 minutes. `--quick` takes about 5, and shows only that everything works. `--only` and `--panel` choose
 a library and a kind of work, and `--no-latency` leaves out the latency. `--only trompa-epoll` runs trompa on epoll, to
-show what io_uring is worth. `--before` also runs the last release of trompa, and `--before v0.3.0` runs that one.
+show what io_uring is worth. `--before last` also runs the last release of trompa, and `--before v0.3.0` runs that one.
 
 The table that it prints says how much of the CPU time is in user space. The rest is the kernel's work, such as the
 network. The library changes the first part, and the count of its calls into the kernel changes the second one.
@@ -128,7 +128,7 @@ releases can be one of the machines alone.
 By hand, `only` measures a part, with the arguments of `compare.py`:
 
 ```bash
-gh workflow run bench.yml -f only="--only trompa --before --panel one --no-latency"
+gh workflow run bench.yml -f only="--only trompa --before last --panel one --no-latency"
 ```
 
 `readme` shows the charts of `main` in the README, and `run` draws the results of an earlier run again:
