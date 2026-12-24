@@ -119,6 +119,7 @@ fn add_competitors(b: *std.Build, options: Options, imports: []const Import) voi
     const client = modules.create_module(b, options.target, options.optimize, "bench/competitors/trompa/client.zig");
     add_imports(client, imports);
     client.addImport("common", common);
+    client.link_libc = true;
     const load = modules.create_module(b, options.target, options.optimize, "bench/competitors/load/load.zig");
     const install = b.step("competitors", "Build trompa's side of bench/competitors/compare.py, into zig-out/bin");
     for ([_][]const u8{ "trompa_client", "load" }, [_]*std.Build.Module{ client, load }) |name, module| {
