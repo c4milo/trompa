@@ -1,8 +1,11 @@
 # What runs on each push to main, on each pull request, and when a person starts it by hand. Each job is
 # the command that a developer runs by hand.
 #
-#   - `test`: `zig build test`, on macOS arm64, Linux x86-64 and Linux arm64, in Debug and ReleaseSafe. On Linux
-#     also the tests of `bench/competitors/`, which need Python alone.
+#   - `test`: `zig build test`, on Linux x86-64 and Linux arm64, in Debug and ReleaseSafe, and the tests of
+#     `bench/competitors/`, which need Python alone. macOS is not here, because GitHub often has no machine for it. A
+#     developer runs `zig build test` on a Mac before each release.
+#   - `install`: `zig build` in `examples/consumer/`, as the first build of a new project. `zig build test` builds it too,
+#     but trompa's own build has fetched rotor and cocuyo by then.
 #   - `servers`: `tools/check_servers.py`, against PostgreSQL 15 to 19 from the PostgreSQL project's packages.
 #   - `verify`: `zig build verify`, the sapo proofs. sapo's build fetches the model checker CBMC.
 #   - `tla`: `zig build tla`, the TLA+ models. The Java of the runner runs TLC, whose SHA-256 is pinned.
@@ -28,7 +31,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS arm64, runner: macos-latest }
           - { name: Linux x86-64, runner: ubuntu-26.04 }
           - { name: Linux arm64, runner: ubuntu-26.04-arm }
     runs-on: ${{ matrix.runner }}
@@ -41,8 +43,25 @@ jobs:
       - name: ReleaseSafe
         run: zig build test -Drelease
       - name: The charts of the comparison
-        if: runner.os == 'Linux'
         run: python3 -B -m unittest discover -s bench/competitors
+
+  install:
+    name: A new project installs trompa
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/zig
+      - name: The first build, with no package in the cache
+        working-directory: examples/consumer
+        run: |
+          for option in -Down-rotor=false -Down-rotor=true; do
+            # Zig 0.16.0 does not make the directory `tmp/` of an empty cache (.github/actions/zig).
+            mkdir -p "$RUNNER_TEMP/cache$option/tmp"
+            rm -rf zig-pkg .zig-cache zig-out
+            zig build --global-cache-dir "$RUNNER_TEMP/cache$option" "$option"
+            test -x zig-out/bin/app
+          done
 
   servers:
     name: PostgreSQL 15 to 19
@@ -57,7 +76,9 @@ jobs:
           echo 'create_main_cluster = false' | sudo tee /etc/postgresql-common/createcluster.conf
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get install -y postgresql-15 postgresql-16 postgresql-17 postgresql-18 postgresql-19 \
-            postgresql-server-dev-18 postgresql-server-dev-19 libssl-dev libkrb5-dev
+            postgresql-{15,16,17,18,19}-pgvector postgresql-server-dev-18 postgresql-server-dev-19 libssl-dev libkrb5-dev pgbouncer
+          # The checks start their own.
+          sudo systemctl disable --now pgbouncer
       - run: zig build server-check
       - run: python3 tools/check_servers.py /usr/lib/postgresql/{15,16,17,18,19}/bin
 

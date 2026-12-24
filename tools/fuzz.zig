@@ -233,12 +233,13 @@ fn check_tuple(bytes: []const u8, tuple: *const wire.change.Tuple) void {
 fn run_array_seed(seed: u64) bool {
     var generator = std.Random.DefaultPrng.init(seed);
     const random = generator.random();
-    return switch (random.uintLessThan(u8, 6)) {
+    return switch (random.uintLessThan(u8, 7)) {
         0 => check_array(?i32, random),
         1 => check_array(?[]const u8, random),
         2 => check_array(value.Timestamp, random),
         3 => check_array(?value.Numeric, random),
         4 => check_array(Label, random),
+        5 => check_array(value.Hstore, random),
         else => check_array(?value.Jsonb, random),
     };
 }
@@ -246,16 +247,18 @@ fn run_array_seed(seed: u64) bool {
 const Label = enum { sad, ok, @"very happy" };
 
 const array_elements_max: usize = 6;
+/// Where an array has the type of its elements: behind its length, the count of its dimensions and its flags.
+const element_type_start: usize = 4 + 4 + 4;
 
 /// Returns whether the broken array still read.
 fn check_array(comptime Element: type, random: std.Random) bool {
-    const statement = value.Statement("SELECT $1", struct { array: []const Element }, struct { array: value.Array(Element) });
+    const statement = ArrayStatement(Element);
     var elements: [array_elements_max]Element = undefined;
     const count = random.uintAtMost(usize, elements.len);
     for (elements[0..count]) |*element| element.* = random_element(Element, random);
     var stream: Stream = .{};
     var writer = core.Writer.init(&stream.bytes);
-    statement.write_parameters(&writer, &.{ .array = elements[0..count] }) catch unreachable;
+    write_array(Element, &writer, elements[0..count]);
     stream.len = writer.index;
     for (0..random.uintAtMost(usize, changes_max)) |_| stream.change(random);
 
@@ -269,7 +272,7 @@ fn check_array(comptime Element: type, random: std.Random) bool {
     var again_bytes: [stream_bytes_max]u8 = undefined;
     var again = core.Writer.init(&again_bytes);
     // A moment that PostgreSQL's count can hold and that has passed the read can always be written.
-    statement.write_parameters(&again, &.{ .array = found[0..found_count] }) catch unreachable;
+    write_array(Element, &again, found[0..found_count]);
     const back = statement.read_row(again.written()) catch unreachable;
     std.debug.assert(back.array.count == row.array.count);
     // A `numeric` can come with zeros at its ends, and no write sends them. Each other type has one form.
@@ -282,6 +285,17 @@ fn check_array(comptime Element: type, random: std.Random) bool {
     return true;
 }
 
+fn ArrayStatement(comptime Element: type) type {
+    return value.Statement("SELECT $1", struct { array: []const Element }, struct { array: value.Array(Element) });
+}
+
+/// Writes an array as a server does. A parameter fits each type of text, so it does not say which one its elements have.
+/// A server says it.
+fn write_array(comptime Element: type, writer: *core.Writer, elements: []const Element) void {
+    ArrayStatement(Element).write_parameters(writer, &.{ .array = elements }) catch unreachable;
+    if (Element == ?[]const u8) writer.overwrite_int(u32, element_type_start, @intFromEnum(value.TypeId.text));
+}
+
 fn random_element(comptime Element: type, random: std.Random) Element {
     if (@typeInfo(Element) == .optional) {
         return if (random.boolean()) random_element(@typeInfo(Element).optional.child, random) else null;
@@ -292,12 +306,14 @@ fn random_element(comptime Element: type, random: std.Random) Element {
         value.Timestamp => .{ .unix_microseconds = random.int(i48) },
         value.Numeric => .{ .coefficient = random.int(i128) >> random.int(u7), .scale = random.int(u6) },
         Label => random.enumValue(Label),
+        value.Hstore => .from(pairs[0..random.uintAtMost(usize, pairs.len)]),
         value.Jsonb => .{ .text = texts[random.uintLessThan(usize, texts.len)] },
         else => comptime unreachable,
     };
 }
 
 const texts = [_][]const u8{ "", "a", "caf\u{e9}", "\u{1f418}", "a text of more than thirty-two bytes \u{e9}\u{e9}" };
+const pairs = [_]value.Hstore.Pair{ .{ .key = "a", .value = "1" }, .{ .key = "bb", .value = null } };
 
 /// The seed that runs now, which the panic handler prints.
 threadlocal var current_seed: u64 = 0;

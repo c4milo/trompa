@@ -93,36 +93,42 @@ python3 bench/competitors/chart.py charts results.json
 
 It takes about 45 minutes. `--quick` takes about 5, and shows only that everything works. `--only` and `--panel` choose
 a library and a kind of work, and `--no-latency` leaves out the latency. `--only trompa-epoll` runs trompa on epoll, to
-show what io_uring is worth.
+show what io_uring is worth. `--before` also runs the last release of trompa, and `--before v0.3.0` runs that one.
 
 The table that it prints says how much of the CPU time is in user space. The rest is the kernel's work, such as the
 network. The library changes the first part, and the count of its calls into the kernel changes the second one.
 
-`chart.py` takes the results of more than one machine. With `--previous <file>`, the results of an earlier release, it
-also shows what changed.
+`chart.py` takes the results of more than one machine. When they have an older release of trompa too, the charts show
+what changed since then.
 
 ## The charts of each release
 
 The workflow [bench.yml](../.github/workflows/bench.yml) measures each release tag on three of GitHub's arm64 machines.
-Then `bench/competitors/publish.py` compares trompa with the release before, and puts the charts in three places:
+Then `bench/competitors/publish.py` draws the charts, and puts them in three places:
 
 - The branch `charts`, which has one commit. The README shows the charts from there.
 - The files of the release: the results of each machine, the tables and the charts.
 - The notes of the release. They show the charts of that release also after the next one is out.
 
+The release before runs too, in turns with trompa and the other libraries. It is built from its own source. So both
+versions meet the same machine and the same slow minutes. The numbers of two runs do not compare, because two of GitHub's
+machines can differ by 15%, also when they have the same processor.
+
 A change since the release before is shown like this:
 
-- A dashed line is at trompa's value in the release before.
-- An arrow says that the number moved by 5% or more, and by how much. It is there only when every machine is past every
-  machine of the release before by that much, because two machines of one kind differ by a few percent.
+- A dashed line is at the value of the release before.
+- An arrow says that the number moved by 5% or more, and by how much. It is there only when each machine shows it.
 - The first table of `results.md` has each number of both releases, also those that did not move.
-- Two processors do not compare, and neither do two ways to measure. When the processor or the method is another one,
-  the chart shows no change. `METHOD` in `compare.py` numbers the method, and a change of what is measured raises it.
+- When trompa's program does a work in another way than before, the chart shows no change of that work. `METHOD` in
+  `compare.py` has a number for each work, and whoever changes what the program does raises it.
+
+Up to version 0.4.0, the charts compared the runs of two releases, on different machines. A change in the notes of those
+releases can be one of the machines alone.
 
 By hand, `only` measures a part, with the arguments of `compare.py`:
 
 ```bash
-gh workflow run bench.yml -f only="--only trompa --only libpq --panel one --no-latency"
+gh workflow run bench.yml -f only="--only trompa --before --panel one --no-latency"
 ```
 
 `readme` shows the charts of `main` in the README, and `run` draws the results of an earlier run again:

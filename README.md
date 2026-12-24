@@ -90,7 +90,7 @@ It prints the id and the email of each user, and then `2 users`. `docker stop tr
 Add trompa to your `build.zig.zon`:
 
 ```bash
-zig fetch --save git+https://github.com/c4milo/trompa#v0.3.0
+zig fetch --save git+https://github.com/c4milo/trompa#v0.4.0
 ```
 
 Then add its modules to your program in `build.zig`. `target`, `optimize` and `exe` are the names that `zig init`
@@ -700,8 +700,8 @@ another library is faster than trompa:
 - **Statements a second** are limited by the server for the fast libraries. The chart shows those as pale bars, which
   do not say which library is faster.
 - **The time of a statement** is what a caller waits for, at a rate that every library held.
-- **The change since the release before** is a dashed line at trompa's last value. A green arrow marks a number that
-  became better by 5% or more on every machine, and a red arrow one that became worse.
+- **The change since the release before** is a dashed line at the value of that release, which runs on the same machines.
+  A green arrow marks a number that became better by 5% or more on every machine, and a red arrow one that became worse.
 
 [The tables](https://github.com/c4milo/trompa/blob/charts/results.md) have each number.
 [docs/performance.md](docs/performance.md) says what each program does, what the numbers do not say, and how to measure

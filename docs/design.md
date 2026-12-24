@@ -1759,7 +1759,7 @@ again (§10).
   of the driver and the examples run against it, once for each backend of rotor: io_uring and epoll on
   Linux, and kqueue on macOS. Each test ends with a look at the descriptors, so a socket that stays open is
   found.
-- **Fuzz.** The decoder of `wire` takes any bytes, and so do the array and SCRAM parsers. Nothing may
+- **Fuzz.** The decoder of `wire` takes any bytes, and so do the array, `hstore` and SCRAM parsers. Nothing may
   halt, and nothing may read past its input. A seed corpus holds one of each message.
 - **Cost.** `zig build bench` times each case of `bench/`. A time says something of one machine, so nothing
   checks it. `zig build instructions` counts the instructions of each case under valgrind, and a count that
