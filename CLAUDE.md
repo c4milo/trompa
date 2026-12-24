@@ -146,6 +146,8 @@ consumer alone.
   each message from a real server. Run it as a user that is not root.
 - `python3 tools/record_conversations.py <PostgreSQL's bin directory> <directory>`: records the
   conversations that `sim` must answer as a real server does. The files go in `src/sim/`.
+- `python3 tools/record_changes.py <PostgreSQL's bin directory> > src/wire/recorded_changes.zig`: records the changes
+  that a server decodes from its log.
 - `python3 tools/record_logins.py <PostgreSQL's bin directory> > src/scram/recorded_logins.zig`: records
   logins with SCRAM, which trompa must repeat byte for byte. Run `zig fmt` after each recorder.
 - `python3 tools/make_certificates.py src/sim/certificates`: makes the good and the bad certificates of the

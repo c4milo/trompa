@@ -212,6 +212,88 @@ pub fn proof_each_parameter_type_lies_in_its_body() void {
     _ = description.type_id(index);
 }
 
+// The changes of a server.
+
+// The values of a row have a contract that a proof checks. The proof of a whole change then uses the contract, because
+// a change can have two rows.
+
+const tuple_len_contract = sapo.Contract(wire.change.tuple_len, struct {
+    pub fn ensures(result: ?usize, bytes: []const u8, count: u16) bool {
+        _ = count;
+        return (result orelse 0) <= bytes.len;
+    }
+});
+
+pub const proof_the_values_of_a_change_are_read_in_its_body_options: sapo.Options = .{
+    .contract = tuple_len_contract.checked,
+    .loop_invariants = &.{sapo.loop_invariant(wire.change.tuple_len, counted_holds, .{ .values = counted_values, .decreases = counted_falls })},
+};
+pub fn proof_the_values_of_a_change_are_read_in_its_body() void {
+    tuple_len_contract.check(.{ any_body(), sapo.any(u16) });
+}
+
+pub const proof_a_change_is_read_in_its_body_options: sapo.Options = .{
+    .stubs = &.{ string_len_contract.stub, tuple_len_contract.stub },
+    .loop_invariants = &.{sapo.loop_invariant(wire.change.table_columns_are_whole, counted_holds, .{ .values = counted_values, .decreases = counted_falls })},
+};
+pub fn proof_a_change_is_read_in_its_body() void {
+    const body = any_body();
+    switch (wire.change.Change.parse(body) catch return) {
+        .begin, .origin, .type_name => {},
+        .commit => |commit| sapo.assert(!commit.commit.includes(commit.end), "a transaction ends behind its commit"),
+        .table => |table| {
+            sapo.assert(lies_in(table.schema, body) and lies_in(table.name, body), "a name lies in its body");
+            sapo.assert(table.columns().left == table.column_count, "the columns are ready to read");
+        },
+        .insert => |insert| sapo.assert(lies_in(insert.new.values, body), "the new row lies in its body"),
+        .update => |update| {
+            sapo.assert(lies_in(update.new.values, body), "the new row lies in its body");
+            if (update.old) |old| sapo.assert(lies_in(old.tuple.values, body), "the old row lies in its body");
+        },
+        .delete => |delete| sapo.assert(lies_in(delete.old.tuple.values, body), "the old row lies in its body"),
+        .truncate => |truncate| {
+            const index = sapo.any(usize);
+            sapo.assume(index < truncate.table_count);
+            _ = truncate.table(index);
+        },
+    }
+}
+
+const tuple_columns = 3;
+const tuple_values_bytes = 16;
+
+pub const proof_each_value_of_a_change_reads_again_options: sapo.Options = .{ .unwind = tuple_columns + 1 };
+pub fn proof_each_value_of_a_change_reads_again() void {
+    const body = [_]u8{ 'I', 0, 0, 0, 1, 'N', 0, tuple_columns } ++ sapo.any([tuple_values_bytes]u8);
+    const insert = (wire.change.Change.parse(&body) catch return).insert;
+    var columns = insert.new.columns();
+    while (columns.left > 0) switch (columns.take()) {
+        .null, .unchanged => {},
+        .text, .binary => |value| sapo.assert(lies_in(value, &body), "a value lies in its body"),
+    };
+    sapo.assert(columns.reader.rest().len == 0, "the values are the whole row");
+}
+
+/// The bytes of a column with a name of three bytes and its end.
+const table_column_bytes = 9 + 4;
+
+pub const proof_a_column_of_a_table_reads_again_options: sapo.Options = .{ .unwind = table_column_bytes + 1 };
+pub fn proof_a_column_of_a_table_reads_again() void {
+    const body = [_]u8{ 'R', 0, 0, 0, 1, 0, 't', 0, 'd', 0, 1 } ++ sapo.any([table_column_bytes]u8);
+    const table = (wire.change.Change.parse(&body) catch return).table;
+    var columns = table.columns();
+    sapo.assert(lies_in(columns.take().name, &body), "a name lies in its body");
+    sapo.assert(columns.left == 0 and columns.reader.rest().len == 0, "the column is the whole description");
+}
+
+pub fn proof_what_a_server_streams_lies_in_its_body() void {
+    const body = any_body();
+    switch (wire.replication.FromServer.parse(body) catch return) {
+        .log_data => |found| sapo.assert(lies_in(found.data, body), "a change lies in its body"),
+        .keepalive => sapo.assert(body.len == 18, "a keepalive has one length"),
+    }
+}
+
 // The lists that end with an empty item.
 
 fn fields_hold(reader: core.Reader, count: usize, body: []const u8) bool {

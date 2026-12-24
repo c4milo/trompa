@@ -11,14 +11,18 @@ pub const Message = @import("message.zig").Message;
 
 /// Messages that PostgreSQL sent, for the tests and for the fuzzer.
 pub const fixtures = @import("fixtures.zig");
+/// Changes that PostgreSQL decoded from its log.
+pub const recorded_changes = @import("recorded_changes.zig");
 
 pub const authentication = @import("authentication.zig");
 pub const Bind = @import("bind.zig").Bind;
 pub const bind_encoded = @import("bind.zig").bind_encoded;
+pub const change = @import("change.zig");
 pub const client = @import("client.zig");
 pub const command_tag = @import("command_tag.zig");
 pub const copy = @import("copy.zig");
 pub const description = @import("description.zig");
+pub const replication = @import("replication.zig");
 pub const report = @import("report.zig");
 pub const row = @import("row.zig");
 pub const session = @import("session.zig");
@@ -27,10 +31,12 @@ test {
     _ = frame;
     _ = authentication;
     _ = @import("bind.zig");
+    _ = change;
     _ = client;
     _ = command_tag;
     _ = copy;
     _ = description;
+    _ = replication;
     _ = report;
     _ = row;
     _ = session;
