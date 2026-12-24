@@ -31,8 +31,9 @@ class ChangesTest(unittest.TestCase):
         self.assertEqual(([0.9, 2, 0.5], 0.9), (change.ratios, change.ratio))
 
     def test_each_machine_has_its_change_in_the_table(self):
-        machines = [machine_of(run_of(now), run_of(10)) for now in (10.4, 9.2, 10.01)]
-        self.assertIn("| CPU time: One row | none | +4%, -8%, 0% |", chart.write_changes(Changes(machines), ["one"], {}))
+        for costs, row in [((10.4, 9.2, 10.01), "not sure | +4%, -8%, 0%"), ((10.4, 9.6, 10), "none | +4%, -4%, 0%"), ((9, 8.8, 9.2), "**10% less** | -10%, -12%, -8%")]:
+            machines = [machine_of(run_of(now), run_of(10)) for now in costs]
+            self.assertIn(f"| CPU time: One row | {row} |", chart.write_changes(Changes(machines), ["one"], {}))
 
     def test_a_work_compares_when_both_versions_ran_it_on_each_machine(self):
         both, other = machine_of(run_of(9), run_of(10)), machine_of(run_of(9), run_of(10), panel="copy")

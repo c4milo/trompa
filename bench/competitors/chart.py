@@ -144,13 +144,18 @@ def write_changes(changes, panels, latency):
     lines = ["", f"## Changes since trompa {changes.tag}", ""]
     if not any(change for _, change in found):
         return [*lines, f"The program of trompa {changes.tag} does each work in another way, so nothing compares."]
-    lines += ["Both versions ran in turns on the same machines. The change is that of the middle machine. It is in bold when every", "machine moved by 5% or more, because two equal versions differ by a few percent on one machine. A number is missing", "when trompa waited for the server, or when the older version did that work in another way.", "",
+    lines += ["Both versions ran in turns on the same machines. Two equal versions still differ by a few percent, so a change is one", "of 5% or more on every machine. “Not sure” says that only some machines moved that far. A number is missing when trompa", "waited for the server, or when the older version did that work in another way.", "",
               "| trompa | Change | On each machine |", "| --- | --- | --- |"]
     for label, change in found:
         if change:
-            moved = "none" if change.share() == "0%" else f"{change.share()} {'more' if change.ratio > 1 else 'less'}"
-            lines.append(f"| {label} | {f'**{moved}**' if change.is_sure else moved} | {', '.join(signed(ratio) for ratio in change.ratios)} |")
+            lines.append(f"| {label} | {words_of(change)} | {', '.join(signed(ratio) for ratio in change.ratios)} |")
     return lines
+
+
+def words_of(change):
+    if change.is_sure:
+        return f"**{change.share()} {'more' if change.ratio > 1 else 'less'}**"
+    return "none" if change.is_none else "not sure"
 
 
 def signed(ratio):

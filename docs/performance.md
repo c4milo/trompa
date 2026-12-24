@@ -118,8 +118,8 @@ machines can differ by 15%, also when they have the same processor.
 A change since the release before is shown like this:
 
 - A dashed line is at the value of the release before.
-- An arrow says that the number moved by 5% or more, and by how much. It is there only when each machine shows it,
-  because two equal versions differ by a few percent on one machine.
+- An arrow says that the number moved by 5% or more, and by how much. It is there only when each machine shows it. Two
+  equal versions still differ by a few percent, because the code of each build lies at other addresses.
 - The first table of `results.md` has the change of each number on each machine, also when it is small.
 - When trompa's program does a work in another way than before, the chart shows no change of that work. `METHOD` in
   `compare.py` has a number for each work, and whoever changes what the program does raises it.

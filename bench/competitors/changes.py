@@ -17,12 +17,15 @@ class Change:
     machines are the same on both sides.
 
     Two processors can be twice as fast as each other, so no number of one machine meets one of another. Each machine has
-    its own ratio, and the change is the middle one."""
+    its own ratio, and the change is the middle one.
+
+    Two builds of one source can differ by a few percent on each machine, because their code lies at other addresses."""
 
     def __init__(self, before, now, is_less_better):
         self.ratios = [statistics.median(after) / statistics.median(first) for first, after in zip(before, now, strict=True)]
         self.ratio = statistics.median(self.ratios)
         self.is_sure = min(self.ratios) >= 1 + CHANGE_MIN or max(self.ratios) <= 1 - CHANGE_MIN
+        self.is_none = all(abs(ratio - 1) < CHANGE_MIN for ratio in self.ratios)
         self.is_better = (self.ratio < 1) == is_less_better
 
     def arrow(self):
