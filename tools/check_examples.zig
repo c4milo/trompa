@@ -2,7 +2,7 @@
 //!
 //!     check_examples <backend> <root.pem> <one_query> <answer_later> <compare_and_swap> <load_items> <job_queue>
 //!         <logs_and_traces> <token_login> <certificate_login> <read_from_replica> <follow_changes> <run_migrations>
-//!         <nearest_shops> <certificate of the client> <its key> <token>
+//!         <nearest_shops> <order_with_coupon> <certificate of the client> <its key> <token>
 //!
 //! The programs get the server from the environment, as they get a real one. The servers run on this thread, and
 //! another one starts the programs and waits for them.
@@ -30,6 +30,7 @@ const advance_place = 3;
 const load_place = 4;
 const add_place = 7;
 const migration_place = script.len - 1;
+const order_place = migration_place - 5;
 /// The program adds two jobs, each in a transaction of its own.
 const jobs_count = 2;
 const item_columns: []const sim.script.Column = &.{ .{ .name = "id", .type_id = int8_id }, .{ .name = "name", .type_id = text_id }, .{ .name = "stock", .type_id = int4_id } };
@@ -139,6 +140,14 @@ const script: []const sim.Answer = &.{
         .rows = &.{&.{ "La Puerta Falsa", shop_address, "\x40\x12" ++ "\x00" ** 6 ++ "\xc0\x52\x80" ++ "\x00" ** 5 }},
         .tag = "SELECT 1",
     },
+    .{ .sql = "INSERT INTO orders (id, total) VALUES ($1, $2)", .parameter_type_ids = &.{ uuid_id, int4_id }, .tag = "INSERT 0 1", .writes = true },
+    .{
+        .sql = "INSERT INTO used_coupons (code, order_id) VALUES ($1, $2)",
+        .parameter_type_ids = &.{ text_id, uuid_id },
+        .failure = .{ .stage = .execute, .report = .{ .code = "23505", .message = "duplicate key value", .constraint = "used_coupons_pkey" } },
+        .writes = true,
+    },
+    .{ .sql = "UPDATE orders SET total = total - 10 WHERE id = $1", .parameter_type_ids = &.{uuid_id}, .tag = "UPDATE 1", .writes = true },
     // The database has the first migration of the program.
     .{
         .sql = "SELECT max(version)::int8 FROM schema_versions",
@@ -179,6 +188,7 @@ const outputs = [_][]const u8{
     "put 1: anvil, 3 in stock\nsaved\n",
     "The database was at version 1, and is at version 2.\n",
     "La Puerta Falsa, Calle 11 6, at 4.5 -74\n1 shops\n",
+    "duplicate key value\nordered, at the full price\n",
 };
 /// The program that finds its server by its name.
 const program_with_name = 1;
@@ -255,9 +265,11 @@ pub fn main(init: std.process.Init) !void {
     try serve(init.io, &shared);
     thread.join();
     try shared.result;
-    for ([_]usize{ record_place, advance_place, load_place, migration_place }) |place| {
+    for ([_]usize{ record_place, advance_place, load_place, order_place, migration_place }) |place| {
         if (server.database.committed[place] != 1) return error.NotCommittedOnce;
     }
+    // The coupon did not work, so the price stays as it was.
+    if (server.database.committed[order_place + 2] != 0) return error.PriceReduced;
     if (server.database.committed[add_place] != jobs_count) return error.JobsNotAdded;
     if (replica.connections == 0) return error.ReplicaNotUsed;
     if (!is_confirmed()) return error.ChangesNotConfirmed;

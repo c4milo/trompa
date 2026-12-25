@@ -38,7 +38,7 @@ The name is Spanish for an elephant's trunk. The elephant is PostgreSQL's animal
 | --- | --- |
 | PostgreSQL | 15, 16, 17, 18 and 19, with protocol 3.0 and 3.2 |
 | Security | TLS 1.3, with trusted authorities or pinned keys. SCRAM-SHA-256 and SCRAM-SHA-256-PLUS. Client certificates. Tokens of OAuth |
-| Queries | Prepared statements, batches in one round trip, transactions, SQL built at run time, and scripts for migrations |
+| Queries | Prepared statements, batches in one round trip, transactions and transactions inside them, SQL built at run time, and scripts for migrations |
 | Many rows | COPY in both directions: rows as Zig structs into a table, and text or CSV into a table and out of it |
 | Migrations | Your program holds its SQL migrations and applies the missing ones in order. Two copies can start together |
 | Notifications | LISTEN and NOTIFY, on a connection of its own that comes back after a loss |
@@ -212,6 +212,7 @@ Give each request a `token`, such as the index of its caller. Each event of the 
 | [one_query.zig](examples/one_query.zig) | One query and its rows |
 | [answer_later.zig](examples/answer_later.zig) | Many callers on one loop, as in an HTTP server, with cancel |
 | [compare_and_swap.zig](examples/compare_and_swap.zig) | A transaction that takes effect once, also when a connection dies in its commit |
+| [order_with_coupon.zig](examples/order_with_coupon.zig) | A transaction inside another one, for a part that is allowed to fail |
 | [load_items.zig](examples/load_items.zig) | Many rows into a table with COPY, and the table as CSV |
 | [job_queue.zig](examples/job_queue.zig) | A queue of jobs in a table, with workers that wake up when a job comes |
 | [logs_and_traces.zig](examples/logs_and_traces.zig) | What to give to your log and your tracer |
@@ -251,6 +252,32 @@ also set `config.statement_timeout_ms = 0`. The timeout of each request still wo
 
 With `pool_mode = transaction`, do not use `listen`, `session_sql` or a `SET` without `LOCAL`: another client can get
 your session. [The design](docs/design.md#behind-a-connection-pooler) says what else changes.
+
+### Transactions
+
+The statements of a transaction take effect together, or none of them does. `begin` starts one, and `commit` or `rollback`
+ends it. No call waits for the server, so you can submit all of it at once.
+
+A transaction can hold another one, for a part that is allowed to fail. When a statement of the inner one fails, only the
+inner one is undone. Here an order goes through without its discount when somebody used the coupon before:
+
+```zig
+const outer = try client.begin(.{});
+errdefer client.abandon(outer);
+_ = try client.submit_in(outer, AddOrder, .{ .id = id, .total = 80 }, .{});
+
+// The coupon and the lower price happen together, or neither of them does.
+const inner = try client.begin_in(outer);
+_ = try client.submit_in(inner, UseCoupon, .{ .code = code, .order_id = id }, .{});
+_ = try client.submit_in(inner, ReducePrice, .{ .id = id }, .{});
+const inner_end = try client.commit(inner, .{});
+
+const outer_end = try client.commit(outer, .{});
+```
+
+The event of `inner_end` says whether the inner part is kept: `done`, or `failed`. Nothing is committed before the outer
+transaction commits. In SQL this is a savepoint, and trompa sends the commands for it.
+[order_with_coupon.zig](examples/order_with_coupon.zig) is the whole program.
 
 ### Many rows at once
 
@@ -678,7 +705,7 @@ A parameter such as `.taste = .from(&numbers)` makes a vector from a slice of `f
 | --- | --- | --- |
 | `committed` | The server confirmed the commit | Go on |
 | `not_committed` | Nothing changed | Submit it again if you want |
-| `in_transaction` | The statement ran, and its transaction is still open | Look at the outcome of the commit |
+| `in_transaction` | The statement ran, or the inner transaction is kept. The outer transaction is still open | Look at the outcome of its commit |
 | `unknown` | The connection died after the request went out and before the answer came | Do not submit it again blindly |
 
 After `unknown`, a read that finds no row proves nothing, because the old server process can still commit. Give each
