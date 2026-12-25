@@ -272,9 +272,8 @@ fn take_rows(bench: *Bench) !Handle {
     var options = bench.within(second_ns);
     options.flow = .manual;
     const handle = try bench.pool.submit(Select, .{}, &options, bench.network.now_ns);
-    bench.network.is_quiet = false;
-    // The request goes out in this step, and the answer comes after it.
-    _ = try bench.network.step(bench.network.now_ns);
+    // The request goes out now, and the answer comes after it.
+    try bench.send_waiting();
     try testing.expectEqual(null, bench.pool.take());
     try bench.network.run_due();
     try testing.expect(bench.pool.take().?.kind == .rows);

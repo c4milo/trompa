@@ -204,7 +204,13 @@ pub fn Bench(comptime options: pool_module.Options) type {
 
         /// Starts the pool, and waits until each connection is idle.
         pub fn start(self: *Self, config: *const pool_module.Config) !void {
+            return self.start_with(config, fixtures.answers);
+        }
+
+        /// The same, with servers that have another script.
+        pub fn start_with(self: *Self, config: *const pool_module.Config, script: []const sim.Answer) !void {
             try self.init(config);
+            self.network.script = script;
             try self.run_for(0);
             try testing.expectEqual(options.connections, self.pool.status().idle);
             try testing.expectEqual(options.replica_connections, self.pool.status().replicas.idle);
@@ -220,6 +226,12 @@ pub fn Bench(comptime options: pool_module.Options) type {
             const until_ns = self.network.now_ns + ns;
             self.network.is_quiet = false;
             for (0..constants.untaken_rounds) |_| _ = try self.network.step(until_ns);
+        }
+
+        /// The pool sends what waits, and no answer comes back yet.
+        pub fn send_waiting(self: *Self) !void {
+            self.network.is_quiet = false;
+            _ = try self.network.step(self.network.now_ns);
         }
 
         /// Runs until a server has what the first login shows, and its answer is not there yet.
@@ -248,6 +260,10 @@ pub fn Bench(comptime options: pool_module.Options) type {
 
         pub fn begin(self: *Self, ns: u64) !Transaction {
             return self.pool.begin(&.{ .deadline_ns = self.network.now_ns + ns }, self.network.now_ns);
+        }
+
+        pub fn begin_in(self: *Self, transaction: Transaction) !Transaction {
+            return self.pool.begin_in(transaction, self.network.now_ns);
         }
 
         pub fn submit_in(self: *Self, transaction: Transaction, comptime S: type, parameters: S.Parameters, ns: u64) !Handle {

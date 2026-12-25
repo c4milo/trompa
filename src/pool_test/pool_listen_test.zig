@@ -167,8 +167,7 @@ test "a program stops a channel before it hears it" {
     try expect_stops(&bench, try listen(&bench, 0));
     // The LISTEN is on its way.
     const sent = try listen(&bench, 0);
-    bench.network.is_quiet = false;
-    _ = try bench.network.step(bench.network.now_ns);
+    try bench.send_waiting();
     try expect_stops(&bench, sent);
     // The program has not taken the event.
     const untaken = try listen(&bench, 0);

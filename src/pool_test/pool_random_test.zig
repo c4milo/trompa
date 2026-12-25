@@ -20,7 +20,8 @@ fn run_program(seed: u64, is_thorough: bool, trusted: *Trusted) !u64 {
     try program.init(seed, is_thorough, trusted);
     // The time between two calls is short in some programs, and long in others.
     const paces_ns = [_]u64{ 1, limits.delay_ns_max, fixtures.second_ns, limits.think_ns_max };
-    const think_ns = paces_ns[program.draw.below(paces_ns.len)];
+    // With another pace, a transaction ends before the network has its first bytes, or after its time.
+    const think_ns = if (program.is_nested) fixtures.second_ns else paces_ns[program.draw.below(paces_ns.len)];
     for (0..program.draw.below(limits.program_steps_max)) |_| {
         try program.act();
         try program.source.act(&program.pool, &program.network, &program.draw, &program.log);

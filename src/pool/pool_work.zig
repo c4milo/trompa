@@ -8,6 +8,7 @@ const connection_slot = @import("connection_slot.zig");
 const event_module = @import("event.zig");
 const limits = @import("limits.zig");
 const listen = @import("pool_listen.zig");
+const nested = @import("pool_nested.zig");
 const pool_log = @import("pool_log.zig");
 const position = @import("pool_position.zig");
 const replicate = @import("pool_replicate.zig");
@@ -93,7 +94,7 @@ pub fn probe_idle(state: *State, slot: *ConnectionSlot) void {
     submit_own(state, slot, .probe, &probe, state.config.probe_wait_ns);
 }
 
-fn start_running(slot: *ConnectionSlot, requests: []const Index, is_bundle: bool) void {
+pub fn start_running(slot: *ConnectionSlot, requests: []const Index, is_bundle: bool) void {
     assert(slot.running_count == 0);
     @memcpy(slot.running[0..requests.len], requests);
     slot.running_count = @intCast(requests.len);
@@ -117,9 +118,11 @@ fn serve_transaction(state: *State, index: u8, slot: *ConnectionSlot, owner: Ind
         if (slot.connection.is_idle()) position.ask(state, slot);
         return;
     }
-    if (slot.running_count == 0 and !transaction.waiting.is_empty()) submit_bundle(state, index, slot, owner);
-    const is_end_due = state.memory.requests[owner].phase == .ending and transaction.waiting.is_empty();
-    if (!is_end_due or slot.is_end_sent) return;
+    if (slot.running_count == 0) if (transaction.waiting.first) |first| submit_waiting(state, index, slot, owner, &state.memory.requests[first]);
+    if (state.memory.requests[owner].phase != .ending or slot.is_end_sent or !transaction.waiting.is_empty()) return;
+    // The end cannot go out behind statements of a transaction inside, because one that fails must not end the outer one.
+    // Nothing goes out behind a way back.
+    if (slot.running_count > 0 and (slot.level != owner or slot.runs_way_back())) return;
     slot.is_end_sent = true;
     state.memory.requests[owner].phase = .sent;
     pool_log.on_sent(state, index, &state.memory.requests[owner]);
@@ -128,10 +131,24 @@ fn serve_transaction(state: *State, index: u8, slot: *ConnectionSlot, owner: Ind
     if (state.memory.requests[owner].wants_position) slot.connection.submit(&position.request);
 }
 
-/// The statements share one Sync. So when BEGIN or one of them fails, the server runs none of those behind it. A COPY
-/// has a Sync of its own, behind its data, so it goes out alone.
-fn submit_bundle(state: *State, index: u8, slot: *ConnectionSlot, owner: Index) void {
+fn submit_waiting(state: *State, index: u8, slot: *ConnectionSlot, owner: Index, first: *RequestSlot) void {
+    if (first.request.kind == .rollback_to) return nested.send_way_back(state, index, slot, first);
+    submit_bundle(state, index, slot, owner, first.level);
+}
+
+/// The connection has the statement from now on, or the end of a transaction inside another one.
+pub fn hand_over(state: *State, index: u8, request: *RequestSlot) void {
+    stop.leave_queue(state, request);
+    request.phase = .sent;
+    request.connection = index;
+    pool_log.on_sent(state, index, request);
+}
+
+/// The statements share one Sync, and they are all of the transaction at `level`. So when BEGIN or one of them fails,
+/// the server runs none of those behind it. A COPY has a Sync of its own, behind its data, so it goes out alone.
+fn submit_bundle(state: *State, index: u8, slot: *ConnectionSlot, owner: Index, level: Index) void {
     const transaction = &state.memory.requests[owner].transaction;
+    const innermost = &state.memory.requests[level];
     var requests: [connection_module.limits.batch_statements_max]Index = undefined;
     var count: usize = 0;
     var is_copy = false;
@@ -139,11 +156,9 @@ fn submit_bundle(state: *State, index: u8, slot: *ConnectionSlot, owner: Index) 
         request.* = transaction.waiting.first orelse break;
         const statement = &state.memory.requests[request.*];
         if (count > 0 and (is_copy or statement.request.copy() != null)) break;
+        if (statement.level != level or statement.request.kind == .rollback_to) break;
         is_copy = statement.request.copy() != null;
-        stop.leave_queue(state, statement);
-        statement.phase = .sent;
-        statement.connection = index;
-        pool_log.on_sent(state, index, statement);
+        hand_over(state, index, statement);
         part.* = statement.parts[0];
         count += 1;
     }
@@ -153,9 +168,12 @@ fn submit_bundle(state: *State, index: u8, slot: *ConnectionSlot, owner: Index) 
         .is_in_transaction = true,
         .is_bundle = !is_copy,
         .begin = if (transaction.is_begun) null else transaction.begin,
+        .savepoints = nested.take_savepoints(state, innermost),
         .parts = slot.bundle_parts[0..count],
     };
     transaction.is_begun = true;
+    slot.level = level;
+    slot.level_depth = innermost.transaction.depth;
     slot.connection.submit(&slot.bundle);
 }
 
@@ -269,6 +287,7 @@ fn on_part_ended(state: *State, index: u8, slot: *ConnectionSlot, ended: *const 
     const running = &state.memory.requests[request];
     slot.ended_count += 1;
     pool_log.on_answer(state, running);
+    if (running.is_nested() and slot.transaction != null) nested.on_released(slot, running);
     give_end(state, index, request, if (ended.cause orelse cause_of_lost_rows(running)) |cause|
         .{ .failed = .{ .cause = cause, .outcome = .in_transaction, .server = null, .span = &running.span } }
     else
@@ -319,6 +338,7 @@ noinline fn end_other(state: *State, index: u8, slot: *ConnectionSlot, ended: *c
 
 /// The end of a request that is no part of a transaction.
 fn end_running(state: *State, index: u8, slot: *ConnectionSlot, ended: *const connection_module.Ended) void {
+    if (ended.request.kind == .rollback_to) return nested.on_way_back(state, index, slot, ended);
     if (slot.is_bundle or slot.transaction != null) return end_statements(state, index, slot, ended);
     assert(slot.running_count == 1 and slot.ended_count == 0);
     const request = slot.running[0];
@@ -339,21 +359,21 @@ noinline fn end_statements(state: *State, index: u8, slot: *ConnectionSlot, ende
     slot.ended_count = 0;
     retire_standby(state, slot, ended);
     if (failed < running.len) hear_end(state, slot, &state.memory.requests[running[failed]], ended);
-    if (failed < running.len) give_last(state, index, slot, running[failed], ended);
+    const others = if (ended.cause != null) nested.retry_end(state, slot, running) else running;
+    if (failed < others.len) give_last(state, index, slot, others[failed], ended);
     // A COPY of a transaction is no bundle, but the statements behind it end with it too.
-    if (ended.cause) |cause| end_bundle(state, slot, running, failed, cause, ended.outcome);
+    if (ended.cause != null) end_bundle(state, slot, others, failed, ended);
 }
 
 /// The other statements of a bundle end when one of them fails, or the connection.
-fn end_bundle(state: *State, slot: *ConnectionSlot, running: []const Index, failed: usize, cause: core.Cause, outcome: core.Outcome) void {
+fn end_bundle(state: *State, slot: *ConnectionSlot, running: []const Index, failed: usize, ended: *const connection_module.Ended) void {
     const is_lost = slot.connection.is_closing();
-    const other: core.Cause = if (!is_lost) .transaction_aborted else if (cause == .closed) .closed else .connection;
-    for (running, 0..) |request, offset| {
-        if (offset != failed) state.end_request(request, state.memory.requests[request].stop orelse other, outcome);
-    }
+    const other: core.Cause = if (!is_lost) .transaction_aborted else if (ended.cause.? == .closed) .closed else .connection;
+    for (running, 0..) |request, offset| if (offset != failed) {
+        state.end_request(request, state.memory.requests[request].stop orelse other, ended.outcome);
+    };
     // The end of the connection says more of those that wait.
-    const owner = slot.transaction orelse return;
-    if (!is_lost) stop.spoil(state, &state.memory.requests[owner]);
+    if (!is_lost and slot.transaction != null) stop.spoil(state, nested.failed_level(state, slot, ended.begins_left));
 }
 
 /// The end of a request comes now, or once the position is there that the program asked for.
@@ -366,13 +386,18 @@ fn give_last(state: *State, index: u8, slot: *ConnectionSlot, request: Index, en
 fn end_transaction(state: *State, index: u8, slot: *ConnectionSlot, ended: *const connection_module.Ended) void {
     assert(slot.is_end_sent);
     const owner = slot.transaction.?;
-    const transaction = &state.memory.requests[owner];
     slot.is_end_sent = false;
     slot.transaction = null;
+    end_whole(state, index, slot, owner, ended);
+}
+
+/// The end of a transaction, or of one inside another one. When the program abandoned it, nobody hears the end.
+pub fn end_whole(state: *State, index: u8, slot: *ConnectionSlot, request: Index, ended: *const connection_module.Ended) void {
+    const transaction = &state.memory.requests[request];
     hear_end(state, slot, transaction, ended);
-    if (!transaction.transaction.is_silent) return give_last(state, index, slot, owner, ended);
+    if (!transaction.transaction.is_silent) return give_last(state, index, slot, request, ended);
     transaction.phase = .ended;
-    state.free(owner);
+    state.free(request);
 }
 
 /// The end is an answer of the server, unless the connection made it because it closed.

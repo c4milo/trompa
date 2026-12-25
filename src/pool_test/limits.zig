@@ -11,14 +11,17 @@ pub const operations_max: usize = sockets_max * @import("pool").limits.operation
 pub const rounds_max: usize = 200_000;
 
 /// The requests and the transactions that one program starts.
-pub const program_requests_max: usize = 48;
-pub const program_transactions_max: usize = 12;
+pub const program_requests_max: usize = 64;
+pub const program_transactions_max: usize = 48;
 
 /// The rows that one event can have in a test.
 pub const event_rows_max: usize = 64;
 
 /// The most bytes that the network of a test gives with one receive or takes with one send.
 pub const piece_bytes_max: usize = 512;
+
+/// The runs of a test that needs a cut at one place. About one run in four has it.
+pub const cut_seeds_max: u64 = 32;
 
 /// The longest delay of an operation, and the longest time before the server acts on a cancel. That can be after the
 /// pool gave up.

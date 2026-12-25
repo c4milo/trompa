@@ -12,6 +12,7 @@ const Statement = value.Statement;
 const int8_id: u32 = 20;
 const int4_id: u32 = 23;
 pub const second_ns: u64 = 1_000_000_000;
+pub const minute_ns: u64 = 60_000_000_000;
 const id_columns: []const sim.script.Column = &.{.{ .name = "id", .type_id = int8_id }};
 
 /// The time that a slow statement and the wait for a standby take.
@@ -95,6 +96,7 @@ const rows = [_][]const ?[]const u8{
 };
 pub const rows_count: usize = rows.len;
 
+const no_memory: sim.script.Report = .{ .code = "53200", .message = "out of memory" };
 pub const violation: sim.script.Report = .{ .code = "23505", .message = "duplicate key", .constraint = "items_pkey" };
 
 fn write_answer(comptime index: usize) Answer {
@@ -125,6 +127,27 @@ pub const answers_with_late_insert = delayed(answers_with_slow_position, Insert.
 /// The same script, and each server needs `late_ns` to tell its place, which a probe allows.
 pub const answers_with_late_position = answers_with_position_after(late_ns);
 const late_ns: u64 = second_ns / 4;
+
+/// The same script, but the server refuses the savepoint of a transaction that is inside two others.
+pub const answers_without_second_savepoint = answers ++ [_]Answer{refusal("SAVEPOINT trompa_2")};
+/// The same, but no way back works.
+pub const answers_without_way_back = answers ++ [_]Answer{refusal("ROLLBACK TO SAVEPOINT trompa_1")};
+/// The same, but the way back needs some time.
+pub const answers_with_late_way_back = answers_with_way_back_after(late_ns);
+pub const answers_with_slow_way_back = answers_with_way_back_after(slow_ns);
+/// The same, but the server fails once more behind the end of a transaction that is inside `depth - 1` others.
+pub fn answers_with_failure_behind(comptime depth: []const u8) []const Answer {
+    const failure: sim.script.Failure = .{ .stage = .sync, .report = no_memory };
+    return answers ++ [_]Answer{.{ .sql = "RELEASE SAVEPOINT trompa_" ++ depth, .tag = "RELEASE", .failure = failure }};
+}
+
+fn answers_with_way_back_after(comptime delay_ns: u64) []const Answer {
+    return answers ++ [_]Answer{.{ .sql = "ROLLBACK TO SAVEPOINT trompa_1", .tag = "ROLLBACK", .delay_ns = delay_ns }};
+}
+
+fn refusal(comptime sql: []const u8) Answer {
+    return .{ .sql = sql, .failure = .{ .stage = .execute, .report = no_memory } };
+}
 
 fn answers_with_position_after(comptime delay_ns: u64) []const Answer {
     return delayed(answers, position_answer.sql, delay_ns);
@@ -181,6 +204,13 @@ pub const small: pool.Options = .{
     .output_bytes = 8192,
     .token_bytes = token_bytes,
     .handshakes = 1,
+};
+
+/// The same, with a place for each transaction inside another one up to the limit, and for their statements.
+pub const nested: pool.Options = options: {
+    var found = small;
+    found.requests = pool.limits.nested_transactions_max + 4;
+    break :options found;
 };
 
 /// One connection to the primary and two to replicas.

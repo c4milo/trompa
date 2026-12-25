@@ -201,23 +201,31 @@ pub fn ClientWithTag(comptime options: trompa.PoolOptions, comptime tag: u16) ty
             return self.internal.pool.begin(&begin_options.at(now_ns), now_ns);
         }
 
+        /// Starts a transaction inside `transaction`, which the program ends in the same way. A failure or a rollback inside
+        /// undoes the inner one alone. While it is open, `transaction` takes no statement and no commit.
+        pub fn begin_in(self: *Self, transaction: trompa.Transaction) trompa.SubmitError!trompa.Transaction {
+            return self.internal.pool.begin_in(transaction, read_clock(&self.internal));
+        }
+
         /// Runs a statement in a transaction. Those that the program submits together go out together.
         pub fn submit_in(self: *Self, transaction: trompa.Transaction, comptime S: type, parameters: S.Parameters, request: RequestOptions) trompa.SubmitError!trompa.Handle {
             const now_ns = read_clock(&self.internal);
             return self.internal.pool.submit_in(transaction, S, parameters, &request.at(now_ns), now_ns);
         }
 
-        pub fn commit(self: *Self, transaction: trompa.Transaction, request: RequestOptions) error{TransactionEnded}!trompa.Handle {
+        /// Commits the transaction. One inside another commits with the outer one, and its event says `in_transaction`.
+        pub fn commit(self: *Self, transaction: trompa.Transaction, request: RequestOptions) trompa.CommitError!trompa.Handle {
             const now_ns = read_clock(&self.internal);
             return self.internal.pool.commit(transaction, &request.at(now_ns), now_ns);
         }
 
+        /// Rolls back the transaction, and each one that is open inside it. Those give no event.
         pub fn rollback(self: *Self, transaction: trompa.Transaction, request: RequestOptions) error{TransactionEnded}!trompa.Handle {
             const now_ns = read_clock(&self.internal);
             return self.internal.pool.rollback(transaction, &request.at(now_ns), now_ns);
         }
 
-        /// Rolls back, and gives no event for that. A transaction that has ended is no error here.
+        /// Does the same as `rollback`, and gives no event for that. A transaction that has ended is no error here.
         pub fn abandon(self: *Self, transaction: trompa.Transaction) void {
             self.internal.pool.abandon(transaction, read_clock(&self.internal));
         }

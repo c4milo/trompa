@@ -52,8 +52,10 @@ pub const RequestSlot = struct {
     previous: ?Index = null,
     next: ?Index = null,
     connection: ?u8 = null,
-    /// The transaction in whose list the statement waits.
+    /// The transaction in whose list the statement waits, or the end of a transaction inside it.
     waits_in: ?Index = null,
+    /// The transaction whose statement it is. `waits_in` is the outer one, which can have others inside.
+    level: Index = undefined,
     /// Why the pool ends the request before its time.
     stop: ?core.Cause = null,
     /// Whether rows came after that. The program does not get them, so the request cannot end well.
@@ -71,10 +73,17 @@ pub const RequestSlot = struct {
     pub const Transaction = struct {
         begin: []const u8 = "",
         is_read_only: bool = false,
+        /// The transaction around this one, and how many there are. An outer one has none.
+        parent: ?Index = null,
+        depth: u8 = 0,
+        /// The transaction inside this one that the program has not ended.
+        child: ?Index = null,
+        /// Whether the program asked to keep what a transaction inside another one did.
+        is_kept: bool = false,
         /// The statements that no connection has.
         waiting: List = .{},
         is_queued: bool = false,
-        /// Whether a connection has the BEGIN.
+        /// Whether a connection has the BEGIN, or the SAVEPOINT.
         is_begun: bool = false,
         /// Whether a statement failed or never ran, so that the others may not commit.
         is_spoiled: bool = false,
@@ -90,6 +99,11 @@ pub const RequestSlot = struct {
 
     pub fn index_of(id: u64) Index {
         return @truncate(id);
+    }
+
+    /// Whether the slot is a transaction inside another one.
+    pub fn is_nested(self: *const RequestSlot) bool {
+        return self.transaction.parent != null;
     }
 
     /// Makes the slot ready for its next use. No handle of an earlier use names it.

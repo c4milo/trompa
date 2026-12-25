@@ -89,6 +89,7 @@ pub const Flow = pool.Flow;
 pub const Position = pool.Position;
 pub const ServerRole = pool.ServerRole;
 pub const SubmitError = pool.SubmitError;
+pub const CommitError = pool.CommitError;
 pub const ListenError = pool.ListenError;
 pub const ReplicateError = pool.ReplicateError;
 pub const Handle = pool.Handle;
@@ -128,7 +129,7 @@ comptime {
 
 test "the root exports each name of docs/design.md §4 that a step has built, and nothing else" {
     const expected = [_][]const u8{
-        "Cause", "Outcome", "ServerError", "SqlState", "Statement", "Load", "Notify", "Replicated", "MaybeUnchanged", "Value", "Array", "Binary", "Bytes", "CalendarDay", "Date", "HalfVector", "Hstore", "Inet", "Interval", "Json", "Jsonb", "LocalTimestamp", "Multirange", "Numeric", "Range", "Time", "Timestamp", "Uuid", "Vector", "BinaryReader", "BinaryWriter", "ReadError", "WriteError", "Pool", "PoolOptions", "Config", "ConnectionUrl", "Endpoint", "UnixSocket", "SessionSetting", "Address", "Auth", "TokenForm", "Tls", "InitError", "ClientCertificate", "CertificateError", "PasswordError", "TokenError", "tls", "stored_password", "RequestOptions", "BeginOptions", "CopyOptions", "ListenOptions", "ReplicateOptions", "Flow", "Position", "ServerRole", "SubmitError", "ListenError", "ReplicateError", "Handle", "Transaction", "Event", "Done", "Failure", "Span", "LogEntry", "EndCause", "Severity", "Rows", "RowsError", "CopyWriter", "CopyWriterError", "CopyReader", "Notification", "Change", "ChangeError", "Status", "ReplicaStatus", "ReplicationStatus", "ConnectCause", "ConnectFailure", "Now", "Operation", "OperationId", "Result",
+        "Cause", "Outcome", "ServerError", "SqlState", "Statement", "Load", "Notify", "Replicated", "MaybeUnchanged", "Value", "Array", "Binary", "Bytes", "CalendarDay", "Date", "HalfVector", "Hstore", "Inet", "Interval", "Json", "Jsonb", "LocalTimestamp", "Multirange", "Numeric", "Range", "Time", "Timestamp", "Uuid", "Vector", "BinaryReader", "BinaryWriter", "ReadError", "WriteError", "Pool", "PoolOptions", "Config", "ConnectionUrl", "Endpoint", "UnixSocket", "SessionSetting", "Address", "Auth", "TokenForm", "Tls", "InitError", "ClientCertificate", "CertificateError", "PasswordError", "TokenError", "tls", "stored_password", "RequestOptions", "BeginOptions", "CopyOptions", "ListenOptions", "ReplicateOptions", "Flow", "Position", "ServerRole", "SubmitError", "CommitError", "ListenError", "ReplicateError", "Handle", "Transaction", "Event", "Done", "Failure", "Span", "LogEntry", "EndCause", "Severity", "Rows", "RowsError", "CopyWriter", "CopyWriterError", "CopyReader", "Notification", "Change", "ChangeError", "Status", "ReplicaStatus", "ReplicationStatus", "ConnectCause", "ConnectFailure", "Now", "Operation", "OperationId", "Result",
     };
     const declarations = @typeInfo(@This()).@"struct".decls;
     try std.testing.expectEqual(expected.len, declarations.len);

@@ -61,7 +61,8 @@ Version 0.4.0 adds the settings of a session (§4, "Settings of a session"), ses
 PgBouncer (§9, "Behind a connection pooler"), and more types (§11): ranges, vectors, `hstore`, composite types, and any
 type that a program describes itself.
 
-Version 0.5.0 adds logins with a certificate of the client (§10, "A certificate of the client").
+Version 0.5.0 adds logins with a certificate of the client (§10, "A certificate of the client"), and transactions inside a
+transaction (§7, "Nested transactions").
 
 Left out: physical replication, an ORM, MD5 and GSSAPI.
 
@@ -193,8 +194,9 @@ pub fn Client(comptime options: PoolOptions) type {
     pub fn submit_copy(client, sql: []const u8, options: CopyOptions) SubmitError!Handle;
     pub fn listen(client, channel: []const u8, options: ListenOptions) ListenError!Handle;
     pub fn begin(client, options: BeginOptions) SubmitError!Transaction;
+    pub fn begin_in(client, transaction) SubmitError!Transaction; // §7, "Nested transactions"
     pub fn submit_in(client, transaction, S: type, parameters, options) SubmitError!Handle;
-    pub fn commit(client, transaction, options) error{TransactionEnded}!Handle;
+    pub fn commit(client, transaction, options) CommitError!Handle;
     pub fn rollback(client, transaction, options) error{TransactionEnded}!Handle;
     pub fn abandon(client, transaction) void;
     pub fn cancel(client, handle: Handle) bool;
@@ -318,8 +320,9 @@ pub fn Pool(comptime options: PoolOptions) type {
     pub fn listen(pool, channel: []const u8, options: *const ListenOptions, now_ns) ListenError!Handle;
 
     pub fn begin(pool, options: *const BeginOptions, now_ns: u64) SubmitError!Transaction;
+    pub fn begin_in(pool, transaction: Transaction, now_ns) SubmitError!Transaction; // §7, "Nested transactions"
     pub fn submit_in(pool, transaction: Transaction, S: type, parameters, options, now_ns) SubmitError!Handle;
-    pub fn commit(pool, transaction, options, now_ns) error{TransactionEnded}!Handle;
+    pub fn commit(pool, transaction, options, now_ns) CommitError!Handle;
     pub fn rollback(pool, transaction, options, now_ns) error{TransactionEnded}!Handle;
     pub fn abandon(pool, transaction, now_ns) void; // a rollback whose end the caller ignores
 
@@ -1087,6 +1090,10 @@ Rules:
     data of a COPY to the client, with a result, or with an error.
 16. When the pool stops a COPY from the client, it sends `CopyFail` and a cancel. The server does not act on a
     cancel while it waits for data, and it does not see `CopyFail` while it waits for a lock.
+17. SAVEPOINT goes out as BEGIN does: before the first statement of its transaction, and under the same Sync. The way back
+    to a savepoint is a query of its own, because the server takes nothing else after an error. It runs `ROLLBACK TO
+    SAVEPOINT` and `RELEASE SAVEPOINT`, and the connection then takes statements again. The rules of §7 decide when each of
+    them goes out.
 
 ### The short way of a plain request
 
@@ -1169,6 +1176,65 @@ Limits of the claim:
 server process can still commit. The safe way is a unique key for each request, with the insert first.
 A second try then waits for the first one to end. `examples/compare_and_swap.zig` shows it.
 
+### Nested transactions
+
+A transaction can hold another one. `begin_in` starts it, and it ends with `commit`, `rollback` or `abandon`, as any other
+does. When a statement inside it fails, the inner transaction is undone and the outer one goes on. So a program can try a
+part that is allowed to fail. PostgreSQL has savepoints for this, and trompa sends their commands.
+
+What a program sees:
+
+1. **An inner transaction commits with the outer one.** Its commit ends with `done` and the outcome `in_transaction`. Only the
+   commit of the outer one can say `committed`, and then everything that was kept inside is committed too.
+2. **An inner one that was undone is `not_committed`.** After a failure, its commit ends with `failed` and
+   `transaction_aborted`. A rollback ends with `done`.
+3. **Only the innermost open transaction takes statements.** For the ones around it, `submit_in`, `begin_in` and `commit`
+   fail with `NestedTransactionOpen`. The names of the handles then always say where a statement runs.
+4. **A rollback of the outer transaction also ends those that are open inside it.** They give no event of their own. The same
+   is true of `abandon`.
+5. **A failure in the outer transaction ends the inner ones.** Its deadline and the loss of its connection do so too.
+6. An inner transaction has no deadline of its own. Each of its statements and its end have one.
+7. Each open transaction takes one slot of `requests`, for its end. At most `nested_transactions_max` of them can be open
+   inside one transaction.
+8. The commit of an inner transaction does not look at deferred constraints. The commit of the outer one does.
+9. The savepoints have the names `trompa_1` to `trompa_8`. SQL of the program can have savepoints with other names.
+
+What trompa sends for a statement in the outer transaction and two in the inner one, when the program submits all of it at
+once:
+
+```text
+BEGIN; INSERT ...; Sync
+SAVEPOINT trompa_1; INSERT ...; UPDATE ...; RELEASE SAVEPOINT trompa_1; Sync
+COMMIT
+```
+
+Each line waits for the answer to the one before it, so this takes three round trips. Without the inner transaction, all
+of it goes out at once. After a failure there is one more, for the way back.
+
+The rules that keep the claims true:
+
+1. **One Sync holds the statements of one transaction alone.** After an error, the server skips what is left up to the Sync. It
+   must not skip a statement of the outer transaction, which goes on. A cancel ends the statement that runs, and that must
+   not be one of the outer transaction either.
+2. **The end of the outer transaction waits for the answer to the inner ones.** COMMIT behind a statement that fails would
+   roll back all of it.
+3. **Nothing goes out behind a way back until the server has answered it.** When the way back fails, the outer transaction can
+   only roll back.
+4. **An error in the SAVEPOINT command itself belongs to the transaction around it.** The server has no savepoint then, so
+   the way back goes to the one before it.
+5. **The server never hears of a transaction that has no statement.** One that ended before its first statement went out ends
+   with no round trip.
+6. **When the outer transaction is undone, what still runs inside it counts as its own.** The program can already have the end
+   of the inner one, and its slot can have a new request.
+7. **No cancel goes out during a way back.** It would hit the command that saves the outer transaction. The way back then has
+   `cancel_wait_ns`, and after that the connection closes.
+8. **A cancel that can still act ends the outer transaction too.** The connection must close then (§8), and the transaction
+   closes with it. Its cause is `connection`.
+9. **A stop of the end of an inner transaction takes two waits at most.** One is for the statement that runs, and one is for
+   the way back. Each has `cancel_wait_ns`.
+
+Random programs found that rules 6 to 9 were missing in the first form of this code (§13).
+
 ## 8. Deadlines, cancel and timeouts
 
 Three limits, from the inside out:
@@ -1195,7 +1261,8 @@ Rules:
   `CancelRequest`. It waits until `cancel_wait_ns` and then reports `unknown`. A cancel there could
   only end the wait for a standby.
 - A cancel of one statement of a transaction ends the transaction, because PostgreSQL aborts it. The
-  statements that went out with it end with the same cause.
+  statements that went out with it end with the same cause. When the statement is in an inner transaction, the inner one
+  ends and the outer one goes on (§7).
 - A `CancelRequest` goes to the address that has the session, and not to another address of the same name.
 - **A cancel that can still act is a danger.** When its connection fails, nobody knows whether the server has
   it. The pool then closes the connection that it names, after the requests there have ended.
@@ -1215,7 +1282,7 @@ Rules:
 - **Transactions.** `begin` takes no round trip: BEGIN goes out with the first statement. Statements
   that are submitted together go out together. `begin` also reserves the slot of the commit or the
   rollback, so neither can fail for want of a slot. A transaction joins the queue at its first statement. One
-  with no statement ends without a round trip.
+  with no statement ends without a round trip. A transaction can hold others (§7, "Nested transactions").
 - **Health.** The receive of §6 rule 1 sees a connection that the server ended. For a network that
   drops packets in silence, an idle connection sends a Sync every `idle_probe_ns` and must get
   `ReadyForQuery` in `probe_wait_ns`. A probe runs no SQL.
@@ -1653,6 +1720,7 @@ measured, unless the reason says otherwise.
 | `named_types_max` | 32 | the types of one statement that have a name, with those inside a composite type |
 | `named_columns_max` | 128 | those types and their attributes, which are the columns of the query that names them |
 | `batch_statements_max` | 16 | bounds the results that one handle waits for |
+| `nested_transactions_max` | 8 | the transactions that are open inside one, each as a savepoint of the server; a program with more is probably in a loop |
 | `numeric_scale_max` | 16,383 | PostgreSQL's own limit for the decimals of a `numeric` |
 | `numeric_digits_max` | 11 | the digits of base 10,000 that an `i128` can fill |
 | `requests_max` | 32 | the requests of one transaction that a connection has sent or will send |
@@ -1719,15 +1787,15 @@ measured, unless the reason says otherwise.
 | `own_tokens_max` | 4,096 | the tokens of the program's own requests, beside polled queries; the first page of the memory has no query |
 | `schema_table_bytes_max` | 58 | the name of the table of versions; its key has 5 bytes more, and a name of PostgreSQL has 63 |
 
-**Memory at the defaults, measured.** `Pool(.{})` takes 2,140,992 bytes, which is 2.04 MiB:
+**Memory at the defaults, measured.** `Pool(.{})` takes 2,143,328 bytes, which is 2.04 MiB:
 
 | Part | Bytes for each | Count | Bytes |
 | --- | --- | --- | --- |
 | A connection's input, for a message and a record | 82,181 | 8 | 657,448 |
 | A connection's output, and the gap behind it | 32,960 | 8 | 263,680 |
-| A connection's state, with 24,352 for its TLS session | 41,792 | 9 | 376,128 |
+| A connection's state, with 24,352 for its TLS session | 41,824 | 9 | 376,416 |
 | The memory of a handshake | 40,960 | 3 | 122,880 |
-| A request, its parameters and the gap behind them | 9,736 | 64 | 623,104 |
+| A request, its parameters and the gap behind them | 9,768 | 64 | 625,152 |
 | An entry of the log | 336 | 64 | 21,504 |
 | The input and the output of the connection for a cancel | 30,302 | 1 | 30,302 |
 | The password or the token | 8,192 | 1 | 8,192 |
@@ -1753,15 +1821,16 @@ connections open, in cleartext. A row has four columns.
 | Each scalar of §11 in a row, beside that | 12 to 117 | 1 to 9 ns |
 | A `numeric` of 10 digits, beside that | 349 | 20 ns |
 | An array of 8 `int8`, beside that | 477 | 18 ns |
-| A statement with no row | 4,618 | 0.24 µs |
-| A statement with one row | 5,445 | 0.29 µs |
-| A statement with 100 rows | 22,606 | 1.1 µs |
-| SQL that is known only at run time, with one row | 10,245 | 0.60 µs |
-| A batch of three statements | 8,079 | 0.44 µs |
-| A transaction of two statements, in three round trips | 21,471 | 1.2 µs |
-| A load of 500 rows of five columns | 153,939 | 6.7 µs |
-| A new pool of one connection, in cleartext | 73,552 | 35 µs |
-| The same with TLS and SCRAM, at 4,096 iterations | 56,230,913 | 4.1 ms |
+| A statement with no row | 4,643 | 0.24 µs |
+| A statement with one row | 5,471 | 0.29 µs |
+| A statement with 100 rows | 22,632 | 1.1 µs |
+| SQL that is known only at run time, with one row | 10,295 | 0.60 µs |
+| A batch of three statements | 8,124 | 0.44 µs |
+| A transaction of two statements, in three round trips | 21,985 | 1.2 µs |
+| A transaction of one statement, with one of one statement inside | 25,647 | 1.6 µs |
+| A load of 500 rows of five columns | 154,011 | 6.7 µs |
+| A new pool of one connection, in cleartext | 74,239 | 35 µs |
+| The same with TLS and SCRAM, at 4,096 iterations | 56,224,948 | 4.1 ms |
 
 The times are the fastest of three runs, because other work on that machine slowed the medians by up to half.
 The counts are for the oldest x86-64 processor, and the times are for that machine's own.
@@ -1802,6 +1871,7 @@ again (§10).
   the seeds, two of the servers are replicas that apply the log late, and one of them can become the primary. The ledger
   then also checks that a read after a position has each change before it. In half of the seeds the pool also replicates. The
   program then confirms late, stops and starts again, and the ledger checks that it misses no change.
+  In a quarter of the seeds, the transactions hold others, up to the limit. The ledger knows which writes each of them keeps.
   The network also refuses work that a driver would start late, because `deadline` did not say so.
 - **Real sockets.** The simulated server also listens on the loopback, beside a small name server. The tests
   of the driver and the examples run against it, once for each backend of rotor: io_uring and epoll on
@@ -1820,7 +1890,8 @@ again (§10).
   three places: when a commit is done but not answered, in the middle of a commit, and before one. After the
   restart, it compares the outcome with what the database holds. Then it fails over to a standby. A primary with two
   replicas comes last. The replicas stop applying changes, die and come back, and one becomes the primary while
-  requests run. In all of that, no read misses the write whose position it has. A replication gets each kind of change and
+  requests run. In all of that, no read misses the write whose position it has. Transactions inside others are kept, undone
+  and canceled, and the table then holds what the events say. A replication gets each kind of change and
   each type. Its server is killed, also in a long transaction. Another database then writes more log than a slot may keep,
   and the slot of the quiet program is not lost. The slot of a program that confirms nothing is.
 - **PostgreSQL's own recordings.** The research for this design found no official conformance suite
@@ -1850,6 +1921,7 @@ message, and shows that the next state keeps it. So the invariant holds for a st
 - `committed` comes only after the server's own answer to the commit.
 - `not_committed` comes only after an error or a rollback, or when the commit never went out.
 - After an error, only `ReadyForQuery` can follow.
+- A transaction goes on after the way back to a savepoint only when the server went back and has it open.
 - The short way of a plain request does what the general way does (§6).
 
 The TLA+ models cover what one process cannot see. The first is `spec/tla/commit_outcome/`. It holds a client with one
@@ -1866,7 +1938,7 @@ A model can also hold because it reaches nothing. So six more runs show that the
 as a server that commits after the client has lost it. Eleven others each break one rule of the client, and TLC
 finds a violation in each.
 
-Three more models have the same three kinds of runs:
+Four more models have the same three kinds of runs:
 
 - `spec/tla/copy_data/` holds the Sync of §6 rule 15 and the stop of rule 16. Each Sync has one answer, a COPY that was
   stopped keeps no row, and each stop ends.
@@ -1876,6 +1948,9 @@ Three more models have the same three kinds of runs:
 - `spec/tla/replicate/` holds the slot of "Logical replication", with a server that dies, a standby that takes over, and a
   slot that somebody makes again. The program misses no commit that it is not told of, and a slot with no change for the
   program keeps no log for ever. A replication that ends with `slot_lost` has a reason.
+- `spec/tla/nested_transactions/` holds the rules of §7, "Nested transactions", with a cancel that can act late and a
+  connection that breaks. Each claim is true of what is durable. A transaction that the program commits is lost only for an
+  error of its own, or with one around it.
 
 A probe sized the sapo proofs on small stand-ins for this code, on the machine of §2:
 
@@ -1963,6 +2038,10 @@ Each step ends when its gate passes. `zig build test` runs the lint first in eve
 23. **Certificates of the client**, for 0.5.0. First `sim`, which asks for one and checks it, then the TLS session, the pool
     and the client. Gate: the every-byte test, the longest certificates, and a change while a handshake runs. Real servers
     ask for a certificate in place of a password and beside one, on PostgreSQL 15 to 19 and in PgBouncer. Done on 2026-12-24.
+24. **Transactions inside a transaction**, for 0.5.0. First the model, and `sim` with savepoints that are recorded from a real
+    server. Then the connection, the pool and the client. Gate: the every-byte test, sapo's proofs, random programs from
+    10,000 seeds with a ledger that knows what each transaction keeps, and the checks on PostgreSQL 15 to 19. Done on
+    2026-12-24.
 
 Steps 1 to 5 and 8 and 9 let another program start against a server without TLS on a development
 machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any other use.
@@ -2119,6 +2198,16 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
     can get its key from a service that has no files. The program also knows when the certificate has changed.
 63. **A call that changes the certificate.** The other way is a new pool with the new certificate. But a certificate can live
     for one hour, and a new pool loses its sessions, its statements and the requests that wait.
+64. **A transaction inside a transaction, and no calls for savepoints.** A program can send `SAVEPOINT` itself. But it then
+    writes the way back after each error, and it can forget one. It also gets the names and the order of the savepoints to
+    keep. A second `Transaction` has the calls that the program knows, and no text of SQL.
+65. **`begin_in` beside `begin`, and one type for both.** A type of its own for the inner transaction would need each call that
+    takes a transaction a second time. A function that takes a transaction then works at each depth.
+66. **An error while an inner transaction is open, and no statement in the outer one.** The other way sends the statement
+    behind the savepoint of the inner one. A rollback of the inner one would then undo a statement of the outer one, and no
+    event would say so.
+67. **The end of an inner transaction has an event.** It could end in silence, because nothing is committed yet. But the
+    program must know whether the inner part is kept before it can say so to its caller.
 
 ## 16. The owner's rulings
 

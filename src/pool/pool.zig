@@ -14,6 +14,7 @@ const credential_module = @import("credential.zig");
 const event_module = @import("event.zig");
 const listen_module = @import("pool_listen.zig");
 const log_module = @import("log.zig");
+const nested = @import("pool_nested.zig");
 const options_module = @import("pool_options.zig");
 const pool_state = @import("pool_state.zig");
 const pool_status = @import("pool_status.zig");
@@ -49,6 +50,7 @@ pub const Change = connection.Change;
 pub const ChangeError = connection.ChangeError;
 pub const CopyOptions = event_module.CopyOptions;
 pub const CopyReader = connection.CopyReader;
+pub const CommitError = event_module.CommitError;
 pub const Done = event_module.Done;
 pub const Event = event_module.Event;
 pub const Failure = event_module.Failure;
@@ -230,22 +232,30 @@ pub fn Pool(comptime options: Options) type {
             return submit_module.begin(&self.internal.state, begin_options, now_ns);
         }
 
+        /// Starts a transaction inside another one, with a savepoint. It ends as any other, with one `commit`, `rollback` or
+        /// `abandon`. When one of its statements fails, the transaction around it goes on. What it did is kept only when
+        /// that one commits too. Until it ends, the program gives its statements to it alone.
+        pub fn begin_in(self: *Self, transaction: Transaction, now_ns: u64) SubmitError!Transaction {
+            return nested.begin(&self.internal.state, transaction, now_ns);
+        }
+
         /// Runs a statement in a transaction. Those that the program submits together go out together.
         pub fn submit_in(self: *Self, transaction: Transaction, comptime S: type, parameters: S.Parameters, request: *const RequestOptions, now_ns: u64) SubmitError!Handle {
             const slot = try submit_module.claim(&self.internal.state, now_ns);
-            const owner = try submit_module.find_open(&self.internal.state, transaction);
+            const owner = try submit_module.find_innermost(&self.internal.state, transaction);
             var writer: core.Writer = .init(slot.memory);
             try set_part(slot, 0, S, &parameters, &writer);
             submit_module.set_statements(slot, 1);
             return submit_module.add_in(&self.internal.state, owner, slot, request);
         }
 
-        pub fn commit(self: *Self, transaction: Transaction, request: *const RequestOptions, now_ns: u64) error{TransactionEnded}!Handle {
-            return submit_module.end(&self.internal.state, transaction, .commit, request, now_ns);
+        pub fn commit(self: *Self, transaction: Transaction, request: *const RequestOptions, now_ns: u64) CommitError!Handle {
+            return submit_module.commit(&self.internal.state, transaction, request, now_ns);
         }
 
+        /// Ends the transactions inside too, and gives no event for those that the program has not ended.
         pub fn rollback(self: *Self, transaction: Transaction, request: *const RequestOptions, now_ns: u64) error{TransactionEnded}!Handle {
-            return submit_module.end(&self.internal.state, transaction, .rollback, request, now_ns);
+            return submit_module.rollback(&self.internal.state, transaction, request, now_ns);
         }
 
         /// Rolls back, and gives no event for that. A transaction that has ended is no error here.

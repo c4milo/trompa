@@ -18,6 +18,9 @@ test {
     _ = @import("pool_credential_test.zig");
     _ = @import("pool_listen_test.zig");
     _ = @import("pool_log_test.zig");
+    _ = @import("pool_nested_test.zig");
+    _ = @import("pool_nested_late_test.zig");
+    _ = @import("pool_nested_stop_test.zig");
     _ = @import("pool_position_test.zig");
     _ = @import("pool_replica_test.zig");
     _ = @import("pool_replicate_test.zig");

@@ -62,6 +62,8 @@ pub const Request = struct {
 
 pub const Transaction = struct {
     id: pool_module.Transaction,
+    /// The place of the one around it, or null for one that is inside none.
+    parent: ?usize = null,
     state: enum { open, committing, rolled_back } = .open,
     /// Its deadline, until the program ends it. The end has one of its own.
     stops_at_ns: u64,
@@ -106,6 +108,51 @@ pub const Ledger = struct {
     pub fn add_transaction(self: *Ledger, transaction: *const Transaction) void {
         self.transactions[self.transactions_count] = transaction.*;
         self.transactions_count += 1;
+    }
+
+    pub fn depth_of(self: *const Ledger, transaction: usize) usize {
+        var depth: usize = 0;
+        var found = transaction;
+        while (depth < self.transactions_count) : (depth += 1) found = self.transactions[found].parent orelse break;
+        return depth;
+    }
+
+    /// The transaction inside this one that takes statements.
+    pub fn innermost_of(self: *const Ledger, transaction: usize) usize {
+        var found = transaction;
+        // Each one is behind the one around it.
+        for (transaction + 1..self.transactions_count) |index| {
+            if (self.transactions[index].parent == found and self.transactions[index].state == .open) found = index;
+        }
+        return found;
+    }
+
+    /// A transaction that the program has not ended, and a request of it that failed.
+    pub fn failed_open(self: *const Ledger) ?usize {
+        for (self.requests[0..self.requests_count]) |*request| {
+            const final = request.final orelse continue;
+            const transaction = request.transaction orelse continue;
+            if (final.cause != null and self.transactions[transaction].state == .open) return transaction;
+        }
+        return null;
+    }
+
+    /// The program ended a transaction, so those inside it that were open ended too.
+    pub fn drop_open(self: *Ledger, transaction: usize) void {
+        for (transaction + 1..self.transactions_count) |index| {
+            if (self.transactions[index].state == .open and self.is_inside(index, transaction)) self.transactions[index].state = .rolled_back;
+        }
+    }
+
+    /// Whether the transaction is `around`, or inside it.
+    fn is_inside(self: *const Ledger, transaction: ?usize, around: usize) bool {
+        var found = transaction;
+        for (0..self.transactions_count) |_| {
+            const index = found orelse return false;
+            if (index == around) return true;
+            found = self.transactions[index].parent;
+        }
+        return false;
     }
 
     /// The request of an event.
@@ -201,7 +248,7 @@ pub const Ledger = struct {
         const place = @intFromEnum(position);
         try testing.expect(request.wants_position and place <= database.position);
         for (self.all_requests()) |*other| {
-            const is_same = if (request.is_end) other.transaction == request.transaction else other == request;
+            const is_same = if (request.is_end) self.is_inside(other.transaction, request.transaction.?) else other == request;
             if (!is_same) continue;
             for (other.writes[0..other.writes_count]) |write| try testing.expect(database.committed_at[write] <= place);
         }
@@ -238,13 +285,15 @@ pub const Ledger = struct {
         try testing.expect(self.is_stopped(&self.requests[owner], now_ns));
     }
 
-    /// Whether the program or a deadline stopped the request. What stops one statement stops its transaction.
+    /// Whether the program or a deadline stopped the request. What stops one statement stops its transaction, and those
+    /// inside it.
     fn is_stopped(self: *Ledger, request: *const Request, now_ns: u64) bool {
         if (request.stops_at_ns <= now_ns) return true;
-        const transaction = request.transaction orelse return false;
-        if (self.transactions[transaction].stops_at_ns <= now_ns) return true;
+        for (self.all_transactions(), 0..) |*transaction, index| {
+            if (transaction.stops_at_ns <= now_ns and self.is_inside(request.transaction, index)) return true;
+        }
         for (self.all_requests()) |*other| {
-            if (other.transaction == transaction and other.stops_at_ns <= now_ns) return true;
+            if (other.stops_at_ns <= now_ns and self.is_inside(request.transaction, other.transaction orelse continue)) return true;
         }
         return false;
     }
@@ -256,8 +305,9 @@ pub const Ledger = struct {
             errdefer std.debug.print("{any}\n", .{request.*});
             const final = request.final orelse return error.NoFinalEvent;
             const stops_at_ns = @max(request.submitted_at_ns, request.stops_at_ns);
-            // An UNLISTEN can also wait for the command before it.
-            const other_ns = if (request.channel == null) 0 else cancel_wait_ns;
+            // An UNLISTEN can also wait for the command before it, and the way back of a transaction for a statement of it.
+            const is_nested_end = request.is_end and self.transactions[request.transaction.?].parent != null;
+            const other_ns = if (request.channel == null and !is_nested_end) 0 else cancel_wait_ns;
             try testing.expect(final.at_ns <= stops_at_ns +| cancel_wait_ns +| other_ns);
             try check_rows(request, &final);
             if (request.transaction == null) try check_claim(request, final.outcome, database);
@@ -284,20 +334,53 @@ pub const Ledger = struct {
     }
 
     fn check_transaction(self: *Ledger, transaction: usize, database: *const sim.Database) !void {
-        var outcome: core.Outcome = .not_committed;
-        for (self.all_requests()) |*request| {
-            if (request.transaction != transaction or !request.is_end) continue;
-            outcome = request.final.?.outcome;
-            if (self.transactions[transaction].state == .rolled_back) try testing.expectEqual(.not_committed, outcome);
-        }
-        var is_first_committed: ?bool = null;
+        const outcome = try self.check_end(transaction);
+        // One that is not kept is undone alone. Else its statements commit as those of the one around it do.
+        const whole = self.whole_outcome(transaction);
         for (self.all_requests()) |*request| {
             if (request.transaction != transaction or request.is_end) continue;
-            errdefer std.debug.print("its transaction is {t}, {any}\n", .{ outcome, request.* });
+            errdefer std.debug.print("its transaction is {t}, and all is {t}, {any}\n", .{ outcome, whole, request.* });
             try check_statement(request, outcome);
             try check_claim(request, request.final.?.outcome, database);
-            try check_claim(request, outcome, database);
-            if (request.writes_count == 0) continue;
+            try check_claim(request, whole, database);
+        }
+        if (self.transactions[transaction].parent == null) try self.check_together(transaction, database);
+    }
+
+    /// What the program heard of the end of the transaction. One that it dropped is not committed.
+    fn check_end(self: *Ledger, transaction: usize) !core.Outcome {
+        const outcome = self.outcome_of(transaction);
+        const ended = &self.transactions[transaction];
+        if (ended.state == .rolled_back) try testing.expectEqual(.not_committed, outcome);
+        if (ended.parent != null) try testing.expect(outcome == .in_transaction or outcome == .not_committed);
+        return outcome;
+    }
+
+    fn outcome_of(self: *Ledger, transaction: usize) core.Outcome {
+        for (self.all_requests()) |*request| {
+            if (request.transaction == transaction and request.is_end) return request.final.?.outcome;
+        }
+        return .not_committed;
+    }
+
+    fn whole_outcome(self: *Ledger, transaction: usize) core.Outcome {
+        var found = transaction;
+        for (0..self.transactions_count) |_| {
+            const outcome = self.outcome_of(found);
+            if (outcome != .in_transaction) return outcome;
+            found = self.transactions[found].parent.?;
+        }
+        unreachable;
+    }
+
+    /// All of what the transaction and those inside it kept is there, or none.
+    fn check_together(self: *Ledger, transaction: usize, database: *const sim.Database) !void {
+        const outcome = self.whole_outcome(transaction);
+        var is_first_committed: ?bool = null;
+        for (self.all_requests()) |*request| {
+            if (request.is_end or request.writes_count == 0 or !self.is_inside(request.transaction, transaction)) continue;
+            // One that was undone says `not_committed`, and so it is.
+            if (self.whole_outcome(request.transaction.?) != outcome) continue;
             const is_committed = database.committed[request.writes[0]] == 1;
             try testing.expectEqual(is_first_committed orelse is_committed, is_committed);
             is_first_committed = is_committed;
@@ -309,7 +392,7 @@ pub const Ledger = struct {
         try testing.expect(final.outcome != .committed);
         if (final.cause == null) try testing.expectEqual(.in_transaction, final.outcome);
         // A commit holds for each statement. One can still miss rows, because its deadline came first.
-        if (outcome == .committed) try testing.expectEqual(.in_transaction, final.outcome);
+        if (outcome == .committed or outcome == .in_transaction) try testing.expectEqual(.in_transaction, final.outcome);
     }
 };
 

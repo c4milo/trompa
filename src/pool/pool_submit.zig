@@ -4,6 +4,7 @@ const assert = std.debug.assert;
 const core = @import("core");
 const value = @import("value");
 const event = @import("event.zig");
+const nested = @import("pool_nested.zig");
 const request_slot = @import("request_slot.zig");
 const stop = @import("pool_stop.zig");
 const Handle = event.Handle;
@@ -62,18 +63,26 @@ pub fn find_open(state: *State, transaction: Transaction) error{TransactionEnded
     return if (slot.phase == .open) slot else error.TransactionEnded;
 }
 
+/// The same, for a transaction that has none inside. The program gives statements to the innermost one alone.
+pub fn find_innermost(state: *State, transaction: Transaction) event.CommitError!*RequestSlot {
+    const slot = try find_open(state, transaction);
+    return if (slot.transaction.child == null) slot else error.NestedTransactionOpen;
+}
+
 /// Puts a statement behind those of its transaction.
-pub fn add_in(state: *State, owner: *RequestSlot, slot: *RequestSlot, options: *const RequestOptions) Handle {
-    assert(owner.phase == .open and slot.request.parts.len == 1);
+pub fn add_in(state: *State, innermost: *RequestSlot, slot: *RequestSlot, options: *const RequestOptions) Handle {
+    assert(innermost.phase == .open and slot.request.parts.len == 1);
     const index = use(state, slot, options);
-    const owner_index = RequestSlot.index_of(owner.id);
     slot.phase = .queued;
-    const transaction = &owner.transaction;
-    if (transaction.loss orelse if (transaction.is_spoiled) core.Cause.transaction_aborted else null) |cause| {
+    if (nested.loss_of(state, innermost)) |cause| {
         state.end_request(index, cause, .not_committed);
         return @enumFromInt(slot.id);
     }
+    const owner = nested.root_of(state, innermost);
+    const owner_index = RequestSlot.index_of(owner.id);
+    const transaction = &owner.transaction;
     slot.waits_in = owner_index;
+    slot.level = RequestSlot.index_of(innermost.id);
     transaction.waiting.push(state.memory.requests, index);
     if (owner.connection) |connection| {
         _ = state.connections.change(connection);
@@ -126,7 +135,7 @@ pub fn set_copy(slot: *RequestSlot, sql: []const u8) SubmitError!void {
 /// Puts a COPY into the queue, or behind the statements of its transaction. The slot has its request.
 pub fn add_copy(state: *State, slot: *RequestSlot, options: *const event.CopyOptions) SubmitError!Handle {
     if (options.transaction == .none) return add(state, slot, &options.request());
-    return add_in(state, try find_open(state, options.transaction), slot, &options.request());
+    return add_in(state, try find_innermost(state, options.transaction), slot, &options.request());
 }
 
 pub fn set_script(slot: *RequestSlot, sql: []const u8) SubmitError!void {
@@ -164,20 +173,36 @@ pub fn begin(state: *State, options: *const event.BeginOptions, now_ns: u64) Sub
 
 pub const TransactionEnd = enum { commit, rollback };
 
-/// Ends the transaction. The end goes out behind the statements that the program gave before, but a rollback
-/// ends those that no connection has.
-pub fn end(state: *State, id: Transaction, kind: TransactionEnd, options: *const RequestOptions, now_ns: u64) error{TransactionEnded}!Handle {
+/// Commits the transaction. The end goes out behind the statements that the program gave before.
+pub fn commit(state: *State, id: Transaction, options: *const RequestOptions, now_ns: u64) event.CommitError!Handle {
     state.see(now_ns);
-    const slot = try find_open(state, id);
+    return end(state, try find_innermost(state, id), .commit, options);
+}
+
+/// The same with a rollback, which ends the statements that no connection has, and the transactions inside.
+pub fn rollback(state: *State, id: Transaction, options: *const RequestOptions, now_ns: u64) error{TransactionEnded}!Handle {
+    state.see(now_ns);
+    return end(state, try find_open(state, id), .rollback, options);
+}
+
+fn end(state: *State, slot: *RequestSlot, kind: TransactionEnd, options: *const RequestOptions) Handle {
+    const handle: Handle = @enumFromInt(slot.id);
     const index = RequestSlot.index_of(slot.id);
     slot.token = options.token;
     slot.deadline_ns = options.deadline_ns;
-    slot.request = .{ .kind = if (kind == .commit) .commit else .rollback, .is_in_transaction = true };
-    slot.wants_position = options.wants_position and kind == .commit;
     slot.phase = .ending;
     slot.span.submitted_ns = state.now.monotonic_ns;
+    if (kind == .rollback) {
+        stop.end_waiting(state, slot, .transaction_aborted);
+        nested.drop_open(state, slot);
+    }
+    if (slot.is_nested()) {
+        nested.end(state, slot, kind);
+        return handle;
+    }
+    slot.request = .{ .kind = if (kind == .commit) .commit else .rollback, .is_in_transaction = true };
+    slot.wants_position = options.wants_position and kind == .commit;
     const transaction = &slot.transaction;
-    if (kind == .rollback) stop.end_waiting(state, slot, .transaction_aborted);
     if (transaction.loss) |cause| {
         state.end_request(index, if (kind == .commit) cause else null, .not_committed);
     } else if (is_unheard(slot)) {
@@ -186,7 +211,7 @@ pub fn end(state: *State, id: Transaction, kind: TransactionEnd, options: *const
         state.deadline_ns = @min(state.deadline_ns, slot.deadline_ns);
         if (slot.connection) |connection| _ = state.connections.change(connection);
     }
-    return @enumFromInt(@intFromEnum(id));
+    return handle;
 }
 
 /// Whether the server has heard nothing of a transaction, and will hear nothing. It can have a connection all the same: its
@@ -210,9 +235,10 @@ pub fn end_unheard(state: *State, slot: *RequestSlot) void {
 
 /// A rollback whose end the program does not hear.
 pub fn abandon(state: *State, id: Transaction, now_ns: u64) void {
+    state.see(now_ns);
     const slot = find_open(state, id) catch return;
     slot.transaction.is_silent = true;
-    _ = end(state, id, .rollback, &.{ .deadline_ns = slot.deadline_ns }, now_ns) catch unreachable;
+    _ = end(state, slot, .rollback, &.{ .deadline_ns = slot.deadline_ns });
 }
 
 /// Ends a request early. False when it has ended.

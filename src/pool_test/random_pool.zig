@@ -100,6 +100,12 @@ pub const RandomPool = union(enum) {
         }
     }
 
+    pub fn begin_in(self: *RandomPool, transaction: Transaction, now_ns: u64) SubmitError!Transaction {
+        switch (self.*) {
+            inline else => |*pool| return pool.begin_in(transaction, now_ns),
+        }
+    }
+
     pub fn submit_in(self: *RandomPool, transaction: Transaction, comptime S: type, parameters: S.Parameters, options: *const RequestOptions, now_ns: u64) SubmitError!Handle {
         switch (self.*) {
             inline else => |*pool| return pool.submit_in(transaction, S, parameters, options, now_ns),

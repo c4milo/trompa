@@ -25,6 +25,9 @@ pub const socket_path_bytes_max: usize = 103;
 /// The longest BEGIN with each of its options.
 pub const begin_bytes_max: usize = 80;
 
+/// The most transactions that can be open inside a transaction, each inside the one before it.
+pub const nested_transactions_max: usize = connection_limits.savepoints_max;
+
 /// What one connection waits for at one time: a receive, a send and a close.
 pub const operations_per_connection_max: usize = 3;
 

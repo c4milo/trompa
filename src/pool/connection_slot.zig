@@ -152,6 +152,10 @@ pub const ConnectionSlot = struct {
     bundle: connection.Request = undefined,
     bundle_parts: [connection.limits.batch_statements_max]connection.Part = undefined,
     transaction: ?Index = null,
+    /// The transaction whose statements run: `transaction`, or one inside it. `level_depth` is how many were around it when
+    /// they went out.
+    level: Index = undefined,
+    level_depth: u8 = 0,
     /// Whether the connection has the COMMIT or the ROLLBACK of its transaction.
     is_end_sent: bool = false,
     owes_rollback: bool = false,
@@ -277,6 +281,13 @@ pub const ConnectionSlot = struct {
         self.phase = .closing;
         self.limit_ns = now_ns +| limits.farewell_ns_max;
         self.finish_closing();
+    }
+
+    /// Whether it runs the way back to a savepoint. A cancel must not hit that one, because the outer transaction would end
+    /// with it.
+    pub fn runs_way_back(self: *const ConnectionSlot) bool {
+        const oldest = self.connection.oldest() orelse return false;
+        return oldest.kind == .rollback_to;
     }
 
     /// What comes next has `wait_ns` to come. One that closes keeps the time of its last words.

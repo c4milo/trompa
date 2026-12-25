@@ -439,7 +439,7 @@ fn follow_cancel(state: *State, index: u8) void {
     if (slot.is_free()) {
         const canceled = state.connections.change(slot.cancels orelse return);
         // A cancel that can still act could hit what the session runs next.
-        if (!slot.is_cancel_over) canceled.is_retired = true;
+        if (!slot.is_cancel_over) stop.retire_canceled(state, canceled);
         canceled.cancel = .none;
         state.connections.change(index).cancels = null;
         return;

@@ -130,7 +130,7 @@ fn sql_of(state: *const State, slot: *const RequestSlot) []const u8 {
             .dynamic => |*dynamic| dynamic.sql,
             .copy => |*copy| copy.sql,
         },
-        .script => slot.request.script,
+        .script, .rollback_to => slot.request.script,
         .commit => "COMMIT",
         .rollback => "ROLLBACK",
         .probe => unreachable,

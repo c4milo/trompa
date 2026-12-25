@@ -3,9 +3,11 @@ const assert = @import("std").debug.assert;
 const core = @import("core");
 const connect = @import("pool_connect.zig");
 const listen = @import("pool_listen.zig");
+const nested = @import("pool_nested.zig");
 const replicate = @import("pool_replicate.zig");
 const request_slot = @import("request_slot.zig");
 const submit = @import("pool_submit.zig");
+const ConnectionSlot = @import("connection_slot.zig").ConnectionSlot;
 const Index = request_slot.Index;
 const RequestSlot = request_slot.RequestSlot;
 const State = @import("pool_state.zig").State;
@@ -29,16 +31,16 @@ pub fn expire(state: *State) void {
 }
 
 fn expire_requests(state: *State) void {
-    var least = never;
+    // A request that stops can get another deadline, which counts too.
+    state.deadline_ns = never;
     for (state.memory.requests, 0..) |*slot, index| {
         if (!is_timed(slot)) continue;
         if (slot.deadline_ns <= state.now.monotonic_ns) {
             stop_request(state, @intCast(index), .deadline);
         } else {
-            least = @min(least, slot.deadline_ns);
+            state.deadline_ns = @min(state.deadline_ns, slot.deadline_ns);
         }
     }
-    state.deadline_ns = least;
 }
 
 /// Whether the deadline of the slot still ends something.
@@ -55,31 +57,35 @@ pub fn stop_request(state: *State, index: Index, cause: core.Cause) void {
     const slot = &state.memory.requests[index];
     switch (slot.phase) {
         .free, .ended => unreachable,
-        .queued => {
-            // It waits for its UNLISTEN.
-            if (slot.stop != null) return;
-            const owner = slot.waits_in;
-            leave_queue(state, slot);
-            state.end_request(index, cause, .not_committed);
-            if (owner) |owner_index| spoil(state, &state.memory.requests[owner_index]);
-        },
-        .sent => if (slot.stop == null) {
-            slot.stop = cause;
-            const connection = slot.connection.?;
-            // What ends a statement of a transaction, or its end, ends the statements that run with it.
-            if (state.connections.get(connection).transaction != null) stop_running(state, connection, cause);
-            stop_connection(state, connection);
-        },
+        // A request that has its stop waits for the server's answer, or for its UNLISTEN.
+        .queued => if (slot.stop == null) stop_queued(state, slot, cause),
+        .sent => if (slot.stop == null) stop_sent(state, slot, cause),
         .listening => {
             listen.stop(state, index, cause);
             drop_rows(state, state.memory.listener.?);
         },
         .replicating => replicate.stop(state, index, cause),
         .open, .ending => {
+            if (slot.is_nested()) return nested.stop_end(state, slot, cause);
             if (slot.connection) |connection| stop_running(state, connection, cause);
             lose_transaction(state, slot, cause);
         },
     }
+}
+
+fn stop_queued(state: *State, slot: *RequestSlot, cause: core.Cause) void {
+    const transaction = if (slot.waits_in != null) &state.memory.requests[slot.level] else null;
+    leave_queue(state, slot);
+    state.end_request(RequestSlot.index_of(slot.id), cause, .not_committed);
+    if (transaction) |found| spoil(state, found);
+}
+
+fn stop_sent(state: *State, slot: *RequestSlot, cause: core.Cause) void {
+    mark(state, slot, cause);
+    const connection = slot.connection.?;
+    // What ends a statement of a transaction, or its end, ends the statements that run with it.
+    if (state.connections.get(connection).transaction != null) stop_running(state, connection, cause);
+    stop_connection(state, connection);
 }
 
 /// Takes the slot out of the list that it waits in.
@@ -91,24 +97,40 @@ pub fn leave_queue(state: *State, slot: *RequestSlot) void {
     slot.transaction.is_queued = false;
 }
 
-/// Ends each statement of the transaction that no connection has.
-pub fn end_waiting(state: *State, owner: *RequestSlot, cause: core.Cause) void {
+/// Ends each statement of the transaction that no connection has, and the end of each transaction inside it. Its own end
+/// stays.
+pub fn end_waiting(state: *State, transaction: *RequestSlot, cause: core.Cause) void {
+    nested.take_over(state, transaction);
+    var next = nested.root_of(state, transaction).transaction.waiting.first;
     for (0..state.memory.requests.len) |_| {
-        const index = owner.transaction.waiting.first orelse return;
-        leave_queue(state, &state.memory.requests[index]);
-        state.end_request(index, cause, .not_committed);
+        const index = next orelse return;
+        const slot = &state.memory.requests[index];
+        next = slot.next;
+        if (slot == transaction or !nested.is_inside(state, slot.level, transaction)) continue;
+        leave_queue(state, slot);
+        // What a rollback asks for is so.
+        const is_rollback = slot.is_nested() and !slot.transaction.is_kept;
+        state.end_request(index, if (is_rollback) null else slot.stop orelse cause, .not_committed);
     }
-    assert(owner.transaction.waiting.is_empty());
+    assert(next == null);
 }
 
-/// A statement of the transaction failed or never ran. So no other one may run, and none may commit.
-pub fn spoil(state: *State, owner: *RequestSlot) void {
-    owner.transaction.is_spoiled = true;
-    end_waiting(state, owner, .transaction_aborted);
-    if (owner.phase == .ending and submit.is_unheard(owner)) return submit.end_unheard(state, owner);
-    // Its end can go out now.
-    if (owner.connection) |index| _ = state.connections.change(index);
-    if (owner.transaction.is_queued) leave_queue(state, owner);
+/// A statement of the transaction failed or never ran. So no other one may run, and none may commit. The transactions
+/// around it go on.
+pub fn spoil(state: *State, transaction: *RequestSlot) void {
+    // An abandoned slot is free once it ends.
+    const root = nested.root_of(state, transaction);
+    transaction.transaction.is_spoiled = true;
+    end_waiting(state, transaction, .transaction_aborted);
+    if (transaction != root) nested.spoil(state, transaction);
+    settle(state, root);
+}
+
+/// An outer transaction lost statements that waited, so its end can go out now. It can have nothing left for a connection.
+pub fn settle(state: *State, root: *RequestSlot) void {
+    if (root.phase == .ending and submit.is_unheard(root)) return submit.end_unheard(state, root);
+    if (root.connection) |index| _ = state.connections.change(index);
+    if (root.transaction.is_queued and root.transaction.waiting.is_empty()) leave_queue(state, root);
 }
 
 /// The transaction is over, and the program has not ended it. What the program asks of it from now on fails with
@@ -128,13 +150,28 @@ pub fn lose_transaction(state: *State, owner: *RequestSlot, cause: core.Cause) v
     if (owner.phase == .ending) state.end_request(RequestSlot.index_of(owner.id), cause, .not_committed);
 }
 
-fn stop_running(state: *State, index: u8, cause: core.Cause) void {
+/// A cancel can still come to the server after the request that it was for. So the connection takes no other request, and the
+/// transactions around the one that was stopped cannot go on.
+pub fn retire_canceled(state: *State, slot: *ConnectionSlot) void {
+    slot.is_retired = true;
+    const owner = &state.memory.requests[slot.transaction orelse return];
+    if (owner.phase != .sent and !owner.transaction.is_spoiled) lose_transaction(state, owner, .connection);
+}
+
+/// Keeps why a request was stopped. The end of a transaction inside another one still waits for its statements and for the
+/// way back, and each of the two has `cancel_wait_ns`.
+pub fn mark(state: *State, slot: *RequestSlot, cause: core.Cause) void {
+    if (slot.stop != null) return;
+    slot.stop = cause;
+    if (!slot.is_nested()) return;
+    slot.deadline_ns = state.now.monotonic_ns +| state.config.cancel_wait_ns +| state.config.cancel_wait_ns;
+    state.deadline_ns = @min(state.deadline_ns, slot.deadline_ns);
+}
+
+pub fn stop_running(state: *State, index: u8, cause: core.Cause) void {
     const slot = state.connections.change(index);
     if (slot.running_count == 0) return;
-    for (slot.running[slot.ended_count..slot.running_count]) |request| {
-        const running = &state.memory.requests[request];
-        if (running.stop == null) running.stop = cause;
-    }
+    for (slot.running[slot.ended_count..slot.running_count]) |request| mark(state, &state.memory.requests[request], cause);
     stop_connection(state, index);
 }
 
@@ -146,7 +183,7 @@ fn stop_connection(state: *State, index: u8) void {
     // The server sees a cancel only once more data has come, and it sees the refusal only once it asks for the data.
     if (slot.running_count > 0) slot.connection.refuse_data();
     drop_rows(state, index);
-    if (slot.cancel == .none and slot.running_count > 0 and slot.connection.cancel_key() != null) slot.cancel = .wanted;
+    if (slot.cancel == .none and slot.running_count > 0 and !slot.runs_way_back() and slot.connection.cancel_key() != null) slot.cancel = .wanted;
 }
 
 /// The program gets no more events of a request that it stopped, but for the final one.
@@ -166,7 +203,8 @@ pub fn drop_rows(state: *State, index: u8) void {
 pub fn end_all(state: *State) void {
     for (state.memory.requests, 0..) |*slot, index| switch (slot.phase) {
         .free, .ended, .sent, .listening => {},
-        .open, .ending => lose_transaction(state, slot, .closed),
+        // The outer transaction ends what waits of one inside it.
+        .open, .ending => if (!slot.is_nested()) lose_transaction(state, slot, .closed),
         .replicating => replicate.stop(state, @intCast(index), .closed),
         .queued => if (slot.waits_in == null) {
             leave_queue(state, slot);

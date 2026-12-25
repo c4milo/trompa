@@ -15,7 +15,7 @@ const password = @import("program.zig").password;
 const require_backend = @import("program.zig").require_backend;
 const testing = std.testing;
 
-const pool_options: trompa.PoolOptions = .{ .statements = &.{ fixtures.Select, fixtures.SelectSlow, fixtures.Insert, fixtures.InsertStandby }, .connections = constants.client_connections, .requests = constants.client_requests, .listener = true };
+const pool_options: trompa.PoolOptions = .{ .statements = &.{ fixtures.Select, fixtures.SelectSlow, fixtures.Insert, fixtures.InsertTwice, fixtures.InsertStandby }, .connections = constants.client_connections, .requests = constants.client_requests, .listener = true };
 pub const Client = trompa_rotor.Client(pool_options);
 /// Its pool has a connection to the primary and one to a replica.
 pub const ReplicaClient = trompa_rotor.Client(.{ .statements = pool_options.statements, .connections = 1, .replica_connections = 1, .requests = constants.client_requests });

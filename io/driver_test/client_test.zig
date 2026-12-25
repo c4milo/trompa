@@ -285,6 +285,26 @@ test "a transaction ends when its timeout has passed" {
     try finish_alone();
 }
 
+test "a transaction inside another one fails, and the outer one commits" {
+    try program.init();
+    try client.init(program.client_options());
+    const outer = try client.begin(.{});
+    const inner = try client.begin_in(outer);
+    try testing.expectError(error.NestedTransactionOpen, client.commit(outer, .{}));
+    const failing = try client.submit_in(inner, fixtures.InsertTwice, .{}, .{});
+    const inner_end = try client.commit(inner, .{});
+    _ = try client.submit_in(outer, fixtures.Insert, .{ .text = "a" }, .{});
+    _ = try client.commit(outer, .{});
+    for ([_]trompa.Handle{ failing, inner_end }) |handle| {
+        const event = try program.next(.{&client}, &client);
+        try testing.expectEqual(handle, event.handle);
+        try testing.expectEqual(trompa.Outcome.not_committed, event.kind.failed.outcome);
+    }
+    try program.expect_done(.{&client}, &client, .in_transaction);
+    try program.expect_done(.{&client}, &client, .committed);
+    try program.deinit(.{&client});
+}
+
 test "a wait on a loop that has something else fails, and the time is that of the tick" {
     try init_alone("127.0.0.1");
     const wait_ns = 2_000_000;

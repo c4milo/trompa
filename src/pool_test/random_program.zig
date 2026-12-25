@@ -15,6 +15,7 @@ const Ledger = ledger_module.Ledger;
 const Host = @import("network.zig").Host;
 const Network = @import("network.zig").Network;
 const RandomPool = @import("random_pool.zig").RandomPool;
+const random_transactions = @import("random_transactions.zig");
 const RandomReplication = @import("random_replication.zig").RandomReplication;
 const ThoroughPool = @import("random_pool.zig").ThoroughPool;
 const Request = ledger_module.Request;
@@ -23,9 +24,11 @@ const Trusted = @import("trusted.zig").Trusted;
 
 const never: u64 = std.math.maxInt(u64);
 
-const Action = enum { single, dynamic, batch, script, copy, begin, statement, copy_in, commit, rollback, abandon, cancel, more, listen, notify, change_host, apply, promote, crash, wait };
+pub const Action = enum { single, dynamic, batch, script, copy, begin, statement, copy_in, commit, rollback, abandon, begin_in, end_failed, cancel, more, listen, notify, change_host, apply, promote, crash, wait };
 /// How often a program does each thing.
-const actions = [_]Action{ .single, .single, .dynamic, .batch, .script, .copy, .copy, .begin, .begin, .statement, .statement, .statement, .statement, .copy_in, .commit, .commit, .rollback, .abandon, .cancel, .more, .more, .listen, .notify, .notify, .change_host, .apply, .promote, .crash, .wait, .wait };
+const actions = [_]Action{ .single, .single, .dynamic, .batch, .script, .copy, .copy, .begin, .begin, .statement, .statement, .statement, .statement, .copy_in, .commit, .commit, .rollback, .abandon, .begin_in, .begin_in, .cancel, .more, .more, .listen, .notify, .notify, .change_host, .apply, .promote, .crash, .wait, .wait };
+/// The same for a program whose requests are most of them in transactions, one inside another.
+const nested_actions = [_]Action{ .begin, .begin_in, .begin_in, .statement, .statement, .statement, .statement, .copy_in, .commit, .commit, .rollback, .cancel, .more, .wait, .wait, .wait, .wait, .wait };
 
 pub const Program = struct {
     pool: RandomPool,
@@ -38,11 +41,14 @@ pub const Program = struct {
     log: LogCheck,
     source: Source,
     replication: RandomReplication,
+    /// Whether it does `nested_actions`.
+    is_nested: bool,
 
     /// With `is_thorough`, each turn of the pool looks at each connection.
     pub fn init(self: *Program, seed: u64, is_thorough: bool, trusted: *Trusted) !void {
         self.pool = if (seed & 1 == 0) .{ .without_replicas = undefined } else .{ .with_replicas = undefined };
         self.draw = .init(seed);
+        self.is_nested = self.draw.once_in(constants.few);
         self.ledger = .{};
         self.log = .{};
         self.source = .{};
@@ -98,17 +104,21 @@ pub const Program = struct {
         return self.network.now_ns;
     }
 
+    fn draw_action(self: *Program) Action {
+        if (!self.is_nested) return actions[self.draw.below(actions.len)];
+        if (self.ledger.failed_open() != null and self.draw.flip()) return .end_failed;
+        // The others would do nothing.
+        if (random_transactions.draw_open(self) == null) return .begin;
+        return nested_actions[self.draw.below(nested_actions.len)];
+    }
+
     /// One thing that the program does.
     pub fn act(self: *Program) !void {
-        switch (actions[self.draw.below(actions.len)]) {
+        switch (self.draw_action()) {
             .single, .dynamic, .batch, .script => |action| try self.submit(action),
             .copy => try self.submit_copy(null),
-            .copy_in => if (self.draw_open()) |transaction| try self.submit_copy(transaction),
-            .begin => try self.begin(),
-            .statement => if (self.draw_open()) |transaction| try self.submit_in(transaction),
-            .commit => if (self.draw_open()) |transaction| try self.end(transaction, true),
-            .rollback => if (self.draw_open()) |transaction| try self.end(transaction, false),
-            .abandon => if (self.draw_open()) |transaction| self.abandon(transaction),
+            .copy_in => if (random_transactions.draw_innermost(self)) |transaction| try self.submit_copy(transaction),
+            .begin, .begin_in, .statement, .commit, .rollback, .abandon, .end_failed => |action| try random_transactions.act(self, action),
             .cancel => self.cancel(),
             .more => self.ask_for_more(),
             .listen => try self.listen(),
@@ -121,11 +131,17 @@ pub const Program = struct {
         }
     }
 
-    fn draw_options(self: *Program) RequestOptions {
+    /// A time below `longest_ns`. A program of nested transactions takes the longest one more often, so more of them come to
+    /// their end.
+    pub fn draw_wait(self: *Program, longest_ns: u64) u64 {
+        return if (self.is_nested and !self.draw.once_in(constants.few)) longest_ns else self.draw.below(longest_ns);
+    }
+
+    pub fn draw_options(self: *Program) RequestOptions {
         const waits = [_]u64{ limits.delay_ns_max, fixtures.second_ns, limits.wait_ns_max, limits.wait_ns_max, limits.wait_ns_max };
         return .{
             .token = self.now(),
-            .deadline_ns = self.now() + self.draw.below(waits[self.draw.below(waits.len)]),
+            .deadline_ns = self.now() + self.draw_wait(waits[self.draw.below(waits.len)]),
             .flow = if (self.draw.once_in(constants.few)) .manual else .automatic,
             .server = self.draw_server(),
             .after = self.draw_position(),
@@ -133,17 +149,17 @@ pub const Program = struct {
         };
     }
 
-    fn draw_server(self: *Program) pool_module.ServerRole {
+    pub fn draw_server(self: *Program) pool_module.ServerRole {
         return if (self.draw.once_in(constants.few)) .replica else .primary;
     }
 
     /// A place in the log that the program knows of.
-    fn draw_position(self: *Program) ?pool_module.Position {
+    pub fn draw_position(self: *Program) ?pool_module.Position {
         return if (self.config.require == .primary and self.draw.flip()) self.ledger.position else null;
     }
 
     /// A read, on any server more often than a write.
-    fn draw_read(self: *Program, request: *Request) enum { items, slow_items, place } {
+    pub fn draw_read(self: *Program, request: *Request) enum { items, slow_items, place } {
         request.asks_place = self.draw.flip();
         if (request.asks_place) return .place;
         request.selects = 1;
@@ -152,8 +168,10 @@ pub const Program = struct {
     }
 
     /// A statement that writes and that no request has yet, or null for a program that reads.
-    fn draw_write(self: *Program) ?usize {
-        const write = self.draw.below(fixtures.writes_count);
+    pub fn draw_write(self: *Program) ?usize {
+        const drawn = self.draw.below(fixtures.writes_count);
+        // More statements that do nothing special.
+        const write = if (self.is_nested and fixtures.Write.of(drawn) != .plain) self.draw.below(fixtures.writes_count) else drawn;
         return if (self.ledger.write_owners[write] == null) write else null;
     }
 
@@ -171,11 +189,11 @@ pub const Program = struct {
         self.ledger.add(&request);
     }
 
-    fn new_request(self: *Program, options: *const RequestOptions) Request {
+    pub fn new_request(self: *Program, options: *const RequestOptions) Request {
         return .{ .handle = .none, .submitted_at_ns = self.now(), .stops_at_ns = options.deadline_ns, .is_manual = options.flow == .manual, .after = options.after, .wants_position = options.wants_position };
     }
 
-    fn expect_refusal(self: *Program, err: anyerror) !void {
+    pub fn expect_refusal(self: *Program, err: anyerror) !void {
         const is_full = err == error.QueueFull and self.pool.state().unused.is_empty();
         if (!is_full) return err;
     }
@@ -264,67 +282,6 @@ pub const Program = struct {
         if (request.given == 0 or !self.draw.once_in(constants.few)) return;
         request.is_finished = true;
         writer.finish();
-    }
-
-    fn begin(self: *Program) !void {
-        if (self.ledger.transactions_count == self.ledger.transactions.len) return;
-        const deadline_ns = self.now() + self.draw.below(limits.wait_ns_max);
-        const is_read_only = self.draw.once_in(constants.some);
-        const begin_options: pool_module.BeginOptions = .{ .deadline_ns = deadline_ns, .is_read_only = is_read_only, .server = self.draw_server(), .after = self.draw_position() };
-        const id = self.pool.begin(&begin_options, self.now()) catch |err| return self.expect_refusal(err);
-        self.ledger.add_transaction(&.{ .id = id, .stops_at_ns = deadline_ns, .after = begin_options.after });
-    }
-
-    /// The place of a transaction that the program has not ended.
-    fn draw_open(self: *Program) ?usize {
-        if (self.ledger.transactions_count == 0) return null;
-        const index = self.draw.below(self.ledger.transactions_count);
-        return if (self.ledger.transactions[index].state == .open) index else null;
-    }
-
-    fn submit_in(self: *Program, transaction: usize) !void {
-        if (!self.ledger.has_space()) return;
-        const id = self.ledger.transactions[transaction].id;
-        const options = self.draw_options();
-        var request = self.new_request(&options);
-        request.transaction = transaction;
-        request.after = self.ledger.transactions[transaction].after;
-        request.wants_position = false;
-        request.handle = self.submit_statement(id, &request, &options) catch |err| return self.expect_refusal(err);
-        self.ledger.add(&request);
-    }
-
-    fn submit_statement(self: *Program, id: pool_module.Transaction, request: *Request, options: *const RequestOptions) !pool_module.Handle {
-        const write = self.draw_write() orelse {
-            if (self.draw_read(request) == .place) return self.pool.submit_in(id, fixtures.SelectPlace, .{}, options, self.now());
-            return self.pool.submit_in(id, fixtures.Select, .{}, options, self.now());
-        };
-        request.add_write(write);
-        switch (write) {
-            inline 0...fixtures.writes_count - 1 => |index| return self.pool.submit_in(id, fixtures.WriteStatement(index), .{ .id = index }, options, self.now()),
-            else => unreachable,
-        }
-    }
-
-    fn end(self: *Program, index: usize, is_commit: bool) !void {
-        if (!self.ledger.has_space()) return;
-        const transaction = &self.ledger.transactions[index];
-        const options = self.draw_options();
-        var request = self.new_request(&options);
-        request.transaction = index;
-        request.is_end = true;
-        request.wants_position = options.wants_position and is_commit;
-        request.handle = if (is_commit) try self.pool.commit(transaction.id, &options, self.now()) else try self.pool.rollback(transaction.id, &options, self.now());
-        transaction.state = if (is_commit) .committing else .rolled_back;
-        // The cancel of its last statement can still be on its way when its time was over before this.
-        if (transaction.stops_at_ns > self.now()) transaction.stops_at_ns = never;
-        self.ledger.add(&request);
-    }
-
-    fn abandon(self: *Program, index: usize) void {
-        const transaction = &self.ledger.transactions[index];
-        transaction.state = .rolled_back;
-        self.pool.abandon(transaction.id, self.now());
     }
 
     fn cancel(self: *Program) void {

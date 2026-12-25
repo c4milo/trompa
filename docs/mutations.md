@@ -760,7 +760,7 @@ test-pool_test`, and so do N80, N81, N87 and N102.
 
 ## pool
 
-Run on 2026-12-23, with `zig build test-pool` and `zig build test-pool_test`, and Q323 to Q401 on 2026-12-24. Each one
+Run on 2026-12-23, with `zig build test-pool` and `zig build test-pool_test`, and Q323 to Q432 on 2026-12-24. Each one
 was caught. Where several tests fail, the table names one.
 
 | Id | File | Change | The test that fails |
@@ -1165,6 +1165,37 @@ was caught. Where several tests fail, the table names one.
 | Q399 | `connection_url.zig` | a program does not hear that it has to read the files of `sslcert` and `sslkey` | "a URL names a certificate and its key, or none of them" |
 | Q400 | `connection_url.zig` | `channel_binding=require` goes with a certificate in place of a password | "a URL names a certificate and its key, or none of them" |
 | Q401 | `client_identity.zig` | the end of a handshake wipes the certificate that the next one shows | "each session and each cancel shows the certificate" |
+| Q402 | `pool_nested.zig` | transactions go in each other without a limit | "transactions go in each other up to a depth" |
+| Q403 | `pool_submit.zig` | a transaction takes a statement while one inside it is open | "a transaction inside another one commits with it" |
+| Q404 | `pool_nested.zig` | a transaction inside one that failed takes statements | "a statement of the outer transaction that fails ends the inner one with it" |
+| Q405 | `pool_nested.zig` | a transaction does not see that the one around it is lost | "the deadline of the outer transaction ends each one inside" |
+| Q406 | `pool_nested.zig` | what runs of an inner transaction does not count for the one that is undone | "a rollback of the outer transaction leaves the end of the inner one that runs" |
+| Q407 | `pool_nested.zig` | a RELEASE goes out for a transaction that failed | "the end of a transaction that failed takes one round trip, whatever the program asks for" |
+| Q408 | `pool_nested.zig` | the end of a transaction does not wait for its statements | "a transaction inside another one commits with it" |
+| Q409 | `pool_nested.zig` | a transaction that failed before the server heard of it is kept | "a program cancels the end of an inner transaction that the server never heard of" |
+| Q410 | `pool_nested.zig` | the end that waits still releases the savepoint after a failure | "a cancel of a statement inside undoes its transaction alone" |
+| Q411 | `pool_nested.zig` | the way back goes out for a savepoint that the server never heard of | "a program cancels the end of an inner transaction that the server never heard of" |
+| Q412 | `pool_nested.zig` | the end of a transaction waits for ever behind a cancel | "a way back does not wait for ever for a cancel that nobody answers" |
+| Q413 | `pool_nested.zig` | each statement sends the savepoints once more | "each of three transactions keeps or loses its own statements" |
+| Q414 | `pool_nested.zig` | the way back can take for ever | "a way back that is late behind a stopped statement costs the connection" |
+| Q415 | `pool_nested.zig` | the outer transaction goes on after a way back that failed | "a server that does not go back leaves the outer transaction with a rollback alone" |
+| Q416 | `pool_nested.zig` | what fails behind a RELEASE counts for the transaction that ended | "a server that fails behind the end of an inner transaction undoes the one around it" |
+| Q417 | `pool_nested.zig` | a savepoint that fails ends the transaction that it would start | "a server that refuses a savepoint goes back to the one before it, and the outer transaction goes on" |
+| Q418 | `pool_work.zig` | COMMIT goes out behind an inner transaction that runs | "the commit of the outer transaction waits for an inner one that can still fail" |
+| Q419 | `pool_work.zig` | ROLLBACK goes out behind a way back that runs | "the rollback of the outer transaction waits for the way back that runs" |
+| Q420 | `pool_work.zig` | the statements of two transactions go out together | "a transaction inside another one commits with it" |
+| Q421 | `pool_nested.zig` | the way back goes out for a transaction that ended with the one around it | "a rollback of the outer transaction leaves the end of the inner one that runs" |
+| Q422 | `pool_stop.zig` | a failure inside ends the statements of the outer transaction | "the rollback of a transaction undoes it alone, whether its statements ran or not" |
+| Q423 | `pool_stop.zig` | the rollback of an inner transaction fails when the outer one ends first | "a rollback of an inner transaction is what the program asked for, though the outer one ends first" |
+| Q424 | `pool_stop.zig` | a cancel goes out while the way back runs | "no cancel hits the way back" |
+| Q425 | `pool_stop.zig` | the outer transaction goes on after a cancel that can still act | "a cancel that can still act ends the outer transaction too" |
+| Q426 | `pool_stop.zig` | the end of an inner transaction that was stopped has no time limit | "a way back that is late behind a stopped statement costs the connection" |
+| Q427 | `pool_stop.zig` | a transaction with nothing left to send takes a connection | "a transaction whose statements are all undone waits for no connection" |
+| Q428 | `pool_submit.zig` | the rollback of the outer transaction leaves those inside open | "the rollback of the outer transaction ends those inside, and so does an abandon" |
+| Q429 | `pool_nested.zig` | the end of an inner transaction changes whose statements run after the outer one was undone | "a server that fails behind the end of an inner transaction hurts no other one" |
+| Q430 | `pool_stop.zig` | the pool forgets a deadline that it sets while it looks at the others | "a way back does not wait for ever for a cancel that nobody answers" |
+| Q431 | `pool_stop.zig` | the pool does not wake up for the time limit of a transaction that was stopped | "a way back does not wait for ever for a cancel that nobody answers" |
+| Q432 | `pool_work.zig` | a transaction whose RELEASE did not run never goes back | "a statement that fails ends its own transaction, and the one around it goes on" |
 
 ## io
 
@@ -1378,6 +1409,8 @@ Run on 2026-12-22, with `zig build verify -- <proof>`, P3, P4 and P22 to P31 on 
 | P47 | `connection/progress.zig` | a statement whose names are wrong is prepared | `proof_a_statement_is_prepared_only_with_its_types` |
 | P48 | `value/vector.zig` | a vector can have fewer bytes than its count needs | `proof_a_vector_reads_from_any_bytes` |
 | P49 | `value/composite.zig` | an attribute has the byte that is behind it | `proof_a_composite_value_reads_from_any_bytes` |
+| P50 | `connection/progress.zig` | the transaction goes on after a way back whatever the server says of it | `proof_a_transaction_goes_on_only_after_the_way_back` |
+| P51 | `connection/progress.zig` | an end without an error names a savepoint that did not run | `proof_an_end_names_what_did_not_begin` |
 
 Run them in the tree itself. In a copy of the tree with its `.zig-cache`, Zig can find the first tree's
 files, and the proof then passes.
@@ -1409,8 +1442,6 @@ The second model is of the data of a COPY.
 | T14 | `no_refusal.cfg` | a stop sends no CopyFail, and the server waits for data | `EachStopEnds` |
 | T15 | `no_sync_at_error.cfg` | no Sync goes out behind an error | `EachStopEnds` |
 | T16 | `refusal_is_an_end.cfg` | a stop sends CopyDone in place of CopyFail | `NoPartOfTheData` |
-| P50 | `connection/progress.zig` | the transaction goes on after a way back whatever the server says of it | `proof_a_transaction_goes_on_only_after_the_way_back` |
-| P51 | `connection/progress.zig` | an end without an error names a savepoint that did not run | `proof_an_end_names_what_did_not_begin` |
 | T17 | `sync_behind_execute.cfg` | a Sync goes out behind the Execute | `EachAnswerHasItsRequest` |
 | T18 | `sync_twice.cfg` | an error after the end of the data brings a second Sync | `EachAnswerHasItsRequest` |
 

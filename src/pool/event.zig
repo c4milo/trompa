@@ -206,10 +206,21 @@ pub const SubmitError = error{
     NotCopy,
     /// The program has ended the transaction before.
     TransactionEnded,
+    /// The transaction has another one inside that the program has not ended.
+    NestedTransactionOpen,
+    /// The transaction is inside eight others, which is the limit.
+    NestedTooDeep,
     /// The request has `after`, and the pool knows no primary that has each change: `Config.require` is `any`.
     PositionNeedsPrimary,
     /// The pool is closed.
     Closed,
+};
+
+pub const CommitError = error{
+    /// The program has ended the transaction before.
+    TransactionEnded,
+    /// The transaction has another one inside that the program has not ended. Both go on.
+    NestedTransactionOpen,
 };
 
 pub const ListenError = error{

@@ -14,6 +14,8 @@ pub const Insert = trompa.Statement("INSERT item", struct { text: []const u8 }, 
 pub const LoadItems = trompa.Load("items", struct { id: i64 });
 pub const copy_items = "COPY items TO STDOUT";
 pub const channel = "jobs";
+/// It breaks a constraint.
+pub const InsertTwice = trompa.Statement("INSERT twice", struct {}, struct {});
 pub const InsertStandby = trompa.Statement("INSERT standby", struct {}, struct {});
 
 const id_columns: []const sim.script.Column = &.{.{ .name = "id", .type_id = int8_id }};
@@ -40,6 +42,7 @@ pub const script: []const sim.Answer = &.{
         .tag = "SELECT 1",
     },
     .{ .sql = copy_items, .copy = .to_client, .columns = id_columns, .rows = &.{ &.{"1\n"}, &.{"2\n"} }, .tag = "COPY 2" },
+    .{ .sql = "INSERT twice", .failure = .{ .stage = .execute, .report = .{ .code = "23505", .message = "duplicate key" } } },
 };
 
 pub const Pool = trompa.Pool(.{
