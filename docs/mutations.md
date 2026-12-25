@@ -1371,7 +1371,7 @@ files, and the proof then passes.
 
 ## The model
 
-Run on 2026-12-23, and the fourth model on 2026-12-24, with `zig build tla`, which runs each of them on each push. TLC finds a violation in each one.
+Run on 2026-12-23, and the last two models on 2026-12-24, with `zig build tla`, which runs each of them on each push. TLC finds a violation in each one.
 
 | Id | File in `spec/tla/commit_outcome/mutants/` | Change | What is violated |
 | --- | --- | --- | --- |
@@ -1426,3 +1426,15 @@ The fourth model is of a slot and of the program that follows it.
 | T34 | `tells_commits_alone.cfg` | the client confirms nothing by itself, so a quiet table holds back the log | `TheLogIsFree` |
 | T35 | `tells_each_position.cfg` | the client confirms each position that the server says | `NothingIsDroppedTooEarly` |
 | T36 | `tells_what_came.cfg` | the client confirms a commit when it comes | `NothingIsDroppedTooEarly` |
+
+The fifth model is of transactions inside a transaction.
+
+| Id | File in `spec/tla/nested_transactions/mutants/` | Change | What is violated |
+| --- | --- | --- | --- |
+| T37 | `back_to_no_savepoint.cfg` | the client goes back to a savepoint that the server never heard of | `EachSavepointIsThere` |
+| T38 | `commit_behind_an_inner_one.cfg` | COMMIT goes out behind the statements of an inner transaction | `OnlyItsOwnErrorEndsOne` |
+| T39 | `no_end_after_an_error.cfg` | the end of a transaction that failed never goes out | `EachSavepointIsThere` |
+| T40 | `release_after_an_error.cfg` | a RELEASE goes out for a transaction that failed | `EachSavepointIsThere` |
+| T41 | `savepoint_error_is_inside.cfg` | a savepoint that fails ends the transaction that it would start | `EachSavepointIsThere` |
+| T42 | `send_during_a_cancel.cfg` | the next statements go out while a cancel is on its way | `CancelsStayInside` |
+| T43 | `two_go_together.cfg` | the statements of two transactions go out together | `CancelsStayInside` |
