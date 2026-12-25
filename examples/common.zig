@@ -51,7 +51,9 @@ pub const Settings = struct {
     file: [certificate_bytes_max]u8,
     certificates: [certificate_bytes_max]u8,
     anchors: [certificates_max]trompa.tls.Anchor,
+    client_certificates_path: ?[]const u8,
     client_certificates: [certificate_bytes_max]u8,
+    client_key_path: ?[]const u8,
     client_key: [key_bytes_max]u8,
     config: trompa.Config,
 
@@ -60,20 +62,25 @@ pub const Settings = struct {
         const environment = init.environ_map;
         if (environment.get("DATABASE_URL")) |text| return settings.read_url(init, text);
         const endpoints = try settings.read_endpoints(environment);
+        const tls: trompa.Tls = if (is_local(endpoints)) .cleartext else try settings.read_tls(init);
+        // Without TLS, nobody asks for a certificate.
+        settings.client_certificates_path = if (tls == .cleartext) null else environment.get("PGSSLCERT");
+        settings.client_key_path = environment.get("PGSSLKEY");
+        const client_certificate = try settings.read_client_certificate(init);
         settings.config = .{
             .endpoints = endpoints,
             .user = environment.get("PGUSER") orelse return error.NoUser,
             .database = environment.get("PGDATABASE"),
-            .auth = try read_auth(environment, endpoints),
-            .tls = if (is_local(endpoints)) .cleartext else try settings.read_tls(init),
-            .client_certificate = try settings.read_client_certificate(init, environment.get("PGSSLCERT"), environment.get("PGSSLKEY")),
+            .auth = try read_auth(environment, endpoints, client_certificate != null),
+            .tls = tls,
+            .client_certificate = client_certificate,
         };
     }
 
-    fn read_auth(environment: *const std.process.Environ.Map, endpoints: []const trompa.Endpoint) !trompa.Auth {
+    fn read_auth(environment: *const std.process.Environ.Map, endpoints: []const trompa.Endpoint, has_certificate: bool) !trompa.Auth {
         if (environment.get("PGPASSWORD")) |password| return .{ .scram = .{ .password = password } };
         if (is_local(endpoints)) return .trust;
-        return if (environment.get("PGSSLCERT") != null) .certificate else error.NoPassword;
+        return if (has_certificate) .certificate else error.NoPassword;
     }
 
     /// Whether each server is on this machine, behind a Unix socket. PostgreSQL has no TLS there.
@@ -106,16 +113,20 @@ pub const Settings = struct {
         settings.url = try trompa.ConnectionUrl.parse(text, &settings.url_texts);
         const anchors = if (settings.url.needs_anchors()) try settings.read_anchors(init, settings.url.root_certificates) else &.{};
         settings.config = settings.url.config(anchors);
-        settings.config.client_certificate = try settings.read_client_certificate(init, settings.url.client_certificates, settings.url.client_key);
+        settings.client_certificates_path = settings.url.client_certificates;
+        settings.client_key_path = settings.url.client_key;
+        settings.config.client_certificate = try settings.read_client_certificate(init);
     }
 
-    /// The certificate that the client shows, and its key. They come together, or there is none.
-    fn read_client_certificate(settings: *Settings, init: std.process.Init, certificates_path: ?[]const u8, key_path: ?[]const u8) !?trompa.ClientCertificate {
-        const chosen = certificates_path orelse return null;
+    /// The certificate that the client shows, and its key, as their files are now. Null when the settings name none. The
+    /// client copies both texts, so the next call can use the same memory.
+    pub fn read_client_certificate(settings: *Settings, init: std.process.Init) !?trompa.ClientCertificate {
+        const certificates_path = settings.client_certificates_path orelse return null;
+        const key_path = settings.client_key_path orelse return error.NoClientKey;
         const directory = std.Io.Dir.cwd();
         return .{
-            .certificates = try directory.readFile(init.io, chosen, &settings.client_certificates),
-            .key = try directory.readFile(init.io, key_path orelse return error.NoClientKey, &settings.client_key),
+            .certificates = try directory.readFile(init.io, certificates_path, &settings.client_certificates),
+            .key = try directory.readFile(init.io, key_path, &settings.client_key),
         };
     }
 

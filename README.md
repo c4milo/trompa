@@ -421,23 +421,24 @@ PEM files, the certificate and its key:
 
 ```zig
 config.auth = .certificate;
-config.client_certificate = try read_certificate(init);
+config.client_certificate = try settings.read_client_certificate(init);
 ```
 
 ```zig
 return .{
-    .certificates = try directory.readFile(init.io, certificates_path, &certificates_text),
-    .key = try directory.readFile(init.io, key_path, &key_text),
+    .certificates = try directory.readFile(init.io, certificates_path, &settings.client_certificates),
+    .key = try directory.readFile(init.io, key_path, &settings.client_key),
 };
 ```
 
 When your server wants a password too, keep `config.auth = .{ .scram = ... }` and set `client_certificate` beside it. In
-a `postgres://` URL, `sslcert` and `sslkey` are the paths of the two files.
+a `postgres://` URL, `sslcert` and `sslkey` are the paths of the two files. Your program reads them, and `init` gives an
+error when it did not.
 
 A certificate expires. Give trompa the new one before that. The open connections stay, and each new one shows it:
 
 ```zig
-try client.set_client_certificate(try read_certificate(init));
+if (try settings.read_client_certificate(init)) |renewed| try client.set_client_certificate(renewed);
 ```
 
 Use a P-256 key when you can choose. trompa checks each key before it uses it, and your loop waits for that. A P-256 key
