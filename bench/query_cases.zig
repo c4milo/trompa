@@ -25,6 +25,7 @@ pub const all = [_]Case{
     .{ .name = "query-dynamic", .iterations = 10_000, .setup = Setup(dynamic).setup, .run = dynamic },
     .{ .name = "batch-of-3", .iterations = 5000, .setup = Setup(batch).setup, .run = batch },
     .{ .name = "transaction", .iterations = 5000, .setup = Setup(transaction).setup, .run = transaction },
+    .{ .name = "transaction-nested", .iterations = 5000, .setup = Setup(nested_transaction).setup, .run = nested_transaction },
 };
 
 const int8_id: u32 = @intFromEnum(value.TypeId.int8);
@@ -107,6 +108,19 @@ fn transaction(program: *Program) void {
     link.finish(1, &.{ .read = read });
     _ = link.pool.commit(begun, &request, 0) catch unreachable;
     finish(link, 1, 1);
+}
+
+/// A SELECT in the outer transaction, and an UPDATE in the one inside. The program submits all of it at once.
+fn nested_transaction(program: *Program) void {
+    const link = &program.queries;
+    link.start_round();
+    const outer = link.pool.begin(&.{ .deadline_ns = constants.deadline_ns }, 0) catch unreachable;
+    _ = link.pool.submit_in(outer, One, .{ .id = 7 }, &request, 0) catch unreachable;
+    const inner = link.pool.begin_in(outer, 0) catch unreachable;
+    _ = link.pool.submit_in(inner, Update, .{ .id = 7, .name = "a name" }, &request, 0) catch unreachable;
+    _ = link.pool.commit(inner, &request, 0) catch unreachable;
+    _ = link.pool.commit(outer, &request, 0) catch unreachable;
+    finish(link, 4, 1);
 }
 
 fn finish(link: *Link, finals: usize, rows_count: usize) void {
