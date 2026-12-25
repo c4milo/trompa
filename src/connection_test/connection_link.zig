@@ -46,7 +46,8 @@ pub const Options = struct {
     is_data_late: bool = false,
     /// The program says before this request that a statement of its transaction did not run.
     spoils_before: ?usize = null,
-    output_bytes: usize = limits.output_bytes_max,
+    /// Null for what each kind of session needs.
+    output_bytes: ?usize = null,
     /// Whether the connection hears that its bytes are out only after the server has answered them.
     is_sent_late: bool = false,
     /// Whether the stream stays open after the server has ended its session.
@@ -59,7 +60,6 @@ pub const Options = struct {
     changes: []const Change = &.{},
 
     pub const Change = struct { at: usize, with: u8 };
-
     pub const Token = struct { form: enum { oauth, password }, text: []const u8 };
 
     pub const Tls = struct {
@@ -68,8 +68,12 @@ pub const Options = struct {
         unix_seconds: u64 = sim.certificates.valid_at,
         /// What the client shows to a server that asks for a certificate.
         identity: ?*const tls.Identity = null,
-        output_bytes: usize = limits.tls_output_bytes_max,
     };
+
+    fn output_bytes_default(self: *const Options) usize {
+        const known = self.tls orelse return limits.output_bytes_max;
+        return if (known.identity == null) limits.tls_output_bytes_max else limits.certificate_output_bytes_max;
+    }
 
     /// What a program knows of the login. Its count of iterations is low, because each test logs in again.
     pub const Login = struct {
@@ -134,7 +138,7 @@ pub const Link = struct {
         const is_secure = self.options.tls != null;
         self.connection = .init(&.{
             .input = self.input[0..if (is_secure) self.input.len else input_bytes],
-            .output = self.output[0..if (options.tls) |known| known.output_bytes else options.output_bytes],
+            .output = self.output[0 .. options.output_bytes orelse options.output_bytes_default()],
             .statements = &fixtures.statements,
             .hears_notifications = self.options.hears_notifications,
             .hears_notices = self.options.hears_notices,

@@ -140,23 +140,26 @@ pub const Config = struct {
         try self.check_texts();
         try self.check_settings();
         try self.check_waits();
+        try self.check_certificate();
         try self.check_auth();
     }
 
+    fn check_certificate(self: *const Config) InitError!void {
+        const certificate = self.client_certificate orelse return if (self.auth == .certificate) error.MissingClientCertificate;
+        if (self.tls == .cleartext) return error.CertificateNeedsTls;
+        if (self.auth == .certificate and self.has_socket_directory()) return error.CertificateNeedsTls;
+        // A URL named the files, and the program did not read them.
+        if (certificate.certificates.len == 0) return error.MissingClientCertificate;
+    }
+
     fn check_auth(self: *const Config) InitError!void {
-        const has_cleartext = self.tls == .cleartext or self.has_socket_directory();
-        if (self.client_certificate != null and self.tls == .cleartext) return error.CertificateNeedsTls;
         switch (self.auth) {
-            .trust => {},
-            .certificate => {
-                if (self.client_certificate == null) return error.MissingClientCertificate;
-                if (has_cleartext) return error.CertificateNeedsTls;
-            },
+            .trust, .certificate => {},
             .scram => |*login| {
                 if (login.password) |password| try scram.check_password(password);
                 if (login.iterations_min == 0 or login.iterations_min > login.iterations_max) return error.InvalidLimit;
             },
-            .token => if (has_cleartext) return error.TokenNeedsTls,
+            .token => if (self.tls == .cleartext or self.has_socket_directory()) return error.TokenNeedsTls,
         }
     }
 
@@ -249,7 +252,8 @@ pub const InitError = error{
     PasswordTooLong,
     /// `Config.auth` is `token`, and `Config.tls` is `cleartext` or an endpoint is a Unix socket.
     TokenNeedsTls,
-    /// `Config.auth` is `certificate`, and `Config.client_certificate` is null.
+    /// `Config.auth` is `certificate`, and `Config.client_certificate` is null. Or a `ConnectionUrl` named the files, and the
+    /// program did not read them.
     MissingClientCertificate,
     /// A text of `Config.client_certificate` is not what `ClientCertificate` asks for, or the key is of another certificate.
     InvalidClientCertificate,
@@ -313,7 +317,7 @@ test "a configuration that cannot work is refused" {
 }
 
 test "a login with a certificate needs one, and TLS" {
-    const shown: tls.ClientCertificate = .{ .certificates = "", .key = "" };
+    const shown: tls.ClientCertificate = .{ .certificates = "-", .key = "-" };
     var config = cleartext(&.{.{ .host = .{ .name = "db.test" } }});
     config.auth = .certificate;
     try testing.expectError(error.MissingClientCertificate, config.check());

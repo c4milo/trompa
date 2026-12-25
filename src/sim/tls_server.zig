@@ -30,16 +30,14 @@ pub const Options = struct {
 
 pub const Clients = struct {
     /// The authorities of the clients. PostgreSQL has them in the file of `ssl_ca_file`.
-    anchors: []const tls.TrustAnchor = &.{},
-    unix_seconds: u64 = certificates.valid_at,
+    anchors: []const tls.TrustAnchor,
     /// Whether the handshake fails for a client with no certificate. PostgreSQL goes on, and refuses that client later,
     /// when its pg_hba.conf asks for a certificate. PgBouncer refuses it here.
     is_required: bool = false,
 };
 
-fn now_seconds(pointer: ?*anyopaque) callconv(.c) u64 {
-    const server: *const TlsServer = @ptrCast(@alignCast(pointer.?));
-    return server.options.clients.?.unix_seconds;
+fn now_seconds(_: ?*anyopaque) callconv(.c) u64 {
+    return certificates.valid_at;
 }
 
 pub const TlsServer = struct {
@@ -76,7 +74,7 @@ pub const TlsServer = struct {
         if (self.options.clients) |*clients| {
             values.client_auth = if (clients.is_required) .required else .optional;
             values.client_anchors = clients.anchors;
-            values.clock = .{ .now_seconds = now_seconds, .clock_io = self };
+            values.clock = .{ .now_seconds = now_seconds };
         }
         try self.session.init(self.crypto, &values, &self.server_name, &self.handshake);
         self.phase = .handshake;

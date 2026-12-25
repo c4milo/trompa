@@ -737,7 +737,7 @@ test-pool_test`, and so do N80, N81, N87 and N102.
 
 ## pool
 
-Run on 2026-12-23, with `zig build test-pool` and `zig build test-pool_test`, and Q323 to Q396 on 2026-12-24. Each one
+Run on 2026-12-23, with `zig build test-pool` and `zig build test-pool_test`, and Q323 to Q401 on 2026-12-24. Each one
 was caught. Where several tests fail, the table names one.
 
 | Id | File | Change | The test that fails |
@@ -1122,10 +1122,10 @@ was caught. Where several tests fail, the table names one.
 | Q379 | `pool_options.zig` | the output need not hold the query with the names of a load | "the output holds the queries of a load" |
 | Q380 | `rows.zig` | a column of SQL that is known at run time can have any type | "a column of SQL that is known at run time is read by its index and its type" |
 | Q381 | `client_identity.zig` | a new certificate takes the memory of one that a handshake reads | "a handshake keeps its certificate until it is over" |
-| Q382 | `client_identity.zig` | a session that has started still holds its certificate | "a new certificate takes the place of one that has expired, and the sessions go on" |
+| Q382 | `pool_connect.zig` | a session that has started still holds its certificate | "a new certificate takes the place of one that has expired, and the sessions go on" |
 | Q383 | `client_identity.zig` | the key of the certificate before stays in the memory | "a new certificate takes the place of one that has expired, and the sessions go on" |
 | Q384 | `client_identity.zig` | new handshakes show the certificate from before | "a new certificate takes the place of one that has expired, and the sessions go on" |
-| Q385 | `client_identity.zig` | a connection does not remember which certificate it shows | "a handshake keeps its certificate until it is over" |
+| Q385 | `pool_connect.zig` | a connection does not remember which certificate it shows | "a handshake keeps its certificate until it is over" |
 | Q386 | `client_identity.zig` | a pool that has closed takes a key | "a new certificate takes the place of one that has expired, and the sessions go on" |
 | Q387 | `pool_state.zig` | an `init` that fails leaves the key in the memory | "a certificate that cannot work fails before the first connection" |
 | Q388 | `pool_state.zig` | a pool that has closed keeps the key | "each session and each cancel shows the certificate" |
@@ -1137,6 +1137,11 @@ was caught. Where several tests fail, the table names one.
 | Q394 | `connection_url.zig` | a URL with `sslcert` and no password means `.trust` | "a URL names a certificate and its key, or none of them" |
 | Q395 | `client_identity.zig` | the pool keeps the slices of the program | "each session and each cancel shows the certificate" |
 | Q396 | `client_identity.zig` | a certificate that is refused takes the place of the one before | "a new certificate takes the place of one that has expired, and the sessions go on" |
+| Q397 | `client_identity.zig` | a key that a handshake still read when a new one came stays in the memory | "a handshake keeps its certificate until it is over" |
+| Q398 | `config.zig` | a certificate with no text is taken | "a URL names a certificate and its key, or none of them" |
+| Q399 | `connection_url.zig` | a program does not hear that it has to read the files of `sslcert` and `sslkey` | "a URL names a certificate and its key, or none of them" |
+| Q400 | `connection_url.zig` | `channel_binding=require` goes with a certificate in place of a password | "a URL names a certificate and its key, or none of them" |
+| Q401 | `client_identity.zig` | the end of a handshake wipes the certificate that the next one shows | "each session and each cancel shows the certificate" |
 
 ## io
 
@@ -1278,6 +1283,7 @@ With the change, the comparison of `bench/competitors/` failed on such a machine
 | D130 | `schema_versions.zig` | a run that finds the table of another one fails | "a table that another run made at the same time is read again" |
 | D131 | `schema_versions.zig` | a run that finds the type of another one's table fails | "a table that another run made at the same time is read again" |
 | D132 | `client.zig` | `set_client_certificate` does nothing | "a client shows its certificate, and takes another one while it runs" |
+| D133 | `client.zig` | an `init` that fails after the pool has started leaves the password and the key in the memory | "a client whose start fails keeps no password and no key" |
 
 ## Real servers
 

@@ -4,6 +4,8 @@ const value = @import("value");
 
 /// The fuzzer runs more of its seeds.
 pub const random = @import("connection_random_test.zig");
+/// The tests of a pool show the same certificates.
+pub const certificate_fixtures = @import("certificate_fixtures.zig");
 /// The tests of a pool have the same tables and the same program.
 pub const replication_fixtures = @import("replication_fixtures.zig");
 

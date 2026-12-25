@@ -2,6 +2,7 @@
 //! client").
 const std = @import("std");
 const testing = std.testing;
+const certificate_fixtures = @import("connection_test").certificate_fixtures;
 const pool_module = @import("pool");
 const sim = @import("sim");
 const fixtures = @import("fixtures.zig");
@@ -10,7 +11,9 @@ const pool_bench = @import("pool_bench.zig");
 const tls = @import("tls");
 const Trusted = @import("trusted.zig").Trusted;
 const Bench = pool_bench.Bench(options);
+const expect_wiped = certificate_fixtures.expect_wiped;
 const second_ns = fixtures.second_ns;
+const shown = certificate_fixtures.shown;
 
 /// One connection, with an output that holds the longest certificate.
 const options: pool_module.Options = sizes: {
@@ -18,10 +21,6 @@ const options: pool_module.Options = sizes: {
     found.output_bytes = limits.certificate_output_bytes_max;
     break :sizes found;
 };
-
-fn shown(name: sim.certificates.Name) tls.ClientCertificate {
-    return .{ .certificates = name.chain(), .key = name.key() };
-}
 
 /// The configuration of a pool that shows `name`, and that has no password.
 fn configure(trusted: *const Trusted, name: sim.certificates.Name) pool_module.Config {
@@ -61,11 +60,6 @@ test "each session and each cancel shows the certificate" {
         try bench.finish(0);
         for (&bench.pool.internal.identities) |*identity| try expect_wiped(identity);
     }
-}
-
-fn expect_wiped(identity: *const tls.Identity) !void {
-    try testing.expect(identity.kind == .none);
-    try testing.expect(std.mem.allEqual(u8, &identity.ecdsa_p256.private_key, 0) and std.mem.allEqual(u8, &identity.rsa.bytes, 0));
 }
 
 test "a new certificate takes the place of one that has expired, and the sessions go on" {
@@ -116,6 +110,8 @@ test "a handshake keeps its certificate until it is over" {
     // The next one starts with the certificate that the program gave last.
     try bench.run_for(fixtures.config.startup_ns + second_ns);
     try testing.expectEqual(1, bench.pool.status().idle);
+    // The key that the first handshake read is gone, though no other certificate came since then.
+    try expect_wiped(&bench.pool.internal.identities[0]);
     try bench.pool.set_client_certificate(shown(.for_a_client));
     try testing.expect(bench.pool.internal.identities[0].kind == .ecdsa_p256);
     try expect_wiped(&bench.pool.internal.identities[1]);
@@ -137,5 +133,5 @@ test "a certificate that cannot work fails before the first connection" {
     config.auth = .trust;
     config.client_certificate = null;
     try bench.init(&config);
-    try testing.expectError(error.LoginTakesNoCertificate, bench.pool.set_client_certificate(shown(.for_a_client)));
+    try testing.expectError(error.NoClientCertificate, bench.pool.set_client_certificate(shown(.for_a_client)));
 }

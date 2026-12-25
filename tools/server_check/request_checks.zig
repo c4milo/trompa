@@ -164,6 +164,16 @@ fn server_timeout(client: *Client) !void {
 /// Ends a statement that sleeps, and looks whether each session goes on.
 fn stop(client: *Client, cause: trompa.Cause, timeout: std.Io.Duration) !void {
     const sessions = try client.sessions();
+    try end_sleep(client, cause, timeout);
+    try testing.expectEqual(sessions, try client.sessions());
+}
+
+/// Cancels a statement that sleeps.
+pub fn cancel_sleep(client: *Client) !void {
+    try end_sleep(client, .canceled, client_module.request_timeout);
+}
+
+fn end_sleep(client: *Client, cause: trompa.Cause, timeout: std.Io.Duration) !void {
     const begin_ns = client.now_ns();
     const handle = try client.inner.submit(statements.Sleep, .{ .seconds = sleep_seconds }, .{ .timeout = timeout });
     if (cause == .canceled) {
@@ -172,7 +182,6 @@ fn stop(client: *Client, cause: trompa.Cause, timeout: std.Io.Duration) !void {
     }
     _ = try client.expect_failure(handle, cause, .not_committed);
     try testing.expect(client.now_ns() - begin_ns < stop_ns_max);
-    try testing.expectEqual(sessions, try client.sessions());
 }
 
 fn cancel(client: *Client) !void {

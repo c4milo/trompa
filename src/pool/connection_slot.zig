@@ -248,7 +248,7 @@ pub const ConnectionSlot = struct {
 
     /// Makes the slot ready for its next connection.
     pub fn reset(self: *ConnectionSlot) void {
-        assert(self.is_free() and self.handshake == null and self.running_count == 0 and self.transaction == null and self.held == null);
+        assert(self.is_free() and self.handshake == null and self.identity == null and self.running_count == 0 and self.transaction == null and self.held == null);
         const role = self.role;
         self.* = .init(self.input, self.output);
         self.role = role;

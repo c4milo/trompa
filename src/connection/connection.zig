@@ -82,7 +82,7 @@ pub const Options = struct {
     input: []u8,
     /// It holds the startup message, each message of a login, and the longest statement with its parameters and
     /// `limits.statement_overhead_bytes_max`. With TLS, it has `tls.sealed_bytes_max` of that, and
-    /// `tls.limits.flight_bytes_max`, and `tls.limits.shown_bytes_max` for a session that shows a certificate.
+    /// `tls.limits.flight_bytes_max`, or `tls.limits.shown_flight_bytes_max` for a session that shows a certificate.
     output: []u8,
     statements: []const value.Description,
     /// Whether notifications are for the program, and whether notices are. If not, they are dropped.

@@ -4,6 +4,7 @@ const std = @import("std");
 const rotor = @import("rotor");
 const trompa = @import("trompa");
 const client_module = @import("client.zig");
+const request_checks = @import("request_checks.zig");
 const statements = @import("statements.zig");
 const Client = client_module.Client;
 const testing = std.testing;
@@ -12,7 +13,6 @@ const testing = std.testing;
 const by_certificate = "by_certificate";
 /// The certificates have this common name, as `clientcert=verify-full` asks.
 const by_both = "db.test";
-const with_password = "app";
 
 const path_bytes_max = 512;
 const file_bytes_max = 32_768;
@@ -45,8 +45,8 @@ pub const Checks = struct {
 
     /// PgBouncer that wants a certificate from each client. It shows none to the server.
     pub fn run_pooled(self: *Checks) !void {
-        try self.log_in(with_password, self.config.auth, "for_a_client", false);
-        try self.expect_refusal(with_password, self.config.auth, null, .{ .alert = "certificate_required" });
+        try self.log_in(self.config.user, self.config.auth, "for_a_client", false);
+        try self.expect_refusal(self.config.user, self.config.auth, null, .{ .alert = "certificate_required" });
     }
 
     fn read(self: *const Checks, name: []const u8) !trompa.ClientCertificate {
@@ -73,21 +73,14 @@ pub const Checks = struct {
         errdefer std.debug.print("{s} with {s}\n", .{ user, name });
         try self.open(user, auth, name);
         try self.expect_shown(is_shown);
-        try self.cancel();
+        // The connection of a cancel shows the certificate too.
+        try request_checks.cancel_sleep(self.client);
         try self.client.close();
     }
 
     /// The server says what it read in the certificate.
     fn expect_shown(self: *Checks, is_shown: bool) !void {
         try testing.expectEqual(is_shown, try self.client.read(statements.ShownCertificate, .{}));
-    }
-
-    /// The connection of a cancel shows the certificate too.
-    fn cancel(self: *Checks) !void {
-        const slow = try self.client.submit_sql("SELECT pg_sleep(20)");
-        try self.client.wait(200 * std.time.ns_per_ms);
-        try testing.expect(self.client.inner.cancel(slow));
-        _ = try self.client.expect_failure(slow, .canceled, .not_committed);
     }
 
     fn expect_refusal(self: *Checks, user: []const u8, auth: trompa.Auth, name: ?[]const u8, refusal: Refusal) !void {

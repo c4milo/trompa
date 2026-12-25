@@ -38,8 +38,8 @@ pub const Identity = struct {
         }
     }
 
-    /// Makes a client show this.
-    pub fn set(self: *const Identity, options: *tls.ClientOptions) void {
+    /// Makes a client with these options show the certificate.
+    pub fn add_to(self: *const Identity, options: *tls.ClientOptions) void {
         const chain = self.chain.certs;
         switch (self.kind) {
             .none => unreachable,

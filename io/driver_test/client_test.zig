@@ -333,6 +333,29 @@ test "a client reads the machine's name servers when it has a name and the progr
     try finish_alone();
 }
 
+test "a client whose start fails keeps no password and no key" {
+    try init_alone("127.0.0.1");
+    try client.finish();
+    var options = options_alone();
+    endpoints[0].host = .{ .name = "db.invalid" };
+    options.config.auth = .{ .scram = .{ .password = "secret" } };
+    options.config.tls = .{ .pins = .{ .pins = &.{@splat(1)} } };
+    options.config.client_certificate = shown(.for_a_client);
+    // The pool has both when the client reads the names of the machine.
+    var vtable = testing.io.vtable.*;
+    vtable.dirOpenFile = refuse_file;
+    options.io.vtable = &vtable;
+    try testing.expectError(error.AccessDenied, client.init(options));
+    const pool = &client.internal.pool.internal;
+    try testing.expect(std.mem.allEqual(u8, &pool.credential, 0));
+    try testing.expect(pool.identities[0].kind == .none);
+    loop.deinit();
+}
+
+fn refuse_file(_: ?*anyopaque, _: std.Io.Dir, _: []const u8, _: std.Io.Dir.OpenFileOptions) std.Io.File.OpenError!std.Io.File {
+    return error.AccessDenied;
+}
+
 test "a client takes as many name servers as cocuyo" {
     const name_servers: [cocuyo.limits.servers_max + 1]trompa_rotor.NameServer = @splat(.{ .address = constants.loopback_ipv4 });
     try init_alone("127.0.0.1");

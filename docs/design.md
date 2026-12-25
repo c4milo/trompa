@@ -859,9 +859,10 @@ pub const ConnectionUrl = struct {
    cleartext.
 5. `sslrootcert` is a path, or the word `system`. The core opens no file, so the program reads the anchors.
 6. `sslcert` and `sslkey` are paths too, of a certificate of the client and its key. A URL has both or none. The program
-   reads the files and sets `Config.client_certificate`.
+   reads the files and sets `Config.client_certificate`. Until then, `init` gives `error.MissingClientCertificate`.
 7. A URL without a password means `Auth.certificate` when it has `sslcert`, and `Auth.trust` when it does not. A server that
-   asks for a password is then refused.
+   asks for a password is then refused. Only a password binds a login to the server's certificate, so
+   `channel_binding=require` is `error.InvalidSetting` with `Auth.certificate`.
 
 ### Settings of a session
 
@@ -1473,8 +1474,9 @@ try client.set_client_certificate(.{ .certificates = renewed, .key = renewed_key
 2. **The texts.** `certificates` begins with the certificate of the program. Each one between it and an authority that the
    server knows comes behind it. `key` is the block `PRIVATE KEY` or `EC PRIVATE KEY`, without a passphrase. The key is of
    P-256, or of RSA with 2,048 to 4,096 bits. `init` refuses a key that is not of the first certificate.
-3. **The core opens no file.** The pool copies what it needs in `init`, so the texts can go after that. It wipes the key
-   when it closes.
+3. **The core opens no file.** The pool copies what it needs in `init`, so the texts can go after that. It wipes a key when
+   the last handshake with it is over and a new certificate has come. It wipes each key when it closes, and
+   `trompa_rotor`'s client does that also when its `init` fails.
 4. **A certificate needs TLS.** `init` refuses one with `cleartext`. A Unix socket has no TLS, so `Auth.certificate` with a
    socket directory is refused too.
 5. **Each connection shows it,** also the one that brings a cancel. PostgreSQL reads no login there, but PgBouncer with
@@ -1664,7 +1666,7 @@ measured, unless the reason says otherwise.
 | `handshake_bytes_max` | 20,480 | a chain of four certificates of 3,072 bytes, which is stdx's limit for each |
 | `flight_bytes_max` | 2,421 | the client's first message with the longest name; the output has this much space |
 | `client_certificates_max`, `client_certificates_bytes_max` | 4 and 8,192 | what a client shows. One with an RSA key of 4,096 bits has about 2,000 bytes |
-| `shown_bytes_max` | 9,188 | the messages that show them, in their records; the output of such a client has this much space beside `flight_bytes_max` |
+| `shown_flight_bytes_max` | 11,609 | `flight_bytes_max`, and 9,188 for the messages that show them, in their records; the output of such a client has this much space |
 | `identities_max` | 2 | the certificate that new handshakes show, and the one before it |
 | `output_bytes` | 32,768, option | one sealed write; a longer request takes several, but it holds the longest statement, sealed |
 | `statement_overhead_bytes_max` | 512 | what a statement needs in the output beside its SQL and its parameters |

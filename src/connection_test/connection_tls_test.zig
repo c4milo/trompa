@@ -3,6 +3,7 @@
 const std = @import("std");
 const testing = std.testing;
 const connection = @import("connection");
+const expect_every_byte = @import("connection_every_byte_test.zig").expect_every_byte;
 const link_module = @import("connection_link.zig");
 const fixtures = @import("fixtures.zig");
 const limits = @import("limits.zig");
@@ -250,23 +251,8 @@ test "the server's last record ends the session while the stream is open" {
 test "a session over TLS that is cut or ended at each byte comes to the same end or says nothing false" {
     var fixture: Fixture = undefined;
     try fixture.load(.good, .web);
-    var whole: Link = undefined;
-    var link: Link = undefined;
     const options: Options = .{ .tls = fixture.options() };
-    try whole.run(scenario, &options);
-    inline for (.{ "to_server", "to_client" }) |direction| {
-        const bytes = @field(whole.options, direction).delivered;
-        for (0..bytes) |at| {
-            errdefer std.debug.print("{s}, at the byte {d}\n", .{ direction, at });
-            var cut = options;
-            @field(cut, direction).cut_at = at;
-            try link.run(scenario, &cut);
-            try link_module.expect_same(&whole, &link);
-            @field(cut, direction) = .{ .end_at = at };
-            try link.run(scenario, &cut);
-            try link.check_claims();
-        }
-    }
+    inline for (.{ .to_server, .to_client }) |direction| try expect_every_byte(scenario, direction, &options);
 }
 
 test "a byte over TLS that changed on its way ends the session, and gives the program nothing false" {

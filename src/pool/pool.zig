@@ -90,7 +90,7 @@ pub fn Pool(comptime options: Options) type {
     const handshakes_count = primary_handshakes + replica_handshakes + replicators + options.cancels;
     const input_bytes = options.message_bytes + tls.limits.record_bytes_max;
     const cancel_input_bytes = tls.limits.record_bytes_max + limits.cancel_message_bytes_max;
-    const cancel_output_bytes = tls.limits.flight_bytes_max + tls.limits.shown_bytes_max + limits.cancel_message_bytes_max;
+    const cancel_output_bytes = tls.limits.shown_flight_bytes_max + limits.cancel_message_bytes_max;
     return struct {
         const Self = @This();
 

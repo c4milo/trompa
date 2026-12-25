@@ -350,6 +350,8 @@ fn start(self: anytype, options: *const InitOptions) InitError!void {
     _ = stdx.platform.set_data_independent_timing(features, true);
     const crypto = stdx.crypto.init(features, self.random.random());
     try self.pool.init(&options.config, crypto);
+    // The program does not use a client whose `init` failed, so the password and the key of a certificate go now.
+    errdefer self.pool.close(read_clock(self));
     try self.known.read(self.io, options.config.endpoints, constants.hosts_path);
     if (self.known.has_unknown()) try start_resolver(self, options.name_servers);
     self.driver.start(&self.pool, self.loop, if (self.resolver_phase == .running) &self.resolver else null, &self.known);

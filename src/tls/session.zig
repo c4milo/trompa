@@ -103,7 +103,7 @@ pub const Session = struct {
             .takes_tickets = false,
             .peer_chain = &options.memory.certificates,
         };
-        if (options.identity) |identity| identity.set(&values);
+        if (options.identity) |identity| identity.add_to(&values);
         try self.client.init(options.crypto, &values, &options.memory.handshake);
         assert(self.client.state() != .connected);
     }
@@ -119,7 +119,7 @@ pub const Session = struct {
 
     /// The output that a step of the handshake needs.
     pub fn flight_bytes(self: *const Session) usize {
-        return limits.flight_bytes_max + if (self.has_identity) limits.shown_bytes_max else 0;
+        return if (self.has_identity) limits.shown_flight_bytes_max else limits.flight_bytes_max;
     }
 
     /// Takes the whole records that have arrived, and writes the client's answer. The first call has no
@@ -127,11 +127,11 @@ pub const Session = struct {
     pub fn shake_hands(self: *Session, records: []u8, output: []u8) Error!Progress {
         assert(!self.is_connected());
         assert(output.len >= self.flight_bytes());
-        const shown = if (records.len == 0) Progress{ .taken = 0, .written = 0 } else self.take_records(records, output) catch return self.fail_handshake();
-        const written = self.client.record_out(output[shown.written..]) catch return self.fail_handshake();
-        assert(shown.taken <= records.len and shown.written + written <= output.len);
+        const progress = if (records.len == 0) Progress{ .taken = 0, .written = 0 } else self.take_records(records, output) catch return self.fail_handshake();
+        const written = self.client.record_out(output[progress.written..]) catch return self.fail_handshake();
+        assert(progress.taken <= records.len and progress.written + written <= output.len);
         if (self.is_connected()) try self.check_connected();
-        return .{ .taken = shown.taken, .written = shown.written + written };
+        return .{ .taken = progress.taken, .written = progress.written + written };
     }
 
     /// With an identity, stdx writes the records that show it at once. Without one, it writes nothing here.

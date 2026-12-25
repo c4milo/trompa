@@ -74,6 +74,7 @@ pub fn free_handshake(state: *State, slot: *ConnectionSlot) void {
     const handshake = slot.handshake orelse return;
     slot.handshake = null;
     state.memory.is_handshake_used[handshake] = false;
+    client_identity.release(state, slot);
 }
 
 /// Whether the slot is the one connection that hears notifications.
@@ -167,13 +168,14 @@ fn open_session(state: *State, slot: *ConnectionSlot) OpenError!void {
 
 fn secure(state: *State, slot: *ConnectionSlot) error{Invalid}!connection.Security {
     const trust = state.config.trust(&state.config.endpoints[slot.endpoint]) orelse return .cleartext;
+    slot.identity = state.identity;
     try slot.session.init(&.{
         .crypto = state.crypto,
         .trust = trust,
         .start = state.config.tls_start,
         .unix_seconds = state.now.unix_seconds,
         .memory = &state.memory.handshakes[slot.handshake.?],
-        .identity = client_identity.take(state, slot),
+        .identity = if (state.identity) |identity| &state.memory.identities[identity] else null,
     });
     return .{ .tls = &slot.session };
 }

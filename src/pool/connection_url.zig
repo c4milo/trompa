@@ -45,7 +45,7 @@ pub const ConnectionUrl = struct {
         /// The URL has a setting that is not in `Setting`. Without this error, a word such as `sslmod` would pass.
         UnknownSetting,
         /// A setting has a value that trompa does not take, such as `sslmode=prefer`. Or one of `sslcert` and `sslkey` is
-        /// missing.
+        /// missing. Or `channel_binding=require` comes with a certificate in place of a password.
         InvalidSetting,
         /// The buffer is shorter than the texts. One with the length of the URL is always long enough.
         NoSpaceLeft,
@@ -70,6 +70,8 @@ pub const ConnectionUrl = struct {
         if (path.len > 1) url.database = try texts.decode(path[1..]);
         if (settings.len > 1) try url.take_settings(&texts, settings[1..]);
         if ((url.client_certificates == null) != (url.client_key == null)) return error.InvalidSetting;
+        // Only a password can bind a login to the certificate of the server. libpq refuses this server too.
+        if (url.is_binding_required and url.auth() == .certificate) return error.InvalidSetting;
         return url;
     }
 
@@ -83,7 +85,7 @@ pub const ConnectionUrl = struct {
 
     /// The configuration of a pool. It points into this value, which stays where it is until the pool has closed.
     /// `anchors` are the authorities that the program trusts, when `needs_anchors` is true. When `client_certificates` is not
-    /// null, the program reads both files and sets `client_certificate`.
+    /// null, the program reads both files and sets `client_certificate`. A pool refuses the configuration until then.
     pub fn config(self: *const ConnectionUrl, anchors: []const tls.Anchor) Config {
         return .{
             .endpoints = self.endpoints[0..self.endpoints_count],
@@ -92,6 +94,7 @@ pub const ConnectionUrl = struct {
             .application_name = self.application_name,
             .auth = self.auth(),
             .tls = if (self.is_cleartext) .cleartext else .{ .verify = .{ .anchors = anchors } },
+            .client_certificate = if (self.client_certificates == null) null else .{ .certificates = "", .key = "" },
             .tls_start = self.tls_start,
             .require = self.require,
             .protocol_min = self.protocol_min,
@@ -328,7 +331,11 @@ test "a URL names a certificate and its key, or none of them" {
     try testing.expect(url.config(&.{}).auth == .certificate);
     const with_password = try ConnectionUrl.parse("postgres://app:a@db.test?sslcert=a&sslkey=b", &buffer);
     try testing.expect(with_password.config(&.{}).auth == .scram);
-    for ([_][]const u8{ "sslcert=a", "sslkey=b" }) |setting| {
+    // A program that does not read the files hears of it, also when it has a password.
+    for ([_]*const ConnectionUrl{ &url, &with_password }) |known| {
+        try testing.expectError(error.MissingClientCertificate, known.config(&.{}).check());
+    }
+    for ([_][]const u8{ "sslcert=a", "sslkey=b", "sslcert=a&sslkey=b&channel_binding=require" }) |setting| {
         var text: [longest_bytes]u8 = undefined;
         try expect_error(error.InvalidSetting, try std.fmt.bufPrint(&text, "postgres://app@db.test?{s}", .{setting}));
     }

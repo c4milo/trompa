@@ -10,19 +10,19 @@ const Scenario = fixtures.Scenario;
 
 const Direction = enum { to_server, to_client };
 
-fn expect_every_byte(scenario: *const Scenario, comptime direction: Direction, is_pipelined: bool) !void {
+/// Cuts and ends the stream at each byte that a whole run has.
+pub fn expect_every_byte(scenario: *const Scenario, comptime direction: Direction, options: *const Options) !void {
     var whole: Link = undefined;
     var link: Link = undefined;
-    const options: Options = .{ .is_pipelined = is_pipelined };
-    try whole.run(scenario, &options);
+    try whole.run(scenario, options);
     const bytes = @field(whole.options, @tagName(direction)).delivered;
     for (0..bytes) |at| {
         errdefer std.debug.print("{s}, {t}, at the byte {d}\n", .{ scenario.name, direction, at });
-        var cut = options;
+        var cut = options.*;
         @field(cut, @tagName(direction)).cut_at = at;
         try link.run(scenario, &cut);
         try link_module.expect_same(&whole, &link);
-        var ended = options;
+        var ended = options.*;
         @field(ended, @tagName(direction)).end_at = at;
         try link.run(scenario, &ended);
         try link.check_claims();
@@ -31,13 +31,13 @@ fn expect_every_byte(scenario: *const Scenario, comptime direction: Direction, i
 
 test "a stream from the server is cut and ended at each byte" {
     for (&fixtures.scenarios) |*scenario| {
-        inline for (.{ false, true }) |is_pipelined| try expect_every_byte(scenario, .to_client, is_pipelined);
+        inline for (.{ false, true }) |is_pipelined| try expect_every_byte(scenario, .to_client, &.{ .is_pipelined = is_pipelined });
     }
 }
 
 test "a stream to the server is cut and ended at each byte" {
     for (&fixtures.scenarios) |*scenario| {
-        inline for (.{ false, true }) |is_pipelined| try expect_every_byte(scenario, .to_server, is_pipelined);
+        inline for (.{ false, true }) |is_pipelined| try expect_every_byte(scenario, .to_server, &.{ .is_pipelined = is_pipelined });
     }
 }
 
