@@ -32,6 +32,9 @@ pub const Stage = enum {
     commit,
     /// The transaction has committed, and the server has not said so.
     committed,
+    /// The transaction is still open, and each statement has ended. PostgreSQL does not fail at that Sync, but a client
+    /// must not trust the server.
+    sync,
 };
 
 pub const Failure = struct { stage: Stage, report: Report };

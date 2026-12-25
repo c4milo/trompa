@@ -67,9 +67,9 @@ pub const Channels = struct {
     }
 };
 
-/// The channel that `sql` names behind `command`, or null when it is another command. A name in quotes is as it is
-/// written, and one without them is in small letters.
-pub fn channel_of(sql: []const u8, command: []const u8) ?Name {
+/// The channel, or the savepoint, that `sql` names behind `command`, or null when it is another command. A name in
+/// quotes is as it is written, and one without them is in small letters.
+pub fn name_behind(sql: []const u8, command: []const u8) ?Name {
     if (!std.mem.startsWith(u8, sql, command) or sql.len == command.len) return null;
     const text = sql[command.len..];
     var name: Name = .init("");
@@ -86,7 +86,7 @@ pub fn channel_of(sql: []const u8, command: []const u8) ?Name {
 
 /// The transaction commits. A session that starts to listen hears the notices of that transaction too.
 pub fn commit(server: *Server) void {
-    const pending = &server.work.channels;
+    const pending = &server.work.changes.channels;
     for (pending.changes[0..pending.change_count]) |*change| server.channels.change(change, server.database.notice_count);
     for (pending.notices[0..pending.notice_count]) |*notice| server.database.notify(notice.channel, notice.payload, server.options.process_id);
 }
@@ -123,7 +123,7 @@ test "the name of a channel is read as SQL" {
         .{ "LISTEN \"Jobs\"", "Jobs" }, .{ "LISTEN jobs", "jobs" }, .{ "LISTEN \"a\"\"b\"", "a\"b" }, .{ "LISTEN \"a\"\"", null }, .{ "LISTEN ", null }, .{ "UNLISTEN \"a\"", null },
     };
     for (&cases) |*case| {
-        const name = channel_of(case[0], "LISTEN ");
+        const name = name_behind(case[0], "LISTEN ");
         try testing.expectEqual(case[1] == null, name == null);
         if (name) |*found| try testing.expect(found.is(case[1].?));
     }

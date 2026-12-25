@@ -7,6 +7,7 @@ const script_module = @import("script.zig");
 const server_copy = @import("server_copy.zig");
 const server_listen = @import("server_listen.zig");
 const server_message = @import("server_message.zig");
+const server_savepoint = @import("server_savepoint.zig");
 const Name = @import("server_statements.zig").Name;
 const Answer = script_module.Answer;
 const Report = script_module.Report;
@@ -18,6 +19,7 @@ pub const Command = union(enum) {
     begin: struct { is_read_only: bool },
     commit,
     rollback,
+    savepoint: server_savepoint.Command,
     listen: Name,
     unlisten: Name,
     scripted: usize,
@@ -29,8 +31,9 @@ pub const Command = union(enum) {
         if (std.mem.startsWith(u8, sql, "BEGIN")) return .{ .begin = .{ .is_read_only = std.mem.indexOf(u8, sql, " READ ONLY") != null } };
         if (std.mem.eql(u8, sql, "COMMIT")) return .commit;
         if (std.mem.eql(u8, sql, "ROLLBACK")) return .rollback;
-        if (server_listen.channel_of(sql, "LISTEN ")) |channel| return .{ .listen = channel };
-        if (server_listen.channel_of(sql, "UNLISTEN ")) |channel| return .{ .unlisten = channel };
+        if (server_savepoint.command_of(sql)) |command| return .{ .savepoint = command };
+        if (server_listen.name_behind(sql, "LISTEN ")) |channel| return .{ .listen = channel };
+        if (server_listen.name_behind(sql, "UNLISTEN ")) |channel| return .{ .unlisten = channel };
         return null;
     }
 
@@ -56,8 +59,14 @@ pub const Command = union(enum) {
         return failure_of(found, stage);
     }
 
-    pub fn ends_transaction(self: *const Command) bool {
-        return self.* == .commit or self.* == .rollback;
+    /// Whether a transaction that failed takes the command (`IsTransactionExitStmt`).
+    pub fn ends_failure(self: *const Command, script: []const Answer) bool {
+        return switch (self.*) {
+            .commit, .rollback => true,
+            .savepoint => |*command| command.kind == .go_back,
+            .scripted => |index| if (server_savepoint.command_of(script[index].sql)) |command| command.kind == .go_back else false,
+            else => false,
+        };
     }
 };
 
@@ -93,12 +102,8 @@ pub const Work = struct {
     is_read_only: bool = false,
     /// The kind of the message that runs. It says what follows an error.
     request: enum { extended, query, sync } = .extended,
-    /// The changes of each answer that have not committed.
-    pending: [limits.answers_max]u32 = @splat(0),
-    commit_failure: ?*const Report = null,
-    committed_failure: ?*const Report = null,
-    standby_ns: u64 = 0,
-    channels: server_listen.Pending = .{},
+    changes: server_savepoint.Changes = .{},
+    sync_failure: ?*const Report = null,
     wait: ?Wait = null,
     /// The commands of a "Query" that have not run, and the bytes of its message.
     query: ?[]const u8 = null,
@@ -175,6 +180,7 @@ pub fn end_query(server: *Server) void {
 pub fn sync(server: *Server, now_ns: u64) void {
     server.work.request = .sync;
     if (server.work.transaction == .implicit) return commit(server, .{ .tag = null, .is_ready = true }, now_ns);
+    if (server.work.sync_failure) |report| return fail(server, report);
     server.send_ready();
 }
 
@@ -190,6 +196,8 @@ pub fn execute(server: *Server, command: Command, place: Place, now_ns: u64) voi
             if (server.work.transaction == .block) {
                 server.nested_begins += 1;
                 server.send(server_message.report, .{&already_in_transaction});
+            } else {
+                server.savepoints.count = 0;
             }
             server.work.transaction = .block;
             server.work.is_read_only = options.is_read_only;
@@ -197,13 +205,14 @@ pub fn execute(server: *Server, command: Command, place: Place, now_ns: u64) voi
         },
         .commit => end_transaction(server, true, place, now_ns),
         .rollback => end_transaction(server, false, place, now_ns),
+        .savepoint => |*savepoint| server_savepoint.execute(server, savepoint, place, now_ns),
         .listen => |channel| {
             if (server.options.is_standby) return fail(server, &server_listen.standby_refusal);
-            server.work.channels.add_change(.{ .channel = channel, .is_listen = true });
+            server.work.changes.channels.add_change(.{ .channel = channel, .is_listen = true });
             complete(server, "LISTEN", place, now_ns);
         },
         .unlisten => |channel| {
-            server.work.channels.add_change(.{ .channel = channel, .is_listen = false });
+            server.work.changes.channels.add_change(.{ .channel = channel, .is_listen = false });
             complete(server, "UNLISTEN", place, now_ns);
         },
         .scripted => |index| start_scripted(server, index, place, now_ns),
@@ -233,10 +242,20 @@ fn start_scripted(server: *Server, index: usize, place: Place, now_ns: u64) void
     };
 }
 
+/// A script can say that a command of a savepoint takes some time or fails, and the command still does what it does.
 fn finish_scripted(server: *Server, index: usize, place: Place, now_ns: u64) void {
     const answer = &server.script[index];
     if (answer.warning) |*warning| server.send(server_message.report, .{warning});
     if (failure_of(answer, .execute)) |report| return fail(server, report);
+    if (server_savepoint.command_of(answer.sql)) |*command| {
+        if (failure_of(answer, .sync)) |report| server.work.sync_failure = report;
+        return server_savepoint.execute(server, command, place, now_ns);
+    }
+    give_answer(server, index, place, now_ns);
+}
+
+fn give_answer(server: *Server, index: usize, place: Place, now_ns: u64) void {
+    const answer = &server.script[index];
     if (answer.writes and (server.options.is_standby or server.work.is_read_only)) return fail(server, &refused_write);
     const columns = answer.described_columns();
     if (place != .extended and columns.len > 0) server.send(server_message.row_description, .{columns});
@@ -263,11 +282,12 @@ fn finish_scripted(server: *Server, index: usize, place: Place, now_ns: u64) voi
 /// Keeps what the statement does to the database and to its commit.
 pub fn note_changes(server: *Server, index: usize, has_rows: bool) void {
     const answer = &server.script[index];
-    server.work.pending[index] += @intFromBool(answer.writes and has_rows);
-    if (answer.notifies) |notice| server.work.channels.add_notice(.{ .channel = notice.channel, .payload = notice.payload, .process_id = server.options.process_id });
-    if (failure_of(answer, .commit)) |report| server.work.commit_failure = report;
-    if (failure_of(answer, .committed)) |report| server.work.committed_failure = report;
-    server.work.standby_ns = @max(server.work.standby_ns, answer.standby_ns);
+    server.work.changes.pending[index] += @intFromBool(answer.writes and has_rows);
+    if (answer.notifies) |notice| server.work.changes.channels.add_notice(.{ .channel = notice.channel, .payload = notice.payload, .process_id = server.options.process_id });
+    if (failure_of(answer, .commit)) |report| server.work.changes.commit_failure = report;
+    if (failure_of(answer, .committed)) |report| server.work.changes.committed_failure = report;
+    if (failure_of(answer, .sync)) |report| server.work.sync_failure = report;
+    server.work.changes.standby_ns = @max(server.work.changes.standby_ns, answer.standby_ns);
 }
 
 pub fn complete(server: *Server, tag: []const u8, place: Place, now_ns: u64) void {
@@ -282,18 +302,18 @@ pub fn complete(server: *Server, tag: []const u8, place: Place, now_ns: u64) voi
 /// before the wait for a standby.
 fn commit(server: *Server, reply: Reply, now_ns: u64) void {
     const work = &server.work;
-    if (work.commit_failure) |report| {
+    if (work.changes.commit_failure) |report| {
         work.transaction = .idle;
         return fail(server, report);
     }
-    server.database.commit(&work.pending);
+    server.database.commit(&work.changes.pending);
     server_listen.commit(server);
-    if (work.standby_ns == 0) return finish_commit(server, reply);
-    work.wait = .{ .until_ns = now_ns + work.standby_ns, .then = .{ .commit = reply } };
+    if (work.changes.standby_ns == 0) return finish_commit(server, reply);
+    work.wait = .{ .until_ns = now_ns + work.changes.standby_ns, .then = .{ .commit = reply } };
 }
 
 fn finish_commit(server: *Server, reply: Reply) void {
-    const committed_failure = server.work.committed_failure;
+    const committed_failure = server.work.changes.committed_failure;
     server.work.abort();
     if (committed_failure) |report| return fail(server, report);
     if (reply.tag) |tag| server.send(server_message.command_complete, .{tag});
@@ -325,10 +345,15 @@ pub fn fail(server: *Server, report: *const Report) void {
     assert(report.severity != .warning);
     server.send(server_message.report, .{report});
     const is_in_block = work.transaction == .block or work.transaction == .failed;
+    const is_read_only = work.is_read_only;
     end_query(server);
     work.abort();
     if (report.severity == .fatal) return server.end_session();
-    if (is_in_block) work.transaction = .failed;
+    if (is_in_block) {
+        work.transaction = .failed;
+        // The way back to a savepoint needs it.
+        work.is_read_only = is_read_only;
+    }
     switch (work.request) {
         .extended => server.is_skipping = true,
         .query, .sync => server.send_ready(),

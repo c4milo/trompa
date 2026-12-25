@@ -302,8 +302,8 @@ and V104 were not caught at first, and their tests were then added. Each one is 
 
 ## sim
 
-Run on 2026-12-22, with `zig build test-sim`, and S66 to S74 on 2026-12-24. S69 and S71 to S74 fail in
-`zig build test-connection_test`. Each one was caught.
+Run on 2026-12-22, with `zig build test-sim`, and S66 to S84 on 2026-12-24. S69 and S71 to S74 fail in
+`zig build test-connection_test`, and S84 fails in `zig build test-pool_test`. Each one was caught.
 
 | Id | File | Change | What fails |
 | --- | --- | --- | --- |
@@ -382,6 +382,16 @@ Run on 2026-12-22, with `zig build test-sim`, and S66 to S74 on 2026-12-24. S69 
 | S72 | `server_replication.zig` | two sessions have one slot | "a slot that another session uses is asked for again" |
 | S73 | `server.zig` | the server takes a client with no certificate where it needs one | "a client logs in with its certificate, and the server says why it refuses one" |
 | S74 | `tls_server.zig` | the server says that each client showed a certificate | "a client logs in with its certificate, and the server says why it refuses one" |
+| S75 | `server_savepoint.zig` | a savepoint starts outside a transaction | "the simulated server answers as PostgreSQL does" |
+| S76 | `server_savepoint.zig` | the oldest savepoint of a name counts, and not the newest one | "the simulated server answers as PostgreSQL does" |
+| S77 | `server_savepoint.zig` | a savepoint stays when it is released | "the simulated server answers as PostgreSQL does" |
+| S78 | `server_savepoint.zig` | a savepoint is gone after the way back to it | "the simulated server answers as PostgreSQL does" |
+| S79 | `server_savepoint.zig` | the way back keeps what ran behind the savepoint | "the simulated server answers as PostgreSQL does" |
+| S80 | `server_savepoint.zig` | a transaction that failed stays so after the way back | "the simulated server answers as PostgreSQL does" |
+| S81 | `server_run.zig` | a transaction that failed takes a new savepoint | "the simulated server answers as PostgreSQL does" |
+| S82 | `server_run.zig` | a transaction that failed refuses the way back | "the simulated server answers as PostgreSQL does" |
+| S83 | `server_run.zig` | the savepoints of a transaction stay for the next one | "the simulated server answers as PostgreSQL does" |
+| S84 | `server_run.zig` | a transaction that failed refuses a way back that needs some time | "no cancel hits the way back" |
 
 ## scram
 

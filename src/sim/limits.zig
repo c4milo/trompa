@@ -33,6 +33,9 @@ pub const certificate_bytes_max: usize = 2048;
 pub const handshake_bytes_max: usize = 20_480;
 pub const server_name_bytes_max: usize = 255;
 
+/// The most savepoints of a transaction.
+pub const savepoints_max: usize = 16;
+
 /// The most channels of a session, and the most changes and notices of one transaction.
 pub const channels_max: usize = 16;
 

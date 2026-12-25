@@ -3,8 +3,8 @@
 
     python3 tools/record_conversations.py <directory of initdb and pg_ctl> <directory to write in>
 
-It writes recorded_requests.zig, recorded_copies.zig, recorded_listens.zig and recorded_waits.zig, whose place is
-src/sim/.
+It writes recorded_requests.zig, recorded_savepoints.zig, recorded_copies.zig, recorded_listens.zig and
+recorded_waits.zig, whose place is src/sim/.
 
 Each conversation holds the messages of a client as trompa sends them, and the answers of the server. A
 test gives the client's half to the simulated server and compares the answers. recording_server.py says
@@ -116,6 +116,35 @@ CONVERSATIONS = {
     "a COPY from the client is refused in a query": [query("COPY item FROM STDIN"), copy_fail("no"), query(INSERT + ";COPY item FROM STDIN;" + INSERT_LATER), copy_fail("no")],
     "a COPY to the client": [once("COPY item TO STDOUT") + SYNC, query("COPY item TO STDOUT;" + INSERT)],
     "the server ends the session": [once("SELECT pg_terminate_backend(pg_backend_pid())") + SYNC],
+}
+# A transaction inside another one, as trompa runs it.
+OPEN = once("SAVEPOINT trompa_1")
+CLOSE = once("RELEASE SAVEPOINT trompa_1")
+GO_BACK = query("ROLLBACK TO SAVEPOINT trompa_1;RELEASE SAVEPOINT trompa_1")
+COMMIT = query("COMMIT")
+SAVEPOINTS = {
+    "what ran behind a savepoint commits": [once("BEGIN") + OPEN + once(INSERT) + CLOSE + SYNC, COMMIT],
+    "what ran behind a savepoint is gone after the way back": [once("BEGIN") + OPEN + once(INSERT) + SYNC, GO_BACK, COMMIT],
+    "a statement fails behind a savepoint, and what ran before it commits": [
+        once("BEGIN") + once(INSERT) + SYNC, OPEN + once(INSERT_TWICE) + once(INSERT_LATER) + CLOSE + SYNC, GO_BACK, COMMIT],
+    "a transaction goes on after the way back": [once("BEGIN") + OPEN + once(INSERT_TWICE) + SYNC, GO_BACK, once(INSERT) + SYNC, COMMIT],
+    "a savepoint inside another one": [
+        once("BEGIN") + OPEN + once(INSERT) + SYNC, once("SAVEPOINT trompa_2") + once(INSERT_TWICE) + SYNC,
+        query("ROLLBACK TO SAVEPOINT trompa_2;RELEASE SAVEPOINT trompa_2"), CLOSE + SYNC, COMMIT],
+    "the way back ends the savepoints inside": [
+        once("BEGIN") + OPEN + once("SAVEPOINT trompa_2") + once(INSERT) + SYNC, query("ROLLBACK TO SAVEPOINT trompa_1"),
+        once("RELEASE SAVEPOINT trompa_2") + SYNC, GO_BACK, COMMIT],
+    "the newest savepoint of a name counts": [
+        once("BEGIN") + OPEN + once(INSERT) + OPEN + once(INSERT_TWICE) + SYNC, GO_BACK, CLOSE + SYNC, COMMIT],
+    "a savepoint stays after the way back": [
+        once("BEGIN") + OPEN + once(INSERT_TWICE) + SYNC, query("ROLLBACK TO SAVEPOINT trompa_1"), once(INSERT_TWICE) + SYNC, GO_BACK, COMMIT],
+    "a deferred check that the way back takes away": [once("BEGIN") + once(INSERT) + OPEN + once(INSERT_LATER) + SYNC, GO_BACK, COMMIT],
+    "a transaction that failed takes no savepoint, and releases none": [
+        once("BEGIN") + OPEN + once(INSERT_TWICE) + SYNC, OPEN + SYNC, CLOSE + SYNC, once("ROLLBACK") + SYNC],
+    "a savepoint that is not there": [once("BEGIN") + CLOSE + SYNC, GO_BACK, COMMIT],
+    "a savepoint outside a transaction": [OPEN + SYNC, CLOSE + SYNC, GO_BACK, once(INSERT) + SYNC],
+    "a savepoint is gone when it is released": [once("BEGIN") + OPEN + CLOSE + SYNC, GO_BACK, COMMIT],
+    "a savepoint is gone with its transaction": [once("BEGIN") + OPEN + SYNC, COMMIT, once("BEGIN") + CLOSE + SYNC, query("ROLLBACK")],
 }
 # Each part has the tag of the last message that it brings, because a Flush brings no ReadyForQuery.
 COPY = "COPY item FROM STDIN"
@@ -330,6 +359,7 @@ def main():
             return [zig_conversation(name, wait, [part for part, _ in parts], *converse_by_tags(port, parts, wait)) for name, parts in conversations.items()]
 
         requests = record(CONVERSATIONS, "none")
+        savepoints = record(SAVEPOINTS, "none")
         copies = record_by_tags(COPIES, "none") + record_by_tags(CANCELED_COPIES, "copy_canceled")
         listens = record_by_tags(LISTENS, "none") + record_by_tags(NOTIFIED, "notified")
         waits = record(TIMEOUTS, "timeout", statement_timeout="100") + record(CANCELS, "canceled")
@@ -339,6 +369,7 @@ def main():
         time.sleep(0.3)
         waits += record(STANDBY_CANCELS, "standby_canceled")
         write(os.path.join(directory, "recorded_requests.zig"), server_version(setup), requests)
+        write(os.path.join(directory, "recorded_savepoints.zig"), server_version(setup), savepoints)
         write(os.path.join(directory, "recorded_copies.zig"), server_version(setup), copies)
         write(os.path.join(directory, "recorded_listens.zig"), server_version(setup), listens)
         write(os.path.join(directory, "recorded_waits.zig"), server_version(setup), waits)

@@ -16,6 +16,7 @@ const server_listen = @import("server_listen.zig");
 const server_login = @import("server_login.zig");
 const server_message = @import("server_message.zig");
 const server_replication = @import("server_replication.zig");
+const server_savepoint = @import("server_savepoint.zig");
 const server_statements = @import("server_statements.zig");
 const server_token = @import("server_token.zig");
 const Answer = script_module.Answer;
@@ -76,6 +77,7 @@ pub const Server = struct {
     /// After an error, the server drops each message until a Sync.
     is_skipping: bool = false,
     work: run.Work = .{},
+    savepoints: server_savepoint.Savepoints = .{},
     copy: server_copy.Copy = .{},
     channels: server_listen.Channels = .{},
     stream: server_replication.Stream = .{},
@@ -354,7 +356,7 @@ pub const Server = struct {
 
     /// In a transaction that has failed, the server runs only what ends it.
     pub fn refuses_in_failed(self: *Server, command: *const run.Command) bool {
-        if (self.work.transaction != .failed or command.ends_transaction()) return false;
+        if (self.work.transaction != .failed or command.ends_failure(self.script)) return false;
         run.fail(self, &run.failed_transaction);
         return true;
     }

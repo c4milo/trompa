@@ -11,13 +11,14 @@ const limits = @import("limits.zig");
 const recorded_copies = @import("recorded_copies.zig");
 const recorded_listens = @import("recorded_listens.zig");
 const recorded_requests = @import("recorded_requests.zig");
+const recorded_savepoints = @import("recorded_savepoints.zig");
 const recorded_waits = @import("recorded_waits.zig");
 const script_module = @import("script.zig");
 const Server = @import("server.zig").Server;
 const Stream = @import("stream.zig").Stream;
 const Answer = script_module.Answer;
 
-const conversations = recorded_requests.conversations ++ recorded_copies.conversations ++ recorded_listens.conversations ++ recorded_waits.conversations;
+const conversations = recorded_requests.conversations ++ recorded_savepoints.conversations ++ recorded_copies.conversations ++ recorded_listens.conversations ++ recorded_waits.conversations;
 const minute_ns: u64 = 60_000_000_000;
 const int4_id: u32 = 23;
 const int8_id: u32 = 20;
