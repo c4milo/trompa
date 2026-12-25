@@ -1,6 +1,7 @@
 //! Transactions inside a transaction, on a network that works (docs/design.md §7, "Nested transactions").
 const std = @import("std");
 const testing = std.testing;
+const core = @import("core");
 const pool_module = @import("pool");
 const copy_fixtures = @import("copy_fixtures.zig");
 const fixtures = @import("fixtures.zig");
@@ -83,31 +84,34 @@ test "the rollback of a transaction undoes it alone, whether its statements ran 
     }
 }
 
+fn expect_inner_undone(comptime Failing: type, cause: core.Cause) !void {
+    var bench: Bench = undefined;
+    try bench.start(&fixtures.config);
+    const outer = try bench.begin(second_ns);
+    const before = try bench.submit_in(outer, Insert, .{ .id = 1 }, second_ns);
+    const inner = try bench.begin_in(outer);
+    const failing = try bench.submit_in(inner, Failing, .{ .id = 1 }, second_ns);
+    const beside = try bench.submit_in(inner, InsertNext, .{ .id = 1 }, second_ns);
+    const kept = try bench.commit(inner, second_ns);
+    const behind = try bench.submit_in(outer, InsertThird, .{ .id = 1 }, second_ns);
+    const end = try bench.commit(outer, second_ns);
+    try bench.run_for(0);
+    try bench.expect_finals(&.{
+        .{ .handle = before, .outcome = .in_transaction },
+        .{ .handle = failing, .cause = cause, .outcome = .not_committed },
+        .{ .handle = beside, .cause = .transaction_aborted, .outcome = .not_committed },
+        .{ .handle = kept, .cause = .transaction_aborted, .outcome = .not_committed },
+        .{ .handle = behind, .outcome = .in_transaction },
+        .{ .handle = end, .outcome = .committed },
+    });
+    try bench.expect_committed(&.{ 1, 0, 1 });
+    try testing.expectEqual(1, bench.sessions_started());
+    try bench.finish(0);
+}
+
 test "a statement that fails ends its own transaction, and the one around it goes on" {
-    inline for (.{ InsertTwice, InsertMismatched }, .{ .server, .type_mismatch }) |Failing, cause| {
-        var bench: Bench = undefined;
-        try bench.start(&fixtures.config);
-        const outer = try bench.begin(second_ns);
-        const before = try bench.submit_in(outer, Insert, .{ .id = 1 }, second_ns);
-        const inner = try bench.begin_in(outer);
-        const failing = try bench.submit_in(inner, Failing, .{ .id = 1 }, second_ns);
-        const beside = try bench.submit_in(inner, InsertNext, .{ .id = 1 }, second_ns);
-        const kept = try bench.commit(inner, second_ns);
-        const behind = try bench.submit_in(outer, InsertThird, .{ .id = 1 }, second_ns);
-        const end = try bench.commit(outer, second_ns);
-        try bench.run_for(0);
-        try bench.expect_finals(&.{
-            .{ .handle = before, .outcome = .in_transaction },
-            .{ .handle = failing, .cause = cause, .outcome = .not_committed },
-            .{ .handle = beside, .cause = .transaction_aborted, .outcome = .not_committed },
-            .{ .handle = kept, .cause = .transaction_aborted, .outcome = .not_committed },
-            .{ .handle = behind, .outcome = .in_transaction },
-            .{ .handle = end, .outcome = .committed },
-        });
-        try bench.expect_committed(&.{ 1, 0, 1 });
-        try testing.expectEqual(1, bench.sessions_started());
-        try bench.finish(0);
-    }
+    try expect_inner_undone(InsertTwice, .server);
+    try expect_inner_undone(InsertMismatched, .type_mismatch);
 }
 
 test "after a failure inside, the inner transaction takes nothing more, and its program ends it" {
@@ -357,31 +361,34 @@ fn giver(comptime index: usize) fn (*pool_bench.Record, *pool_module.CopyWriter)
     }.give;
 }
 
+fn expect_copy_inside(comptime copy: usize) !void {
+    var bench: Bench = undefined;
+    try bench.start(&fixtures.config);
+    bench.record.give = giver(copy);
+    const outer = try bench.begin(second_ns);
+    const inner = try bench.begin_in(outer);
+    const options: pool_module.CopyOptions = .{ .deadline_ns = bench.network.now_ns + second_ns, .transaction = inner };
+    const before = try bench.submit_in(inner, Insert, .{ .id = 1 }, second_ns);
+    const load = try copy_fixtures.submit(&bench.pool, copy, &options, bench.network.now_ns);
+    const inner_end = try bench.commit(inner, second_ns);
+    const behind = try bench.submit_in(outer, InsertNext, .{ .id = 1 }, second_ns);
+    const end = try bench.commit(outer, second_ns);
+    try bench.run_for(0);
+    const is_good = copy == plain;
+    try bench.expect_finals(&.{
+        .{ .handle = before, .outcome = .in_transaction },
+        .{ .handle = load, .cause = if (is_good) null else .server, .outcome = if (is_good) .in_transaction else .not_committed },
+        .{ .handle = inner_end, .cause = if (is_good) null else .transaction_aborted, .outcome = if (is_good) .in_transaction else .not_committed },
+        .{ .handle = behind, .outcome = .in_transaction },
+        .{ .handle = end, .outcome = .committed },
+    });
+    try bench.expect_committed(&.{ @intFromBool(is_good), 1 });
+    try bench.finish(0);
+}
+
 test "a COPY runs inside, and one that fails is undone with its transaction" {
-    inline for (.{ plain, at_end }) |copy| {
-        var bench: Bench = undefined;
-        try bench.start(&fixtures.config);
-        bench.record.give = giver(copy);
-        const outer = try bench.begin(second_ns);
-        const inner = try bench.begin_in(outer);
-        const options: pool_module.CopyOptions = .{ .deadline_ns = bench.network.now_ns + second_ns, .transaction = inner };
-        const before = try bench.submit_in(inner, Insert, .{ .id = 1 }, second_ns);
-        const load = try copy_fixtures.submit(&bench.pool, copy, &options, bench.network.now_ns);
-        const inner_end = try bench.commit(inner, second_ns);
-        const behind = try bench.submit_in(outer, InsertNext, .{ .id = 1 }, second_ns);
-        const end = try bench.commit(outer, second_ns);
-        try bench.run_for(0);
-        const is_good = copy == plain;
-        try bench.expect_finals(&.{
-            .{ .handle = before, .outcome = .in_transaction },
-            .{ .handle = load, .cause = if (is_good) null else .server, .outcome = if (is_good) .in_transaction else .not_committed },
-            .{ .handle = inner_end, .cause = if (is_good) null else .transaction_aborted, .outcome = if (is_good) .in_transaction else .not_committed },
-            .{ .handle = behind, .outcome = .in_transaction },
-            .{ .handle = end, .outcome = .committed },
-        });
-        try bench.expect_committed(&.{ @intFromBool(is_good), 1 });
-        try bench.finish(0);
-    }
+    try expect_copy_inside(plain);
+    try expect_copy_inside(at_end);
 }
 
 test "the commit of the outer transaction alone gives a position" {

@@ -205,6 +205,10 @@ pub fn Bench(comptime options: pool_module.Options) type {
 
         /// Makes the pool and its network. No connection starts before `run_for`.
         pub fn init(self: *Self, config: *const pool_module.Config) !void {
+            // A Debug build can give each bench of a function its own place on the stack, those of an `inline for` too. Two of
+            // them are more than macOS gives a program, and there the test only crashes.
+            const stack_bytes = @intFromPtr(self) + @sizeOf(Self) -| @frameAddress();
+            if (stack_bytes > limits.stack_bytes_max) return error.TestHoldsTwoBenches;
             self.record = .{};
             self.log = .{};
             self.counter = .{};

@@ -7,6 +7,10 @@ pub const sessions_max: usize = 20;
 pub const sockets_max: usize = 8;
 pub const operations_max: usize = sockets_max * @import("pool").limits.operations_per_connection_max;
 
+/// The stack from the end of a bench to what the test calls. The largest bench takes 9 MiB, and a program on macOS has a stack
+/// of 16 MiB.
+pub const stack_bytes_max: usize = 12 << 20;
+
 /// The rounds of one test. Each one moves the time, or ends an operation.
 pub const rounds_max: usize = 200_000;
 

@@ -118,6 +118,15 @@ test "a handshake keeps its certificate until it is over" {
     try bench.finish(0);
 }
 
+test "a pool whose output has no space for a certificate does not start" {
+    var trusted: Trusted = undefined;
+    try trusted.load(.good);
+    var small: pool_bench.Bench(fixtures.small) = undefined;
+    const config = configure(&trusted, .for_a_client);
+    try testing.expectError(error.TextsTooLong, small.init(&config));
+    for (&small.pool.internal.identities) |*identity| try expect_wiped(identity);
+}
+
 test "a certificate that cannot work fails before the first connection" {
     var trusted: Trusted = undefined;
     try trusted.load(.good);
@@ -125,11 +134,6 @@ test "a certificate that cannot work fails before the first connection" {
     var config = configure(&trusted, .for_a_client);
     config.client_certificate.?.key = "";
     try testing.expectError(error.InvalidClientCertificate, bench.init(&config));
-    // The output of this pool holds each statement and no certificate.
-    var small: pool_bench.Bench(fixtures.small) = undefined;
-    config = configure(&trusted, .for_a_client);
-    try testing.expectError(error.TextsTooLong, small.init(&config));
-    for (&small.pool.internal.identities) |*identity| try expect_wiped(identity);
     config.auth = .trust;
     config.client_certificate = null;
     try bench.init(&config);

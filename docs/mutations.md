@@ -1150,7 +1150,7 @@ Q444 on 2026-12-25. Each one was caught. Where several tests fail, the table nam
 | Q384 | `client_identity.zig` | new handshakes show the certificate from before | "a new certificate takes the place of one that has expired, and the sessions go on" |
 | Q385 | `pool_connect.zig` | a connection does not remember which certificate it shows | "a handshake keeps its certificate until it is over" |
 | Q386 | `client_identity.zig` | a pool that has closed takes a key | "a new certificate takes the place of one that has expired, and the sessions go on" |
-| Q387 | `pool_state.zig` | an `init` that fails leaves the key in the memory | "a certificate that cannot work fails before the first connection" |
+| Q387 | `pool_state.zig` | an `init` that fails leaves the key in the memory | "a pool whose output has no space for a certificate does not start" |
 | Q388 | `pool_state.zig` | a pool that has closed keeps the key | "each session and each cancel shows the certificate" |
 | Q389 | `pool.zig` | the output of a cancel does not hold the certificate | "each session and each cancel shows the certificate" |
 | Q390 | `config.zig` | a certificate goes with cleartext | "a login with a certificate needs one, and TLS" |
