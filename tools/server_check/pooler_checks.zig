@@ -4,6 +4,7 @@ const std = @import("std");
 const trompa = @import("trompa");
 const client_module = @import("client.zig");
 const loss_checks = @import("loss_checks.zig");
+const nested_checks = @import("nested_checks.zig");
 const request_checks = @import("request_checks.zig");
 const statements = @import("statements.zig");
 const Client = client_module.Client;
@@ -19,7 +20,7 @@ const sleep_seconds: f64 = 60;
 const tries_max: usize = 1000;
 
 pub fn run(client: *Client) !void {
-    for (request_checks.transaction_checks ++ checks) |check| {
+    for (request_checks.transaction_checks ++ nested_checks.transaction_checks ++ checks) |check| {
         check.run(client) catch |err| {
             std.debug.print("{s}: {t}\n", .{ check.name, err });
             return err;

@@ -318,7 +318,7 @@ def check_poolers(server):
     with Pooler(server, "transaction", TRACKED) as pooler:
         results += [pooler.check(part) for part in ("tables", "types", "named_types", "copies", "schema", "polled", "idle")]
     with Pooler(server, "session", TRACKED) as pooler:
-        results += [pooler.check(part) for part in ("tables", "requests", "channels")]
+        results += [pooler.check(part) for part in ("tables", "requests", "nested", "channels")]
     with Pooler(server, "session", CERTIFIED) as pooler:
         results.append(pooler.check("certificates", "pooler"))
     return results
@@ -372,7 +372,7 @@ def check_version(programs):
         try:
             primary.create()
             results = check_starts(primary, version)
-            results += [check(primary, part) for part in ("tables", "types", "named_types", "requests", "copies", "channels", "logs", "schema", "polled", "idle")]
+            results += [check(primary, part) for part in ("tables", "types", "named_types", "requests", "nested", "copies", "channels", "logs", "schema", "polled", "idle")]
             results += check_extensions(primary)
             logins = ("asked_password", "clear_text") + (("bearer",) if version >= OAUTH_VERSION else ())
             results += [check(primary, "login", kind) for kind in logins]

@@ -7,6 +7,7 @@
 //!     server_check named_types
 //!     server_check extensions <hstore|vector>
 //!     server_check requests
+//!     server_check nested
 //!     server_check copies
 //!     server_check channels
 //!     server_check logs
@@ -37,6 +38,7 @@ const listen_checks = @import("listen_checks.zig");
 const log_checks = @import("log_checks.zig");
 const loss_checks = @import("loss_checks.zig");
 const named_type_checks = @import("named_type_checks.zig");
+const nested_checks = @import("nested_checks.zig");
 const polled_checks = @import("polled_checks.zig");
 const pooler_checks = @import("pooler_checks.zig");
 const replica_checks = @import("replica_checks.zig");
@@ -49,7 +51,7 @@ const type_checks = @import("type_checks.zig");
 const client_module = @import("client.zig");
 const Client = client_module.Client;
 
-const Part = enum { start, tables, types, named_types, extensions, requests, copies, channels, logs, schema, polled, login, certificates, socket, idle, settings, refused_settings, pooler, losses, replication, failover, replicas };
+const Part = enum { start, tables, types, named_types, extensions, requests, nested, copies, channels, logs, schema, polled, login, certificates, socket, idle, settings, refused_settings, pooler, losses, replication, failover, replicas };
 const CertificateReader = enum { server, pooler };
 const TlsMode = enum { request, direct, cleartext };
 
@@ -97,6 +99,7 @@ pub fn main(init: std.process.Init) !void {
             try client.close();
         },
         .requests => try check_requests(io, config, &request_checks.checks),
+        .nested => try check_requests(io, config, &nested_checks.checks),
         .copies => try check_requests(io, config, &copy_checks.checks),
         .channels => try check_requests(io, config, &listen_checks.checks),
         .logs => try check_requests(io, config, &log_checks.checks),

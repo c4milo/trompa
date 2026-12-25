@@ -45,7 +45,7 @@ fn insert(client: *Client, id: i64) !trompa.Handle {
     return client.submit(statements.InsertItem, .{ .id = id });
 }
 
-fn expect_item(client: *Client, id: i64, is_there: bool) !void {
+pub fn expect_item(client: *Client, id: i64, is_there: bool) !void {
     try testing.expectEqual(is_there, try client.read(statements.HasItem, .{ .id = id }));
 }
 
@@ -74,11 +74,11 @@ fn deferred_error(client: *Client) !void {
 
 const Isolation = @FieldType(trompa_rotor.BeginOptions, "isolation");
 
-fn begin(client: *Client, isolation: Isolation) !trompa.Transaction {
+pub fn begin(client: *Client, isolation: Isolation) !trompa.Transaction {
     return client.inner.begin(.{ .timeout = client_module.request_timeout, .isolation = isolation });
 }
 
-fn insert_in(client: *Client, transaction: trompa.Transaction, id: i64) !trompa.Handle {
+pub fn insert_in(client: *Client, transaction: trompa.Transaction, id: i64) !trompa.Handle {
     return client.inner.submit_in(transaction, statements.InsertItem, .{ .id = id }, client_module.options);
 }
 
@@ -162,20 +162,23 @@ fn server_timeout(client: *Client) !void {
 }
 
 /// Ends a statement that sleeps, and looks whether each session goes on.
-fn stop(client: *Client, cause: trompa.Cause, timeout: std.Io.Duration) !void {
+fn stop(client: *Client, cause: trompa.Cause) !void {
     const sessions = try client.sessions();
-    try end_sleep(client, cause, timeout);
+    try end_sleep(client, null, cause);
     try testing.expectEqual(sessions, try client.sessions());
 }
 
 /// Cancels a statement that sleeps.
 pub fn cancel_sleep(client: *Client) !void {
-    try end_sleep(client, .canceled, client_module.request_timeout);
+    try end_sleep(client, null, .canceled);
 }
 
-fn end_sleep(client: *Client, cause: trompa.Cause, timeout: std.Io.Duration) !void {
+/// Stops a statement that sleeps, with a cancel or with its deadline, in a transaction or alone.
+pub fn end_sleep(client: *Client, transaction: ?trompa.Transaction, cause: trompa.Cause) !void {
     const begin_ns = client.now_ns();
-    const handle = try client.inner.submit(statements.Sleep, .{ .seconds = sleep_seconds }, .{ .timeout = timeout });
+    const parameters: statements.Sleep.Parameters = .{ .seconds = sleep_seconds };
+    const options: trompa_rotor.RequestOptions = .{ .timeout = if (cause == .deadline) .fromNanoseconds(start_ns) else client_module.request_timeout };
+    const handle = if (transaction) |found| try client.inner.submit_in(found, statements.Sleep, parameters, options) else try client.inner.submit(statements.Sleep, parameters, options);
     if (cause == .canceled) {
         try client.wait(start_ns);
         try testing.expect(client.inner.cancel(handle));
@@ -185,11 +188,11 @@ fn end_sleep(client: *Client, cause: trompa.Cause, timeout: std.Io.Duration) !vo
 }
 
 fn cancel(client: *Client) !void {
-    try stop(client, .canceled, client_module.request_timeout);
+    try stop(client, .canceled);
 }
 
 fn deadline(client: *Client) !void {
-    try stop(client, .deadline, .fromNanoseconds(start_ns));
+    try stop(client, .deadline);
 }
 
 /// Makes each commit wait for a standby that is not there.
