@@ -74,7 +74,7 @@ pub fn add_in(state: *State, innermost: *RequestSlot, slot: *RequestSlot, option
     assert(innermost.phase == .open and slot.request.parts.len == 1);
     const index = use(state, slot, options);
     slot.phase = .queued;
-    if (nested.loss_of(state, innermost)) |cause| {
+    if (nested.share_loss(state, slot, innermost)) |cause| {
         state.end_request(index, cause, .not_committed);
         return @enumFromInt(slot.id);
     }

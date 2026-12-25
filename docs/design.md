@@ -381,7 +381,14 @@ pub const Event = struct {
     },
 };
 pub const Done = struct { outcome: Outcome, rows_affected: u64, warning: ?*const ServerError, span: *const Span, position: ?Position };
-pub const Failure = struct { cause: Cause, outcome: Outcome, server: ?*const ServerError, table: ?[]const u8, span: *const Span };
+pub const Failure = struct {
+    cause: Cause,
+    outcome: Outcome,
+    server: ?*const ServerError,
+    table: ?[]const u8,
+    connect: ?*const ConnectFailure, // §8: why the request found no connection until its deadline
+    span: *const Span,
+};
 pub const Outcome = enum { committed, not_committed, in_transaction, unknown };
 pub const Cause = enum {
     server,              // `server` holds its error
@@ -1254,6 +1261,13 @@ When the deadline passes, or the program cancels:
 
 Rules:
 
+- **A request that found no connection says why.** It fails with `deadline`, and `Failure.connect` has the last connection
+  that did not start: the endpoint, the cause, the server's error and the TLS alert. For a request to a replica, that is a
+  connection to a replica. The exception is a request that the primary can also answer, when the primary does not work
+  either and has failed. `Failure.connect` is null when a connection started after the one that failed, when none has
+  failed yet, and for a statement whose transaction had a connection. So a deadline should be later than `connect_ns`,
+  which is 5 seconds. The pool reads the reason when the program takes the event. `Status.last_failure` has it before the
+  deadline.
 - **A cancel never hits the next query.** The connection takes no new request until its own
   `ReadyForQuery` has come and the cancel's connection has ended. PostgreSQL's source sends the signal
   before that process ends. A proxy that ends the cancel's connection earlier breaks this rule.
@@ -1787,7 +1801,7 @@ measured, unless the reason says otherwise.
 | `own_tokens_max` | 4,096 | the tokens of the program's own requests, beside polled queries; the first page of the memory has no query |
 | `schema_table_bytes_max` | 58 | the name of the table of versions; its key has 5 bytes more, and a name of PostgreSQL has 63 |
 
-**Memory at the defaults, measured.** `Pool(.{})` takes 2,143,328 bytes, which is 2.04 MiB:
+**Memory at the defaults, measured.** `Pool(.{})` takes 2,148,288 bytes, which is 2.05 MiB:
 
 | Part | Bytes for each | Count | Bytes |
 | --- | --- | --- | --- |
@@ -1795,12 +1809,13 @@ measured, unless the reason says otherwise.
 | A connection's output, and the gap behind it | 32,960 | 8 | 263,680 |
 | A connection's state, with 24,352 for its TLS session | 41,824 | 9 | 376,416 |
 | The memory of a handshake | 40,960 | 3 | 122,880 |
-| A request, its parameters and the gap behind them | 9,768 | 64 | 625,152 |
+| A request, its parameters and the gap behind them | 9,776 | 64 | 625,664 |
 | An entry of the log | 336 | 64 | 21,504 |
 | The input and the output of the connection for a cancel | 30,302 | 1 | 30,302 |
 | The password or the token | 8,192 | 1 | 8,192 |
 | A certificate of the client and its key | 10,688 | 2 | 21,376 |
-| The rest of the pool | | | 16,378 |
+| Why the last request found no connection | 4,456 | 1 | 4,456 |
+| The rest of the pool | | | 16,370 |
 
 A connection to a replica takes 156,928 bytes more. For their handshakes, the pool has the memory of up to `handshakes` more logins. The
 connection of a replication takes 197,952 bytes more, with the memory for its handshake. The shared buffers of a driver take
@@ -2042,6 +2057,8 @@ Each step ends when its gate passes. `zig build test` runs the lint first in eve
     server. Then the connection, the pool and the client. Gate: the every-byte test, sapo's proofs, random programs from
     10,000 seeds with a ledger that knows what each transaction keeps, and the checks on PostgreSQL 15 to 19. Done on
     2026-12-24.
+25. **The reason in a failure**, for 0.5.0: `Failure.connect` (§8). Gate: a request, a transaction and a read from a replica
+    that find no connection say why, and a real server that refuses a certificate gives its message. Done on 2026-12-25.
 
 Steps 1 to 5 and 8 and 9 let another program start against a server without TLS on a development
 machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any other use.
@@ -2208,6 +2225,11 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
     event would say so.
 67. **The end of an inner transaction has an event.** It could end in silence, because nothing is committed yet. But the
     program must know whether the inner part is kept before it can say so to its caller.
+68. **A request waits also when the server refuses the login, and its failure has the reason.** It could fail at the first
+    refusal. But a program that comes back from a new password, a restart or a full server would then lose the requests that
+    can still run. The pool also does not know which refusal is for good. A cause of its own in place of `deadline` would
+    say less: the request did pass its deadline. A copy of the reason in each request, made at the deadline, needs 4 KB for
+    each. So the pool has one copy, which it makes when the program takes the event.
 
 ## 16. The owner's rulings
 

@@ -19,6 +19,9 @@ pub const second_ns = fixtures.second_ns;
 /// What one request came to.
 pub const Final = struct { handle: Handle, cause: ?core.Cause = null, outcome: core.Outcome };
 
+/// Why a request found no connection: which endpoint failed last, and how.
+pub const NoConnection = struct { endpoint: u8 = 0, cause: pool_module.ConnectCause, code: ?core.SqlState = null };
+
 /// What a program got from its pool since the last look.
 pub const Record = struct {
     finals: [limits.program_requests_max]Final = undefined,
@@ -53,6 +56,8 @@ pub const Record = struct {
     replicating_count: usize = 0,
     /// What ended the last request that failed.
     failure_code: ?core.SqlState = null,
+    /// Why each request in `finals` found no connection.
+    no_connection: [limits.program_requests_max]?NoConnection = undefined,
     table: [limits.table_name_bytes_max]u8 = undefined,
     table_len: usize = 0,
 
@@ -100,6 +105,7 @@ pub const Record = struct {
                 return self.keep_news(event, try fixtures.place_of(notification.payload));
             },
             .done => |*done| {
+                self.no_connection[self.finals_count] = null;
                 final.* = .{ .handle = event.handle, .outcome = done.outcome };
                 self.rows_affected = done.rows_affected;
                 self.position = done.position;
@@ -153,6 +159,10 @@ pub const Record = struct {
 
     fn keep_failure(self: *Record, failed: *const pool_module.Failure) void {
         self.failure_code = if (failed.server) |server| server.sqlstate else null;
+        self.no_connection[self.finals_count] = if (failed.connect) |connect|
+            .{ .endpoint = connect.endpoint, .cause = connect.cause, .code = if (connect.server) |server| server.sqlstate else null }
+        else
+            null;
         const table = failed.table orelse "";
         self.table_len = table.len;
         @memcpy(self.table[0..table.len], table);

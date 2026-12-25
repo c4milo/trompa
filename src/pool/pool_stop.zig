@@ -4,6 +4,7 @@ const core = @import("core");
 const connect = @import("pool_connect.zig");
 const listen = @import("pool_listen.zig");
 const nested = @import("pool_nested.zig");
+const replica = @import("pool_replica.zig");
 const replicate = @import("pool_replicate.zig");
 const request_slot = @import("request_slot.zig");
 const submit = @import("pool_submit.zig");
@@ -55,6 +56,7 @@ fn is_timed(slot: *const RequestSlot) bool {
 /// Ends a request. When a connection has it, the server ends it, or the connection closes.
 pub fn stop_request(state: *State, index: Index, cause: core.Cause) void {
     const slot = &state.memory.requests[index];
+    slot.lacked_server = replica.lacked_server(state, slot);
     switch (slot.phase) {
         .free, .ended => unreachable,
         // A request that has its stop waits for the server's answer, or for its UNLISTEN.
@@ -107,6 +109,7 @@ pub fn end_waiting(state: *State, transaction: *RequestSlot, cause: core.Cause) 
         const slot = &state.memory.requests[index];
         next = slot.next;
         if (slot == transaction or !nested.is_inside(state, slot.level, transaction)) continue;
+        slot.lacked_server = replica.lacked_server(state, slot);
         leave_queue(state, slot);
         // What a rollback asks for is so.
         const is_rollback = slot.is_nested() and !slot.transaction.is_kept;

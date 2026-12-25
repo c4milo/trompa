@@ -37,7 +37,16 @@ fn print_user() !void {
     while (try client.wait()) |event| switch (event.kind) {
         .rows => |rows| while (try rows.next(ReadUser)) |row| std.debug.print("{s}\n", .{row.email}),
         .done => {},
-        .failed => |failure| std.debug.print("failed: {t}\n", .{failure.cause}),
+        .failed => |failure| report(&failure),
         else => unreachable,
     };
+}
+
+/// The server can refuse the certificate. The client then tries again, and the request waits until its deadline.
+fn report(failure: *const trompa.Failure) void {
+    std.debug.print("failed: {t}\n", .{failure.cause});
+    const connect = failure.connect orelse return;
+    std.debug.print("no connection: {t}\n", .{connect.cause});
+    if (connect.server) |server| std.debug.print("{s}\n", .{server.message});
+    if (connect.tls) |tls| std.debug.print("{t}\n", .{tls.alert});
 }

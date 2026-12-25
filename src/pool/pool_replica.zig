@@ -4,6 +4,8 @@ const connect = @import("pool_connect.zig");
 const connection_slot = @import("connection_slot.zig");
 const replica_choice = @import("replica_choice.zig");
 const ConnectionSlot = connection_slot.ConnectionSlot;
+const RequestSlot = @import("request_slot.zig").RequestSlot;
+const ServerRole = @import("event.zig").ServerRole;
 const State = @import("pool_state.zig").State;
 
 /// Starts the connections to replicas that the pool lacks.
@@ -54,6 +56,15 @@ pub fn use_primary(state: *State) void {
         state.memory.requests[index].use_primary();
         state.queue.push(state.memory.requests, index);
     }
+}
+
+/// The kind of server whose connections the request lacks, or the outermost transaction that it waits in. Null when it has a
+/// connection. A request that takes the first of both lacks the primary, unless that one has not failed.
+pub fn lacked_server(state: *const State, slot: *const RequestSlot) ?ServerRole {
+    const waiting = if (slot.waits_in) |owner| &state.memory.requests[owner] else slot;
+    if (!waiting.is_in_queue()) return null;
+    if (waiting.server == .primary or state.config.without_replica == .wait or has_primary(state)) return waiting.server;
+    return if (state.last_failures.getPtrConst(.primary).found == null) .replica else .primary;
 }
 
 /// Whether a replica works, or one can still turn out to work.

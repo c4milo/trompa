@@ -24,17 +24,19 @@ const event_module = @import("event.zig");
 const limits = @import("limits.zig");
 const log_module = @import("log.zig");
 const pool_log = @import("pool_log.zig");
-const LastFailure = @import("pool_status.zig").LastFailure;
+const pool_status = @import("pool_status.zig");
 const replica = @import("pool_replica.zig");
 const replicate = @import("pool_replicate.zig");
 const request_slot = @import("request_slot.zig");
 const stop = @import("pool_stop.zig");
 const work = @import("pool_work.zig");
 const Config = config_module.Config;
+const ConnectFailure = pool_status.ConnectFailure;
 const ConnectionSlot = connection_slot.ConnectionSlot;
 const Role = connection_slot.Role;
 const Event = event_module.Event;
 const Index = request_slot.Index;
+const LastFailure = pool_status.LastFailure;
 const List = request_slot.List;
 const Now = event_module.Now;
 const Operation = connection_slot.Operation;
@@ -63,6 +65,8 @@ pub const Memory = struct {
     is_handshake_used: []bool,
     requests: []RequestSlot,
     log_entries: []log_module.LogEntry,
+    /// What `Failure.connect` of the last event points to.
+    lent_failure: *pool_status.LentFailure,
     credential: []u8,
     identities: []tls.Identity,
 };
@@ -327,7 +331,7 @@ pub const State = struct {
             return .{ .handle = .none, .token = 0, .kind = .credential_wanted };
         }
         while (self.connections.unread.first()) |index| self.read(index);
-        const first = self.connections.stashed.first() orelse return self.take_ended();
+        const first = self.connections.stashed.first() orelse return if (self.ended.is_empty()) null else self.take_ended();
         const stash = &self.connections.get(first).stash.?;
         if (self.ended.first) |index| if (self.memory.requests[index].end.order < stash.order) return self.take_ended();
         self.connections.stashed.pop();
@@ -346,10 +350,11 @@ pub const State = struct {
         self.connections.unread.remove(index);
     }
 
-    fn take_ended(self: *State) ?Event {
-        const index = self.ended.pop(self.memory.requests) orelse return null;
+    fn take_ended(self: *State) Event {
+        const index = self.ended.pop(self.memory.requests).?;
         self.taken = .{ .request = index };
-        return event_of(&self.memory.requests[index]);
+        const slot = &self.memory.requests[index];
+        return event_of(slot, pool_status.explain(self, slot));
     }
 
     /// The place of a new event among all of them.
@@ -407,10 +412,10 @@ pub const State = struct {
     }
 
     /// The final event of a request that ended without the word of a connection.
-    fn event_of(slot: *const RequestSlot) Event {
+    fn event_of(slot: *const RequestSlot, connect_failure: ?*const ConnectFailure) Event {
         const end = &slot.end;
         return .{ .handle = @enumFromInt(slot.id), .token = slot.token, .kind = if (end.cause) |cause|
-            .{ .failed = .{ .cause = cause, .outcome = end.outcome, .server = null, .span = &slot.span } }
+            .{ .failed = .{ .cause = cause, .outcome = end.outcome, .server = null, .connect = connect_failure, .span = &slot.span } }
         else
             .{ .done = .{ .outcome = end.outcome, .rows_affected = 0, .warning = null, .span = &slot.span } } };
     }

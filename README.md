@@ -172,7 +172,7 @@ that no other user can write to, because nothing else proves which program liste
 seconds:
 
 ```zig
-_ = try client.submit(UsersSince, .{ .since = since }, .{ .timeout = .fromSeconds(5) });
+_ = try client.submit(UsersSince, .{ .since = since }, .{ .timeout = .fromSeconds(10) });
 ```
 
 **Wait for the events.** A request gives zero or more `rows` events, and then exactly one `done` or `failed`. `wait`
@@ -187,6 +187,8 @@ while (try client.wait()) |event| switch (event.kind) {
     .done => |done| std.debug.print("{d} users\n", .{done.rows_affected}),
     .failed => |failure| {
         std.debug.print("failed: {t}, {t}\n", .{ failure.cause, failure.outcome });
+        // A request waits for a connection until its deadline. When it found none, this says why.
+        if (failure.connect) |connect| std.debug.print("no connection: {t}\n", .{connect.cause});
     },
 };
 try client.finish();
@@ -473,8 +475,8 @@ takes microseconds. An RSA key takes about 70 ms with 2,048 bits, and half a sec
 
 - **The key has no passphrase.** Its file begins with `BEGIN PRIVATE KEY` or `BEGIN EC PRIVATE KEY`. When yours begins
   with `BEGIN RSA PRIVATE KEY`, convert it: `openssl pkcs8 -topk8 -nocrypt -in old.key -out new.key`.
-- **When the server refuses your certificate,** `client.status().last_failure` has the reason, such as
-  `certificate_expired`.
+- **When the server refuses your certificate,** the client tries again, and your requests wait until their deadline.
+  `failure.connect` then has the reason, such as `certificate_expired`. `client.status().last_failure` has it at once.
 
 [certificate_login.zig](examples/certificate_login.zig) is a whole program.
 

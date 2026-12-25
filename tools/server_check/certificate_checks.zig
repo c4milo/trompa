@@ -14,6 +14,9 @@ const by_certificate = "by_certificate";
 /// The certificates have this common name, as `clientcert=verify-full` asks.
 const by_both = "db.test";
 
+/// How long a request waits for a server that refuses each login.
+const refused_wait: std.Io.Duration = .fromMilliseconds(100);
+
 const path_bytes_max = 512;
 const file_bytes_max = 32_768;
 var certificates_text: [file_bytes_max]u8 = undefined;
@@ -83,10 +86,13 @@ pub const Checks = struct {
         try testing.expectEqual(is_shown, try self.client.read(statements.ShownCertificate, .{}));
     }
 
+    /// A request that waits for a connection says why the server gives none.
     fn expect_refusal(self: *Checks, user: []const u8, auth: trompa.Auth, name: ?[]const u8, refusal: Refusal) !void {
         errdefer std.debug.print("{s} with {s}\n", .{ user, name orelse "nothing" });
         try self.open(user, auth, name);
-        const failure = try self.client.connect_failure();
+        _ = try self.client.connect_failure();
+        const handle = try self.client.inner.submit(statements.ShownCertificate, .{}, .{ .timeout = refused_wait });
+        const failure = (try self.client.expect_failure(handle, .deadline, .not_committed)).connect.?;
         errdefer std.debug.print("{any}\n", .{failure});
         switch (refusal) {
             .alert => |alert| {

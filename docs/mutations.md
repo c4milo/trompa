@@ -760,8 +760,8 @@ test-pool_test`, and so do N80, N81, N87 and N102.
 
 ## pool
 
-Run on 2026-12-23, with `zig build test-pool` and `zig build test-pool_test`, and Q323 to Q432 on 2026-12-24. Each one
-was caught. Where several tests fail, the table names one.
+Run on 2026-12-23, with `zig build test-pool` and `zig build test-pool_test`, Q323 to Q432 on 2026-12-24, and Q433 to
+Q444 on 2026-12-25. Each one was caught. Where several tests fail, the table names one.
 
 | Id | File | Change | The test that fails |
 | --- | --- | --- | --- |
@@ -1196,6 +1196,18 @@ was caught. Where several tests fail, the table names one.
 | Q430 | `pool_stop.zig` | the pool forgets a deadline that it sets while it looks at the others | "a way back does not wait for ever for a cancel that nobody answers" |
 | Q431 | `pool_stop.zig` | the pool does not wake up for the time limit of a transaction that was stopped | "a way back does not wait for ever for a cancel that nobody answers" |
 | Q432 | `pool_work.zig` | a transaction whose RELEASE did not run never goes back | "a statement that fails ends its own transaction, and the one around it goes on" |
+| Q433 | `pool_stop.zig` | a request that finds no connection does not say why | "a request that found no connection says why the last one did not start" |
+| Q434 | `pool_stop.zig` | a statement does not say why its transaction found no connection | "a request that found no connection says why the last one did not start" |
+| Q435 | `pool_replica.zig` | a statement that waits for the one before it blames a connection | "a statement behind another one on its connection says nothing of the connections that fail" |
+| Q436 | `pool_status.zig` | a request that the program cancels blames a connection | "a request that found no connection says why the last one did not start" |
+| Q437 | `pool_replica.zig` | a request that the primary could answer names a replica | "a request for a replica names the kind of server that it waited for" |
+| Q438 | `pool_replica.zig` | a request that waits for a replica names the primary | "a request for a replica names the kind of server that it waited for" |
+| Q439 | `pool_connect.zig` | a server whose transactions only read is a primary | "a request for a replica names the kind of server that it waited for" |
+| Q440 | `pool_replica.zig` | a request for a replica says nothing while the primary has not failed | "a request for a replica says why the others do not work, though the primary has not failed" |
+| Q441 | `pool_status.zig` | a later failure changes the reason that the program holds | "the reason stays as it is while the program holds it" |
+| Q442 | `pool_nested.zig` | a statement of a transaction that is over does not say why that one found no connection | "a request that found no connection says why the last one did not start" |
+| Q443 | `pool_replica.zig` | a request that waits for the last replica blames another connection of the primary | "a request for a replica says why the others do not work, though the primary has not failed" |
+| Q444 | `pool_replica.zig` | a statement of a transaction for a replica names the primary | "a request for a replica names the kind of server that it waited for" |
 
 ## io
 

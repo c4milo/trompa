@@ -60,11 +60,14 @@ pub fn is_inside(state: *const State, index: Index, around: *RequestSlot) bool {
     return ancestor_of(state, slot, around.transaction.depth) == around;
 }
 
-/// Why no statement of the transaction can run, or null.
-pub fn loss_of(state: *const State, slot: *const RequestSlot) ?core.Cause {
-    var found = slot;
+/// Why the slot cannot run in the transaction, or null. It lacks the same server as the transaction.
+pub fn share_loss(state: *const State, slot: *RequestSlot, transaction: *const RequestSlot) ?core.Cause {
+    var found = transaction;
     for (0..depths) |_| {
-        if (found.transaction.loss) |cause| return cause;
+        if (found.transaction.loss) |cause| {
+            slot.lacked_server = found.lacked_server;
+            return cause;
+        }
         if (found.transaction.is_spoiled) return .transaction_aborted;
         found = &state.memory.requests[found.transaction.parent orelse return null];
     }
@@ -114,7 +117,7 @@ pub fn end(state: *State, slot: *RequestSlot, kind: submit.TransactionEnd) void 
         slot.parts[0] = .{ .statement = .{ .dynamic = .{ .sql = releases[slot.transaction.depth], .type_ids = &.{} } } };
         submit.set_statements(slot, 1);
     }
-    if (loss_of(state, parent)) |cause| return state.end_request(index, if (kind == .commit) cause else null, .not_committed);
+    if (share_loss(state, slot, parent)) |cause| return state.end_request(index, if (kind == .commit) cause else null, .not_committed);
     if (!slot.transaction.is_begun and !has_waiting(state, root, slot)) {
         end_unheard(state, slot);
         return stop.settle(state, root);

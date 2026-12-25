@@ -226,6 +226,13 @@ pub const replicated: pool.Options = .{
     .handshakes = 1,
 };
 
+/// The same with another connection to the primary, so that one can fail while the other works.
+pub const two_primaries: pool.Options = options: {
+    var options = replicated;
+    options.connections = 2;
+    break :options options;
+};
+
 /// More connections than handshakes, so they take turns.
 pub const wide: pool.Options = .{
     .statements = statements,

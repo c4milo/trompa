@@ -26,7 +26,7 @@ pub fn main(init: std.process.Init) !void {
 
     const now_seconds = std.Io.Clock.real.now(init.io).toSeconds();
     const since: trompa.Timestamp = try .from_unix_seconds(now_seconds - seconds_per_day);
-    _ = try client.submit(UsersSince, .{ .since = since }, .{ .timeout = .fromSeconds(5) });
+    _ = try client.submit(UsersSince, .{ .since = since }, .{ .timeout = .fromSeconds(10) });
 
     while (try client.wait()) |event| switch (event.kind) {
         // `row.email` points into the client's memory, and is valid until the next `wait`.
@@ -36,8 +36,8 @@ pub fn main(init: std.process.Init) !void {
         .done => |done| std.debug.print("{d} users\n", .{done.rows_affected}),
         .failed => |failure| {
             std.debug.print("failed: {t}, {t}\n", .{ failure.cause, failure.outcome });
-            // A request that found no connection says `deadline`. This says why there was none.
-            if (client.status().last_failure) |connect| std.debug.print("no connection: {t}\n", .{connect.cause});
+            // A request waits for a connection until its deadline. When it found none, this says why.
+            if (failure.connect) |connect| std.debug.print("no connection: {t}\n", .{connect.cause});
         },
         // The other events are those of a COPY and of a channel.
         else => unreachable,

@@ -111,6 +111,7 @@ pub fn Pool(comptime options: Options) type {
             links: [options.replicated.len]connection.TableLink,
             replicated_columns: [options_module.replicated_columns(options)]u16,
             log_entries: [options.log_entries]LogEntry,
+            lent_failure: pool_status.LentFailure,
             credential: [@max(options.token_bytes, scram.limits.password_bytes_max)]u8,
             identities: [limits.identities_max]tls.Identity,
         },
@@ -149,6 +150,7 @@ pub fn Pool(comptime options: Options) type {
                 .is_handshake_used = &self.internal.is_handshake_used,
                 .requests = &self.internal.requests,
                 .log_entries = &self.internal.log_entries,
+                .lent_failure = &self.internal.lent_failure,
                 .credential = &self.internal.credential,
                 .identities = &self.internal.identities,
             }, &self.internal.connections, config, crypto);

@@ -1,6 +1,7 @@
 //! What a program gives a pool and gets from it (docs/design.md §4).
 const connection = @import("connection");
 const core = @import("core");
+const ConnectFailure = @import("pool_status.zig").ConnectFailure;
 const Rows = @import("rows.zig").Rows;
 const Position = core.Position;
 const ServerError = connection.ServerError;
@@ -181,6 +182,10 @@ pub const Failure = struct {
     server: ?*const ServerError,
     /// The table that ended a replication, with its schema: one that the program did not list, or one of another form.
     table: ?[]const u8 = null,
+    /// Why the pool had no connection for the request, when it waited for one until its deadline: the last connection that did
+    /// not start, as the pool knows it when the program takes the event. Null when another one started after that, and when
+    /// none has failed yet.
+    connect: ?*const ConnectFailure = null,
     span: *const Span,
 };
 

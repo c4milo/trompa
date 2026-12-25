@@ -58,6 +58,8 @@ pub const RequestSlot = struct {
     level: Index = undefined,
     /// Why the pool ends the request before its time.
     stop: ?core.Cause = null,
+    /// The kind of server whose connections it lacked when the pool stopped it. Null when it had a connection.
+    lacked_server: ?event.ServerRole = null,
     /// Whether rows came after that. The program does not get them, so the request cannot end well.
     has_lost_rows: bool = false,
     end: End = undefined,

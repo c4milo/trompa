@@ -4,6 +4,7 @@ const tls = @import("tls");
 const connection_slot = @import("connection_slot.zig");
 const replicate = @import("pool_replicate.zig");
 const ConnectionSlot = connection_slot.ConnectionSlot;
+const RequestSlot = @import("request_slot.zig").RequestSlot;
 const State = @import("pool_state.zig").State;
 
 /// The last connection that did not start.
@@ -65,6 +66,27 @@ pub const LastFailure = struct {
         };
     }
 };
+
+/// A copy for the program, which a connection that fails later does not change.
+pub const LentFailure = struct {
+    last: LastFailure,
+    failure: ConnectFailure,
+
+    fn lend(self: *LentFailure, last: *const LastFailure) ?*const ConnectFailure {
+        self.last = last.*;
+        self.failure = self.last.view() orelse return null;
+        return &self.failure;
+    }
+};
+
+/// Why a request that has ended found no connection until its deadline, or null.
+pub fn explain(state: *State, slot: *const RequestSlot) ?*const ConnectFailure {
+    if (slot.end.cause != .deadline) return null;
+    return state.memory.lent_failure.lend(switch (slot.lacked_server orelse return null) {
+        .primary => state.last_failures.getPtrConst(.primary),
+        .replica => state.last_failures.getPtrConst(.replica),
+    });
+}
 
 pub fn status(state: *const State) Status {
     var found: Status = .{
