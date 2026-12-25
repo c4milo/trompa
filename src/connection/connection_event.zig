@@ -83,6 +83,8 @@ pub const Ended = struct {
     request: *const request_module.Request,
     /// The part that the cause is about. A bundle has no other end for it, nor for those behind it.
     part: u8,
+    /// How many of BEGIN and of the savepoints before the first statement did not run. The first of them is what failed.
+    begins_left: u8,
     /// Null when the request did what it was for.
     cause: ?core.Cause,
     outcome: core.Outcome,

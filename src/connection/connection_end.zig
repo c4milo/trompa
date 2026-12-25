@@ -19,6 +19,7 @@ pub fn pop(self: *Connection, end: *const progress.End) Ended {
     const ended: Ended = .{
         .request = self.queue[0].request,
         .part = end.part,
+        .begins_left = end.begins_left,
         .cause = if (lacks_commit) end.cause orelse .transaction_aborted else end.cause,
         .outcome = if (lacks_commit) .not_committed else end.outcome,
         .rows = end.rows,

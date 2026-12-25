@@ -36,6 +36,8 @@ pub const WriteCursor = struct {
         end,
     },
     part: u8 = 0,
+    /// How many of BEGIN and of the savepoints are written.
+    begun: u8 = 0,
     unprepared: Parts,
     /// Whether a commit must roll back, because a statement of its transaction did not run.
     rolls_back: bool = false,
@@ -45,14 +47,13 @@ pub const WriteCursor = struct {
 
     pub fn init(request: *const Request, unprepared: Parts, rolls_back: bool) WriteCursor {
         assert(!rolls_back or request.kind == .commit);
-        const after_begin = first_after_begin(request, unprepared);
-        return .{ .next = if (request.begin != null) .begin else after_begin, .unprepared = unprepared, .rolls_back = rolls_back };
+        return .{ .next = if (request.begin_count() > 0) .begin else after_begins(request, unprepared), .unprepared = unprepared, .rolls_back = rolls_back };
     }
 
-    fn first_after_begin(request: *const Request, unprepared: Parts) @FieldType(WriteCursor, "next") {
+    fn after_begins(request: *const Request, unprepared: Parts) @FieldType(WriteCursor, "next") {
         return switch (request.kind) {
             .statements => if (request.copy() != null) .check else if (unprepared.count() > 0) .describe else .run,
-            .script, .commit, .rollback => .query,
+            .script, .commit, .rollback, .rollback_to => .query,
             .probe => .sync,
         };
     }
@@ -61,12 +62,13 @@ pub const WriteCursor = struct {
     /// it fails, the output has no room for the next message, and a later call goes on from there.
     /// `is_sync_safe` says that the server drops no Sync of a COPY any more.
     pub fn write(self: *WriteCursor, writer: *Writer, request: *const Request, statements: []const value.Description, is_sync_safe: bool) Error!void {
-        // Each pass writes a statement at least, or BEGIN, or a Sync, or it is the last.
+        // Each pass writes a statement at least, or BEGIN, or a savepoint, or a Sync, or it is the last.
         for (0..limits.write_steps_max) |_| {
             switch (self.next) {
                 .begin => {
-                    try write_begin(writer, request.begin.?);
-                    self.next = first_after_begin(request, self.unprepared);
+                    try write_begin(writer, request.begin_at(self.begun));
+                    self.begun += 1;
+                    if (self.begun == request.begin_count()) self.next = after_begins(request, self.unprepared);
                 },
                 .describe => try self.write_next_description(writer, request, statements),
                 .sync_describe => {
@@ -228,7 +230,7 @@ fn write_bind(writer: *Writer, statement: []const u8, parameters: *const request
 
 fn write_query(writer: *Writer, request: *const Request, rolls_back: bool) Error!void {
     const sql = switch (request.kind) {
-        .script => request.script,
+        .script, .rollback_to => request.script,
         .commit => if (rolls_back) "ROLLBACK" else "COMMIT",
         .rollback => "ROLLBACK",
         .statements, .probe => unreachable,
@@ -262,6 +264,7 @@ const int8_id: u32 = 20;
 const tested: Request = .{
     .kind = .statements,
     .begin = "BEGIN",
+    .savepoints = &.{ "SAVEPOINT trompa_1", "SAVEPOINT trompa_2" },
     .is_in_transaction = true,
     .parts = &.{
         .{ .statement = .{ .declared = 0 } },
@@ -297,8 +300,9 @@ test "a request is the same however little the output holds, and the server desc
         tags[count] = expected[at];
         at += 1 + std.mem.readInt(u32, expected[at + 1 ..][0..4], .big);
     }
-    // BEGIN, then the statements that are not prepared, with the types that the second one names, then each statement.
-    try testing.expectEqualStrings("PBE" ++ "CPD" ++ "PDCPD" ++ "S" ++ "BE" ++ "BE" ++ "BE" ++ "PDBE" ++ "S", tags[0..count]);
+    // BEGIN and the savepoints, then the statements that are not prepared, with the types that the second one names,
+    // then each statement.
+    try testing.expectEqualStrings("PBE" ** 3 ++ "CPD" ++ "PDCPD" ++ "S" ++ "BE" ++ "BE" ++ "BE" ++ "PDBE" ++ "S", tags[0..count]);
     // The longest step is the statement that names a type.
     const longest = 77;
     for (longest..expected.len) |size| {

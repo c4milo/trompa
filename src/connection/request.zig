@@ -12,8 +12,16 @@ pub const Kind = enum {
     script,
     commit,
     rollback,
+    /// The way back to a savepoint, which goes away then. `script` has the text. The transaction goes on, also when a
+    /// statement behind the savepoint failed.
+    rollback_to,
     /// A Sync alone. The answer shows that the server still works.
     probe,
+
+    /// Whether it ends a transaction, or one inside a transaction. Such a request is always in one.
+    pub fn ends_transaction(self: Kind) bool {
+        return self == .commit or self == .rollback or self == .rollback_to;
+    }
 };
 
 /// The values of the parameters, each with its length before it.
@@ -42,16 +50,29 @@ pub const Request = struct {
     kind: Kind,
     /// The BEGIN that goes out before the first statement, with its options.
     begin: ?[]const u8 = null,
+    /// The SAVEPOINT of each transaction that starts inside the open one. They go out behind BEGIN.
+    savepoints: []const []const u8 = &.{},
     is_in_transaction: bool = false,
     /// Whether each part has an end of its own. The parts share one Sync all the same, so the server runs none
-    /// after one that fails, nor after a BEGIN that fails.
+    /// after one that fails, nor after a BEGIN or a SAVEPOINT that fails.
     is_bundle: bool = false,
     /// Whether it only asks how far the server is in its log. It can go out together with the request before it or behind
     /// it, and each has a transaction of its own.
     reads_position: bool = false,
     parts: []const Part = &.{},
-    /// The text of a script. It holds no zero byte.
+    /// The text of a script, or of the way back to a savepoint. It holds no zero byte.
     script: []const u8 = "",
+
+    /// How many commands go out before the first statement.
+    pub fn begin_count(self: *const Request) u8 {
+        return @intCast(@intFromBool(self.begin != null) + self.savepoints.len);
+    }
+
+    /// The command at `index` of those: BEGIN, and then each SAVEPOINT.
+    pub fn begin_at(self: *const Request, index: usize) []const u8 {
+        const begin = self.begin orelse return self.savepoints[index];
+        return if (index == 0) begin else self.savepoints[index - 1];
+    }
 
     /// The COPY that the request is, or null.
     pub fn copy(self: *const Request) ?*const Part.Copy {
@@ -63,10 +84,18 @@ pub const Request = struct {
     pub fn check(self: *const Request) void {
         assert(self.parts.len <= limits.batch_statements_max);
         assert((self.kind == .statements) == (self.parts.len > 0));
-        assert(!self.is_bundle or (self.is_in_transaction and self.kind == .statements));
-        assert(self.begin == null or (self.is_in_transaction and self.kind == .statements));
-        assert(!self.is_bundle or self.copy() == null);
         assert(!self.reads_position or (self.kind == .statements and !self.is_in_transaction and self.copy() == null));
-        assert(self.is_in_transaction == (self.kind == .commit or self.kind == .rollback) or self.kind == .statements);
+        if (self.kind == .statements) {
+            assert(self.script.len == 0);
+        } else {
+            assert(self.is_in_transaction == self.kind.ends_transaction());
+            assert((self.script.len > 0) == (self.kind == .rollback_to) or self.kind == .script);
+        }
+        if (self.kind == .statements and self.is_in_transaction) {
+            assert(!self.is_bundle or self.copy() == null);
+            assert(self.savepoints.len <= limits.savepoints_max);
+        } else {
+            assert(!self.is_bundle and self.begin == null and self.savepoints.len == 0);
+        }
     }
 };

@@ -7,6 +7,7 @@ const sim = @import("sim");
 const value = @import("value");
 const copy_fixtures = @import("copy_fixtures.zig");
 const named_fixtures = @import("named_fixtures.zig");
+const savepoint_fixtures = @import("savepoint_fixtures.zig");
 const Answer = sim.Answer;
 const Part = connection.Part;
 const Request = connection.Request;
@@ -24,6 +25,8 @@ pub const Expected = struct {
     parts_warned: usize = 0,
     /// The statement of a bundle that `cause` is about.
     part: u8 = 0,
+    /// How many of BEGIN and of the savepoints did not run.
+    begins_left: u8 = 0,
     sqlstate: ?core.SqlState = null,
     warning: ?core.SqlState = null,
 };
@@ -117,7 +120,7 @@ fn unique_violation(stage: sim.script.Stage) sim.script.Failure {
 
 const insert_long = "INSERT f INTO a_table_with_a_longer_name";
 
-pub const answers = statement_answers ++ copy_fixtures.answers ++ named_fixtures.answers;
+pub const answers = statement_answers ++ copy_fixtures.answers ++ named_fixtures.answers ++ savepoint_fixtures.answers;
 
 /// What a session that listens hears of `notify`. The simulated server gives this number to its first session.
 pub const notification: connection.Notification = .{ .process_id = (sim.server.Options{}).process_id, .channel = "changes", .payload = "item 1" };
@@ -176,7 +179,7 @@ pub fn declared(comptime statement: Declared) Part {
     return .{ .statement = .{ .declared = index }, .parameters = if (has_parameter) parameter_one else .{} };
 }
 
-fn dynamic(comptime sql: []const u8) Part {
+pub fn dynamic(comptime sql: []const u8) Part {
     return .{ .statement = .{ .dynamic = .{ .sql = sql, .type_ids = &.{} } } };
 }
 
@@ -193,7 +196,7 @@ pub fn within(comptime parts: []const Part) Request {
 }
 
 /// The statements of a transaction that go out together, and have an end each.
-fn bundle(comptime begin: ?[]const u8, comptime parts: []const Part) Request {
+pub fn bundle(comptime begin: ?[]const u8, comptime parts: []const Part) Request {
     return .{ .kind = .statements, .is_in_transaction = true, .is_bundle = true, .begin = begin, .parts = parts };
 }
 
@@ -210,7 +213,7 @@ pub const inserted: Expected = .{ .outcome = .committed, .rows = 1 };
 const selected: Expected = .{ .outcome = .committed, .rows = 2, .rows_seen = 2 };
 pub const inserted_in_transaction: Expected = .{ .outcome = .in_transaction, .rows = 1 };
 pub const committed: Expected = .{ .outcome = .committed };
-const not_committed: Expected = .{ .outcome = .not_committed };
+pub const not_committed: Expected = .{ .outcome = .not_committed };
 pub const positioned: Expected = .{ .outcome = .committed, .rows = 1, .rows_seen = 1 };
 const selected_in_transaction: Expected = .{ .outcome = .in_transaction, .rows = 2, .rows_seen = 2 };
 const mismatched: Expected = .{ .cause = .type_mismatch, .outcome = .not_committed };
@@ -218,12 +221,12 @@ const violated: Expected = .{ .cause = .server, .outcome = .not_committed, .sqls
 const violated_later: Expected = .{ .cause = .server, .outcome = .not_committed, .rows = 1, .sqlstate = .unique_violation };
 /// The connection did not send it, or sent a rollback for it.
 pub const aborted_unsent: Expected = .{ .cause = .transaction_aborted, .outcome = .not_committed };
-pub const refused_begin: Expected = .{ .cause = .server, .outcome = .not_committed, .sqlstate = .feature_not_supported };
+pub const refused_begin: Expected = .{ .cause = .server, .outcome = .not_committed, .sqlstate = .feature_not_supported, .begins_left = 1 };
 /// The server warns when it has no transaction.
 pub const void_commit: Expected = .{ .cause = .transaction_aborted, .outcome = .not_committed, .warning = core.SqlState.from_text("25P01").? };
 const aborted: Expected = .{ .cause = .transaction_aborted, .outcome = .not_committed, .sqlstate = .in_failed_sql_transaction };
 
-pub const scenarios = statement_scenarios ++ copy_fixtures.scenarios ++ named_fixtures.scenarios;
+pub const scenarios = statement_scenarios ++ copy_fixtures.scenarios ++ named_fixtures.scenarios ++ savepoint_fixtures.scenarios;
 
 const statement_scenarios = [_]Scenario{
     .{

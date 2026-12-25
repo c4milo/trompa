@@ -97,7 +97,7 @@ fn plan(self: *const Connection, request: *const Request) Pending {
         .progress = .init(&.{
             .kind = request.kind,
             .is_in_transaction = request.is_in_transaction,
-            .begins = request.begin != null,
+            .begins = request.begin_count(),
             .is_bundle = request.is_bundle,
             .part_count = @intCast(request.parts.len),
             .unprepared = sets.unprepared,

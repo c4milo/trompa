@@ -8,6 +8,7 @@ const wire = @import("wire");
 const limits = @import("limits.zig");
 const progress_copy = @import("progress_copy.zig");
 const progress_describe = @import("progress_describe.zig");
+const progress_transaction = @import("progress_transaction.zig");
 const Cause = core.Cause;
 const Kind = @import("request.zig").Kind;
 const Outcome = core.Outcome;
@@ -78,6 +79,9 @@ pub const End = struct {
     is_session_usable: bool,
     /// Whether the server is in a transaction, which may have failed.
     is_transaction_open: bool = false,
+    /// How many of BEGIN and of the savepoints before the first statement did not run. When there is one, the first of
+    /// them is what failed.
+    begins_left: u8 = 0,
 };
 
 /// What went to the socket before a connection ended.
@@ -122,6 +126,8 @@ pub const Progress = struct {
     unusual: Unusual = .{},
     part: u8 = 0,
     part_count: u8,
+    /// How many of BEGIN and of the savepoints before the first statement the server has not run, while `unusual.begins`.
+    begins_left: u8 = 0,
     /// The first part whose types are not those that the program declares.
     mismatched_part: ?u8 = null,
     /// The parts whose statement the connection prepares before it runs any of them.
@@ -140,7 +146,7 @@ pub const Progress = struct {
 
     /// What is true of few requests. It is one byte, so that `is_plain` looks at all of it at once.
     pub const Unusual = packed struct(u8) {
-        /// BEGIN is part of the request, and the server has not run it.
+        /// BEGIN or a savepoint comes before the first statement, and the server has not run it.
         begins: bool = false,
         /// Each part is a statement that has an end of its own.
         is_bundle: bool = false,
@@ -158,7 +164,8 @@ pub const Progress = struct {
     pub const Options = struct {
         kind: Kind,
         is_in_transaction: bool = false,
-        begins: bool = false,
+        /// How many of BEGIN and of savepoints come before the first statement.
+        begins: u8 = 0,
         is_bundle: bool = false,
         part_count: u8 = 0,
         unprepared: Parts = .initEmpty(),
@@ -168,7 +175,7 @@ pub const Progress = struct {
     };
 
     pub fn init(options: *const Options) Progress {
-        assert(options.part_count <= limits.batch_statements_max);
+        assert(options.part_count <= limits.batch_statements_max and options.begins <= limits.begins_max);
         assert((options.kind == .statements) == (options.part_count > 0));
         assert(options.unprepared.intersectWith(options.dynamic).count() == 0);
         assert(options.copy == .load or options.named.subsetOf(options.unprepared));
@@ -178,15 +185,16 @@ pub const Progress = struct {
             .is_in_transaction = options.is_in_transaction,
             .stage = if (options.unprepared.count() > 0) .describing else .running,
             .expects = .ready,
-            .unusual = .{ .begins = options.begins, .is_bundle = options.is_bundle },
+            .unusual = .{ .begins = options.begins > 0, .is_bundle = options.is_bundle },
             .part = @intCast(options.unprepared.findFirstSet() orelse 0),
             .part_count = options.part_count,
+            .begins_left = options.begins,
             .unprepared = options.unprepared,
             .dynamic = options.dynamic,
             .named = options.named,
             .copy = options.copy,
         };
-        self.expects = if (options.begins) .begin_parse else self.first();
+        self.expects = if (options.begins > 0) .begin_parse else self.first();
         assert(self.is_valid());
         return self;
     }
@@ -236,13 +244,14 @@ pub const Progress = struct {
     }
 
     /// The server answers BEGIN before all else, or an error comes first.
-    fn is_begin_valid(self: *const Progress) bool {
+    inline fn is_begin_valid(self: *const Progress) bool {
         const waits = switch (self.expects) {
             .begin_parse, .begin_bind, .begin_complete => true,
             else => false,
         };
-        if (self.unusual.begins and !self.is_in_transaction) return false;
-        return if (waits) self.unusual.begins else !self.unusual.begins or self.unusual.has_error;
+        if (!self.unusual.begins) return !waits;
+        if (!self.is_in_transaction or self.begins_left == 0 or self.begins_left > limits.begins_max) return false;
+        return waits or self.unusual.has_error;
     }
 
     fn is_running_valid(self: *const Progress) bool {
@@ -261,11 +270,12 @@ pub const Progress = struct {
 
     fn is_simple_valid(self: *const Progress) bool {
         if (self.stage != .running or self.unusual.begins) return false;
-        const is_end = self.kind == .commit or self.kind == .rollback;
+        const is_end = self.kind.ends_transaction();
         if (self.is_in_transaction != is_end or (self.unusual.is_copying and self.kind != .script)) return false;
-        if (self.kind == .rollback and self.unusual.has_commit) return false;
+        if ((self.kind == .rollback or self.kind == .rollback_to) and self.unusual.has_commit) return false;
         return switch (self.expects) {
-            .result => self.kind == .script or (is_end and !self.has_result),
+            // The way back to a savepoint has two results.
+            .result => self.kind == .script or (is_end and (!self.has_result or (self.kind == .rollback_to and self.unusual.has_rollback))),
             .ready => self.unusual.has_error or self.kind == .probe or self.unusual.has_rollback or (self.kind == .commit and self.unusual.has_commit),
             .copy_failure => self.kind == .script,
             else => false,
@@ -327,10 +337,10 @@ pub const Progress = struct {
     }
 
     /// What the stage expects first, once BEGIN is done.
-    fn first(self: *const Progress) Expects {
+    pub fn first(self: *const Progress) Expects {
         return switch (self.kind) {
             .statements => if (self.stage == .describing) progress_describe.start_of(self, self.part) else self.start_of_part(0),
-            .script, .commit, .rollback => .result,
+            .script, .commit, .rollback, .rollback_to => .result,
             .probe => .ready,
         };
     }
@@ -358,7 +368,7 @@ pub const Progress = struct {
         switch (self.kind) {
             .script => return .go_on,
             .statements => {},
-            .commit, .rollback, .probe => return error.Unexpected,
+            .commit, .rollback, .rollback_to, .probe => return error.Unexpected,
         }
         if (!is_kept and self.cause == null) self.cause = .row_too_large;
         return if (self.cause == null) .row else .go_on;
@@ -366,11 +376,11 @@ pub const Progress = struct {
 
     fn on_complete(self: *Progress, command: Command, rows: u64) Error!Step {
         if (self.expects == .begin_complete) {
-            self.unusual.begins = false;
-            self.expects = self.first();
+            progress_transaction.on_begun(self);
             return .go_on;
         }
         if (self.expects != .result or self.unusual.is_copying or progress_copy.lacks_data(self)) return error.Unexpected;
+        const is_first = !self.has_result;
         self.has_result = true;
         self.unusual.has_commit = self.unusual.has_commit or command == .commit;
         self.unusual.has_rollback = self.unusual.has_rollback or command == .rollback;
@@ -382,15 +392,7 @@ pub const Progress = struct {
                 if (self.unusual.is_bundle) return self.end_part();
             },
             .script => {},
-            .commit => {
-                if (command == .other) return error.Unexpected;
-                if (command == .rollback) self.cause = .transaction_aborted;
-                self.expects = .ready;
-            },
-            .rollback => {
-                if (command != .rollback) return error.Unexpected;
-                self.expects = .ready;
-            },
+            .commit, .rollback, .rollback_to => try progress_transaction.on_ended(self, command, is_first),
             .probe => unreachable,
         }
         return .go_on;
@@ -448,19 +450,20 @@ pub const Progress = struct {
             .part = self.mismatched_part orelse self.part,
             .is_session_usable = is_usable,
             .is_transaction_open = status != .idle,
+            .begins_left = if (self.unusual.begins) self.begins_left else 0,
         } };
     }
 
     /// Whether the transaction is in the state that the request leaves behind.
     fn fits(self: *const Progress, status: TransactionStatus) bool {
-        if (!self.is_in_transaction or self.kind != .statements) return status == .idle;
+        if (!self.is_in_transaction or self.kind == .commit or self.kind == .rollback) return status == .idle;
         // An error of BEGIN itself leaves no transaction.
         return if (self.unusual.has_error) status != .in_transaction else status == .in_transaction;
     }
 
     fn outcome_at_ready(self: *const Progress, is_usable: bool) Outcome {
         if (self.kind == .commit) return if (self.unusual.has_commit) .committed else .not_committed;
-        if (self.kind == .rollback or self.kind == .probe) return .not_committed;
+        if (self.kind == .rollback or self.kind == .rollback_to or self.kind == .probe) return .not_committed;
         if (self.unusual.has_error or self.stage == .describing) return self.outcome_of_error();
         if (self.is_in_transaction) return if (is_usable) .in_transaction else .unknown;
         // A script can roll back a part of itself, and commit another part.
@@ -471,7 +474,7 @@ pub const Progress = struct {
     fn outcome_at_loss(self: *const Progress, sent: Sent) Outcome {
         const may_have_committed: Outcome = if (sent.is_whole) .unknown else .not_committed;
         switch (self.kind) {
-            .rollback, .probe => return .not_committed,
+            .rollback, .rollback_to, .probe => return .not_committed,
             .commit => {
                 if (self.unusual.has_commit) return .committed;
                 return if (self.expects == .ready) .not_committed else may_have_committed;

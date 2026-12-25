@@ -33,6 +33,7 @@ fn expect_scenario(scenario: *const Scenario, options: *const link_module.Option
         try testing.expectEqualSlices(?core.Cause, expected.parts, result.parts[0..result.part_count]);
         try testing.expectEqual(expected.parts_warned, result.parts_warned);
         try testing.expectEqual(expected.part, result.part);
+        try testing.expectEqual(expected.begins_left, result.begins_left);
     }
     try link.check_claims();
 }
@@ -304,6 +305,19 @@ test "an answer to a statement that has an unusual end says what is true" {
         try testing.expectEqual(expected.cause, ended.cause);
         try testing.expectEqual(expected.outcome, ended.outcome);
     }
+}
+
+test "a server that has no transaction, and then goes back in it, commits nothing" {
+    const refusal = "E\x00\x00\x00\x1eSERROR\x00C53200\x00Mno memory\x00\x00";
+    var link: Link = undefined;
+    try link.run_requests(find("a statement fails inside, and the transaction goes on"), &.{});
+    const requests = link.scenario.requests;
+    ask_again(&link.connection, &requests[0], refusal ++ "Z\x00\x00\x00\x05I");
+    try testing.expectEqual(.server, link.connection.next().?.ended.cause);
+    ask_again(&link.connection, &requests[1], "C\x00\x00\x00\x0dROLLBACK\x00C\x00\x00\x00\x0cRELEASE\x00Z\x00\x00\x00\x05T");
+    try testing.expectEqual(null, link.connection.next().?.ended.cause);
+    link.connection.submit(&requests[requests.len - 1]);
+    try testing.expect(std.mem.indexOf(u8, link.connection.send_buffer(), "ROLLBACK") != null);
 }
 
 test "what is in a row that is too long is no message, whatever it looks like" {

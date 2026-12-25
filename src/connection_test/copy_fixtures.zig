@@ -33,7 +33,7 @@ pub const Row = struct { id: i64, name: ?[]const u8 };
 const LoadItems = value.Load("items", Row);
 const LoadParts = value.Load("parts", Row);
 const LoadGuarded = value.Load("guarded", Row);
-const LoadOthers = value.Load("others", Row);
+pub const LoadOthers = value.Load("others", Row);
 
 /// Puts a row of the load that the request is.
 pub fn put(writer: *connection.CopyWriter, request: *const Request, row: *const Row) connection.CopyWriterError!bool {

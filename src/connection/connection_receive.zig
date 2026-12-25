@@ -239,9 +239,17 @@ fn refuse_copy(self: *Connection, pending: *Pending) void {
 pub fn end_request(self: *Connection, end: *const progress_module.End) *const Event {
     // The server has no error to say that the transaction must not commit.
     if (end.cause == .type_mismatch) self.spoil();
-    if (self.queue[0].request.kind == .statements and !end.is_transaction_open) {
-        self.lacks_transaction = true;
-        self.spoil();
+    switch (self.queue[0].request.kind) {
+        .statements => if (!end.is_transaction_open) {
+            self.lacks_transaction = true;
+            self.spoil();
+        },
+        // The server took away all since the savepoint, so the transaction can go on. When it said before that it has no
+        // transaction, one of the two is wrong, and nothing may commit.
+        .rollback_to => if (end.cause == null) {
+            self.is_spoiled = self.lacks_transaction;
+        },
+        .script, .commit, .rollback, .probe => {},
     }
     // The end is written where it stays, and not copied there: each request has one.
     self.event = .{ .ended = connection_end.pop(self, end) };

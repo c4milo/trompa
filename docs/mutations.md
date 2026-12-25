@@ -487,7 +487,7 @@ Run on 2026-12-23, and T36 to T44 on 2026-12-24, with `zig build test-tls`, `zig
 
 ## connection
 
-Run on 2026-12-22, with `zig build test-connection` and `zig build test-connection_test`, and N142 to N245 on
+Run on 2026-12-22, with `zig build test-connection` and `zig build test-connection_test`, and N142 to N258 on
 2026-12-24. Each one was caught. Where several tests fail, the table names one. N187, N189 and N207 fail in
 `zig build test-pool_test`.
 
@@ -738,6 +738,19 @@ Run on 2026-12-22, with `zig build test-connection` and `zig build test-connecti
 | N243 | `write_cursor.zig` | the query with the names stays when the statement does not fit | "a request is the same however little the output holds, and the server describes a statement first" |
 | N244 | `connection_tls.zig` | a login with a certificate starts with an output that is too short | "a client with a certificate needs an output that holds it" |
 | N245 | `connection_tls.zig` | a handshake goes on while the output does not hold the certificate | "a client with a certificate needs an output that holds it" |
+| N246 | `progress_transaction.zig` | an end says that each savepoint ran as soon as BEGIN did | "an end says which of BEGIN and of the savepoints did not run" |
+| N247 | `progress_transaction.zig` | the way back takes any command as its answer | "a message that the state does not allow breaks the protocol" |
+| N248 | `progress_transaction.zig` | the way back ends before the savepoint is gone | "each end that the server states has its outcome" |
+| N249 | `progress.zig` | the way back leaves no transaction open | "each end that the server states has its outcome" |
+| N250 | `progress.zig` | an end does not say which savepoints did not run | "an end says which of BEGIN and of the savepoints did not run" |
+| N251 | `write_cursor.zig` | only the first of BEGIN and of the savepoints goes out | "a request is the same however little the output holds, and the server describes a statement first" |
+| N252 | `request.zig` | BEGIN goes out in place of the first savepoint | "a request is the same however little the output holds, and the server describes a statement first" |
+| N253 | `connection_receive.zig` | a transaction does not go on after the way back | "each scenario comes to what it expects" |
+| N254 | `progress_transaction.zig` | the way back takes any command as its second answer | "a message that the state does not allow breaks the protocol" |
+| N255 | `progress_transaction.zig` | the way back takes any command as its first answer | "a message that the state does not allow breaks the protocol" |
+| N256 | `progress.zig` | the way back claims that something is in the transaction | "each end that the server states has its outcome" |
+| N257 | `request.zig` | the savepoints of a request do not count as commands before its statements | "each scenario comes to what it expects" |
+| N258 | `connection_receive.zig` | a transaction goes on after the way back, though the server said that it has none | "a server that has no transaction, and then goes back in it, commits nothing" |
 
 Rows N34 and later were run on 2026-12-23, for what the pool needs of a connection. N1 to N33 were run again
 that day. N45, N66 and N71 need `zig build test-pool_test`, because only a pool makes such a request.
@@ -1311,7 +1324,7 @@ Run on 2026-12-23 against PostgreSQL 18.7, and S8 against 18.6, with `tools/chec
 
 ## The proofs
 
-Run on 2026-12-22, with `zig build verify -- <proof>`, P3, P4 and P22 to P31 on 2026-12-23, and P32 to P49 on
+Run on 2026-12-22, with `zig build verify -- <proof>`, P3, P4 and P22 to P31 on 2026-12-23, and P32 to P51 on
 2026-12-24. Each one was caught.
 
 | Id | File | Change | The proof that fails |
@@ -1396,6 +1409,8 @@ The second model is of the data of a COPY.
 | T14 | `no_refusal.cfg` | a stop sends no CopyFail, and the server waits for data | `EachStopEnds` |
 | T15 | `no_sync_at_error.cfg` | no Sync goes out behind an error | `EachStopEnds` |
 | T16 | `refusal_is_an_end.cfg` | a stop sends CopyDone in place of CopyFail | `NoPartOfTheData` |
+| P50 | `connection/progress.zig` | the transaction goes on after a way back whatever the server says of it | `proof_a_transaction_goes_on_only_after_the_way_back` |
+| P51 | `connection/progress.zig` | an end without an error names a savepoint that did not run | `proof_an_end_names_what_did_not_begin` |
 | T17 | `sync_behind_execute.cfg` | a Sync goes out behind the Execute | `EachAnswerHasItsRequest` |
 | T18 | `sync_twice.cfg` | an error after the end of the data brings a second Sync | `EachAnswerHasItsRequest` |
 

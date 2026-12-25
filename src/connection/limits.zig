@@ -6,9 +6,16 @@ pub const statements_max: usize = 256;
 /// The most statements of a batch. It bounds the results that one request waits for.
 pub const batch_statements_max: usize = 16;
 
-/// The passes that write a whole request: BEGIN, each statement twice, each Sync, and the end of each
+/// The most transactions that can be open inside a transaction. Each of them is a savepoint. PostgreSQL has no such limit, but
+/// each one takes memory of the server, and a program that has more is probably in a loop.
+pub const savepoints_max: usize = 8;
+
+/// What can go out before the first statement: BEGIN and the savepoints.
+pub const begins_max: usize = savepoints_max + 1;
+
+/// The passes that write a whole request: BEGIN and each SAVEPOINT, each statement twice, each Sync, and the end of each
 /// list.
-pub const write_steps_max: usize = 2 * batch_statements_max + 8;
+pub const write_steps_max: usize = begins_max + 2 * batch_statements_max + 7;
 
 /// What a statement needs of the output beside its SQL and its parameters: the tags, the lengths, the
 /// names, the counts and the formats of five messages, and the type of each parameter.

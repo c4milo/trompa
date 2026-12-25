@@ -7,6 +7,7 @@ const core = @import("core");
 const scram = @import("scram");
 const sim = @import("sim");
 const tls = @import("tls");
+const connection_claims = @import("connection_claims.zig");
 const copy_fixtures = @import("copy_fixtures.zig");
 const fixtures = @import("fixtures.zig");
 const limits = @import("limits.zig");
@@ -28,6 +29,7 @@ pub const Result = struct {
     part_count: usize,
     parts_warned: usize,
     part: u8,
+    begins_left: u8,
     sqlstate: ?core.SqlState,
     warning: ?core.SqlState,
 };
@@ -353,6 +355,7 @@ pub const Link = struct {
             .part_count = self.part_count,
             .parts_warned = self.parts_warned,
             .part = if (ended.request.is_bundle and ended.cause != null) ended.part else 0,
+            .begins_left = ended.begins_left,
             .sqlstate = if (ended.server) |server| server.sqlstate else null,
             .warning = if (ended.warning) |warning| warning.sqlstate else null,
         };
@@ -371,7 +374,7 @@ pub const Link = struct {
         if (!self.options.is_pipelined or index == 0) return false;
         const request = &self.scenario.requests[index];
         const last = &self.scenario.requests[index - 1];
-        if (request.is_in_transaction) return request.begin == null;
+        if (request.is_in_transaction) return request.begin == null and last.kind == .statements;
         return request.reads_position != last.reads_position;
     }
 
@@ -432,60 +435,7 @@ pub const Link = struct {
 
     /// Fails when a request says that its change is in the database, or that it is not, and that is false.
     pub fn check_claims(self: *const Link) !void {
-        try testing.expectEqual(null, self.server.violation);
-        try testing.expectEqual(self.submitted, self.ended);
-        for (0..self.submitted) |index| {
-            const claimed = self.claim_of(index);
-            if (claimed == .unknown) continue;
-            const changes = if (claimed == .committed) self.writes_of(index) else 0;
-            try testing.expectEqual(changes, self.changes_of(index));
-        }
-    }
-
-    /// What the program can say of a request. A statement of a transaction has the outcome of the commit.
-    fn claim_of(self: *const Link, index: usize) core.Outcome {
-        const outcome = self.results[index].outcome;
-        if (outcome != .in_transaction) return outcome;
-        for (index + 1..self.submitted) |later| switch (self.scenario.requests[later].kind) {
-            .commit => return self.results[later].outcome,
-            .rollback => return .not_committed,
-            else => {},
-        };
-        return .not_committed;
-    }
-
-    /// How many of the statements of a request write.
-    fn writes_of(self: *const Link, index: usize) u32 {
-        return self.sum(index, false);
-    }
-
-    /// How many of the changes of a request are in the database. A scenario writes with each statement once,
-    /// but for those that wait for a standby.
-    fn changes_of(self: *const Link, index: usize) u32 {
-        return self.sum(index, true);
-    }
-
-    fn sum(self: *const Link, index: usize, is_in_database: bool) u32 {
-        const request = &self.scenario.requests[index];
-        var total: u32 = 0;
-        for (request.parts) |*part| {
-            total += self.count(switch (part.statement) {
-                .declared => |statement| fixtures.statements[statement].sql,
-                .dynamic => |dynamic| dynamic.sql,
-                .copy => |copy| copy.sql,
-            }, is_in_database);
-        }
-        var pieces = std.mem.tokenizeScalar(u8, request.script, ';');
-        for (0..request.script.len) |_| {
-            const piece = pieces.next() orelse break;
-            total += self.count(std.mem.trim(u8, piece, " "), is_in_database);
-        }
-        return total;
-    }
-
-    fn count(self: *const Link, sql: []const u8, is_in_database: bool) u32 {
-        const answer = sim.script.find(&fixtures.answers, sql) orelse return 0;
-        return if (is_in_database) self.database.committed[answer] else @intFromBool(fixtures.answers[answer].writes);
+        return connection_claims.check(self);
     }
 };
 

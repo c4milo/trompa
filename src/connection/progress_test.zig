@@ -14,6 +14,7 @@ const Step = progress_module.Step;
 const statement: Progress.Options = .{ .kind = .statements, .part_count = 1 };
 const statement_in_transaction: Progress.Options = .{ .kind = .statements, .part_count = 1, .is_in_transaction = true };
 const commit: Progress.Options = .{ .kind = .commit, .is_in_transaction = true };
+const rollback_to: Progress.Options = .{ .kind = .rollback_to, .is_in_transaction = true };
 const script: Progress.Options = .{ .kind = .script };
 const copy: Progress.Options = .{ .kind = .statements, .part_count = 1, .copy = .stream };
 const load: Progress.Options = .{ .kind = .statements, .part_count = 1, .copy = .load };
@@ -72,6 +73,11 @@ test "each end that the server states has its outcome" {
         .{ .options = commit, .messages = &.{ done_rollback, idle }, .cause = .transaction_aborted, .outcome = .not_committed },
         .{ .options = commit, .messages = &.{ failed, idle }, .cause = .server, .outcome = .not_committed },
         .{ .options = .{ .kind = .rollback, .is_in_transaction = true }, .messages = &.{ done_rollback, idle }, .outcome = .not_committed },
+        .{ .options = rollback_to, .messages = &.{ done_rollback, done, in_transaction }, .outcome = .not_committed },
+        .{ .options = rollback_to, .messages = &.{ failed, in_failed }, .cause = .server, .outcome = .not_committed },
+        .{ .options = rollback_to, .messages = &.{ done_rollback, failed, in_failed }, .cause = .server, .outcome = .not_committed },
+        // The transaction is gone, and only a state that no request leaves behind says so.
+        .{ .options = rollback_to, .messages = &.{ done_rollback, done, idle }, .cause = .protocol, .outcome = .not_committed, .is_usable = false },
         .{ .options = .{ .kind = .probe }, .messages = &.{idle}, .outcome = .not_committed },
         .{ .options = script, .messages = &.{ .{ .columns = true }, .row, done, done, idle }, .outcome = .committed },
         .{ .options = script, .messages = &.{ done, done_commit, failed, idle }, .cause = .server, .outcome = .unknown },
@@ -108,6 +114,7 @@ test "each end of a connection leaves the outcome that the evidence allows" {
         .{ .options = commit, .messages = &.{done_rollback}, .sent = whole, .cause = .transaction_aborted, .outcome = .not_committed },
         .{ .options = commit, .messages = &.{failed}, .sent = whole, .cause = .server, .outcome = .not_committed },
         .{ .options = .{ .kind = .rollback, .is_in_transaction = true }, .messages = &.{}, .sent = whole, .outcome = .not_committed },
+        .{ .options = rollback_to, .messages = &.{done_rollback}, .sent = whole, .outcome = .not_committed },
         .{ .options = script, .messages = &.{done}, .sent = whole, .outcome = .unknown },
         .{ .options = script, .messages = &.{ done, failed }, .sent = whole, .cause = .server, .outcome = .not_committed },
         .{ .options = script, .messages = &.{ done_commit, failed }, .sent = whole, .cause = .server, .outcome = .unknown },
@@ -130,7 +137,7 @@ fn bits(comptime parts: []const usize) Parts {
 }
 
 test "a statement runs only once each one of its batch is described" {
-    var progress: Progress = .init(&.{ .kind = .statements, .is_in_transaction = true, .begins = true, .part_count = 3, .unprepared = bits(&.{ 0, 2 }), .dynamic = bits(&.{1}) });
+    var progress: Progress = .init(&.{ .kind = .statements, .is_in_transaction = true, .begins = 1, .part_count = 3, .unprepared = bits(&.{ 0, 2 }), .dynamic = bits(&.{1}) });
     try testing.expectEqual(.go_on, try receive_all(&progress, &.{ .parse_complete, .bind_complete, done }));
     try testing.expectEqual(Step{ .prepared = 0 }, try receive_all(&progress, &described));
     try testing.expectEqual(Step{ .prepared = 2 }, try receive_all(&progress, &described));
@@ -140,6 +147,22 @@ test "a statement runs only once each one of its batch is described" {
     const end = (try progress.receive(in_transaction)).ended;
     try testing.expectEqual(core.Outcome.in_transaction, end.outcome);
     try testing.expectEqual(2, end.rows);
+}
+
+test "an end says which of BEGIN and of the savepoints did not run" {
+    const options: Progress.Options = .{ .kind = .statements, .is_in_transaction = true, .begins = 3, .part_count = 1 };
+    const ran = [_]Received{ .parse_complete, .bind_complete, done };
+    for (0..options.begins + 1) |count| {
+        var progress: Progress = .init(&options);
+        for (0..count) |_| try testing.expectEqual(.go_on, try receive_all(&progress, &ran));
+        const end = (try receive_all(&progress, &.{ failed, in_failed })).ended;
+        try testing.expectEqual(options.begins - count, end.begins_left);
+        try testing.expectEqual(core.Cause.server, end.cause);
+    }
+    var progress: Progress = .init(&options);
+    for (0..options.begins) |_| _ = try receive_all(&progress, &ran);
+    const end = (try receive_all(&progress, &.{ .bind_complete, done, in_transaction })).ended;
+    try testing.expect(end.begins_left == 0 and end.outcome == .in_transaction);
 }
 
 fn described_with_names(are_right: bool) [names_answers + described.len]Received {
@@ -208,6 +231,12 @@ test "a message that the state does not allow breaks the protocol" {
         .{ .options = commit, .last = .row },
         .{ .options = commit, .last = .copy_out },
         .{ .options = .{ .kind = .rollback, .is_in_transaction = true }, .last = done_commit },
+        .{ .options = rollback_to, .last = done },
+        .{ .options = rollback_to, .last = done_commit },
+        .{ .options = rollback_to, .last = .row },
+        .{ .options = rollback_to, .messages = &.{done_rollback}, .last = done_rollback },
+        .{ .options = rollback_to, .messages = &.{done_rollback}, .last = in_transaction },
+        .{ .options = rollback_to, .messages = &.{ done_rollback, done }, .last = done },
         .{ .options = script, .last = idle },
         .{ .options = script, .messages = &.{ done, .copy_out }, .last = idle },
         .{ .options = .{ .kind = .probe }, .last = done },

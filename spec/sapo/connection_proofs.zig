@@ -30,7 +30,7 @@ fn has_proof_of_commit(progress: *const Progress, last: Received) bool {
 
 /// Whether the messages so far show that nothing of the request is in the database.
 fn has_proof_of_no_commit(progress: *const Progress, last: Received) bool {
-    if (progress.kind == .rollback or progress.kind == .probe) return true;
+    if (progress.kind == .rollback or progress.kind == .rollback_to or progress.kind == .probe) return true;
     if (progress.unusual.has_commit) return false;
     if (progress.unusual.has_error or progress.stage == .describing) return true;
     if (progress.kind == .commit and progress.unusual.has_rollback) return true;
@@ -50,9 +50,10 @@ pub fn proof_a_new_request_is_valid() void {
     sapo.assume(options.unprepared.intersectWith(options.dynamic).count() == 0);
     const both = options.unprepared.unionWith(options.dynamic);
     sapo.assume(both.count() == 0 or both.findLastSet().? < options.part_count);
-    sapo.assume(!options.begins or (options.kind == .statements and options.is_in_transaction));
+    sapo.assume(options.begins == 0 or (options.kind == .statements and options.is_in_transaction));
+    sapo.assume(options.begins <= connection.limits.begins_max);
     sapo.assume(!options.is_bundle or (options.kind == .statements and options.is_in_transaction));
-    sapo.assume(options.kind == .statements or options.is_in_transaction == (options.kind == .commit or options.kind == .rollback));
+    sapo.assume(options.kind == .statements or options.is_in_transaction == options.kind.ends_transaction());
     const is_alone = options.part_count == 1 and !options.is_bundle and both.count() == 0;
     sapo.assume(options.copy == .none or (options.kind == .statements and is_alone));
     const with_names = if (options.copy == .load) parts_of(options.part_count) else options.unprepared;
@@ -106,6 +107,28 @@ pub fn proof_a_lost_connection_claims_only_what_the_server_showed() void {
     sapo.assert(end.cause != null and !end.is_session_usable, "the request fails");
 }
 
+/// After the way back to a savepoint, the transaction goes on only when the server went back and has it open. So a
+/// statement behind it cannot commit alone.
+pub fn proof_a_transaction_goes_on_only_after_the_way_back() void {
+    var progress = any_valid();
+    const message = sapo.any(Received);
+    const step = progress.receive(message) catch return;
+    if (step != .ended or progress.kind != .rollback_to) return;
+    sapo.assert(step.ended.outcome == .not_committed, "what ran behind the savepoint is gone");
+    if (step.ended.cause != null) return;
+    sapo.assert(message.ready == .in_transaction and step.ended.is_transaction_open, "the server has the transaction open");
+    sapo.assert(progress.unusual.has_rollback and !progress.unusual.has_error, "the server went back");
+}
+
+/// The end names a BEGIN or a savepoint that did not run only when an error came before the first statement.
+pub fn proof_an_end_names_what_did_not_begin() void {
+    var progress = any_valid();
+    const step = progress.receive(sapo.any(Received)) catch return;
+    if (step != .ended or step.ended.begins_left == 0) return;
+    sapo.assert(progress.unusual.has_error and progress.is_in_transaction, "one of them failed");
+    sapo.assert(step.ended.begins_left <= connection.limits.begins_max, "each of them is one of the request");
+}
+
 fn is_same_state(one: *const Progress, other: *const Progress) bool {
     if (one.expects != other.expects or one.part != other.part or one.rows != other.rows or one.has_result != other.has_result) return false;
     if (one.unusual != other.unusual or one.cause != other.cause or one.stage != other.stage or one.kind != other.kind) return false;
@@ -143,7 +166,7 @@ pub fn proof_the_short_way_of_a_plain_request_is_the_long_one() void {
     if (step != .ended) return;
     sapo.assert(step.ended.outcome == same.ended.outcome and step.ended.cause == same.ended.cause, "both claim the same");
     sapo.assert(step.ended.rows == same.ended.rows and step.ended.part == same.ended.part, "both count the same");
-    sapo.assert(step.ended.is_session_usable == same.ended.is_session_usable, "both leave the same session");
+    sapo.assert(step.ended.is_session_usable == same.ended.is_session_usable and step.ended.begins_left == same.ended.begins_left, "both leave the same session");
     sapo.assert(step.ended.is_transaction_open == same.ended.is_transaction_open, "both leave the same transaction");
 }
 
