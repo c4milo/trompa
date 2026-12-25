@@ -29,6 +29,8 @@ pub const Options = struct {
     secret: []const u8 = "secr",
     /// Whether the server says that it is a standby. A standby refuses each write.
     is_standby: bool = false,
+    /// Whether the server says that its transactions only read, as with the setting `default_transaction_read_only`.
+    is_read_only: bool = false,
     /// How far a standby has applied the log of the primary, or a place behind its end for one that has all of it.
     applied: ?*const u64 = null,
     /// Messages that the server sends before each of its own, once the session has started. A server can
@@ -287,7 +289,7 @@ pub const Server = struct {
         self.login_bytes = self.taken + self.output_len;
         self.send(server_message.parameter_status, .{ "client_encoding", self.client_encoding.bytes[0..self.client_encoding.len] });
         self.send(server_message.parameter_status, .{ "in_hot_standby", if (self.options.is_standby) "on" else "off" });
-        self.send(server_message.parameter_status, .{ "default_transaction_read_only", "off" });
+        self.send(server_message.parameter_status, .{ "default_transaction_read_only", if (self.options.is_read_only) "on" else "off" });
         self.send(server_message.backend_key_data, .{ self.options.process_id, self.options.secret });
         self.phase = .ready;
         self.send_ready();
