@@ -1,4 +1,4 @@
-//! The channels of a session of the simulated server, and when it hears of a NOTIFY. Each rule is from PostgreSQL's
+//! The channels of a session of the simulated server, and when it learns of a NOTIFY. Each rule is from PostgreSQL's
 //! source, src/backend/commands/async.c.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -84,15 +84,15 @@ pub fn name_behind(sql: []const u8, command: []const u8) ?Name {
     return if (text[text.len - 1] == '"' and !is_escape) name else null;
 }
 
-/// The transaction commits. A session that starts to listen hears the notices of that transaction too.
+/// The transaction commits. A session that starts to listen receives the notices of that transaction too.
 pub fn commit(server: *Server) void {
     const pending = &server.work.changes.channels;
     for (pending.changes[0..pending.change_count]) |*change| server.channels.change(change, server.database.notice_count);
     for (pending.notices[0..pending.notice_count]) |*notice| server.database.notify(notice.channel, notice.payload, server.options.process_id);
 }
 
-/// Sends what the session has not heard. A session in a transaction waits until the end of it.
-pub fn tell(server: *Server) void {
+/// Sends what the session has not received. A session in a transaction waits until the end of it.
+pub fn send_notifications(server: *Server) void {
     const database = server.database;
     if (server.channels.count == 0) return;
     for (database.notices[server.channels.seen..database.notice_count]) |*notice| {
@@ -102,16 +102,16 @@ pub fn tell(server: *Server) void {
 }
 
 /// Whether another session notified this one, which runs nothing and is in no transaction.
-pub fn has_news(server: *const Server) bool {
+pub fn has_pending(server: *const Server) bool {
     const work = &server.work;
     const is_waiting = server.phase == .ready and work.wait == null and work.query == null and work.transaction == .idle and !server.is_skipping;
     return is_waiting and server.channels.count > 0 and server.channels.seen < server.database.notice_count;
 }
 
 /// A session that waits for its client says at once what is new. Returns whether there was something.
-pub fn tell_at_once(server: *Server) bool {
-    if (!has_news(server)) return false;
-    tell(server);
+pub fn send_at_once(server: *Server) bool {
+    if (!has_pending(server)) return false;
+    send_notifications(server);
     server.flush();
     return true;
 }
@@ -129,7 +129,7 @@ test "the name of a channel is read as SQL" {
     }
 }
 
-test "a session hears what came after its first LISTEN" {
+test "a session receives what came after its first LISTEN" {
     var channels: Channels = .{};
     channels.change(&.{ .channel = .init("a"), .is_listen = true }, 1);
     channels.change(&.{ .channel = .init("b"), .is_listen = true }, 2);

@@ -242,7 +242,7 @@ test "after a failure, a transaction takes no more statements" {
     const bad = try bench.submit_in(transaction, InsertTwice, .{ .id = 1 }, second_ns);
     try bench.run_for(0);
     const late = try bench.submit_in(transaction, Insert, .{ .id = 1 }, second_ns);
-    // The server does not hear of it.
+    // The server does not learn of it.
     try testing.expect(try bench.take_events());
     try bench.expect_finals(&.{
         .{ .handle = bad, .cause = .server, .outcome = .not_committed },

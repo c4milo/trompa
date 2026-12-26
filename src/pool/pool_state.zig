@@ -53,7 +53,7 @@ pub const Memory = struct {
     /// The connections that take requests from the two queues: those to the primary, and behind them those to replicas.
     queue_count: usize,
     replica_count: usize = 0,
-    /// The connection that hears notifications, and behind it the one of a replication.
+    /// The connection that receives notifications, and behind it the one of a replication.
     listener: ?u8 = null,
     replicator: ?u8 = null,
     /// One for each table that the program can replicate.
@@ -66,7 +66,7 @@ pub const Memory = struct {
     requests: []RequestSlot,
     log_entries: []log_module.LogEntry,
     /// What `Failure.connect` of the last event points to.
-    lent_failure: *pool_status.LentFailure,
+    failure_copy: *pool_status.FailureCopy,
     credential: []u8,
     identities: []tls.Identity,
 };
@@ -176,7 +176,7 @@ pub const State = struct {
     }
 
     /// The connections that have a session of their own. Those to the primary come first, then those to replicas, then the
-    /// one that hears notifications, and then the one of a replication.
+    /// one that receives notifications, and then the one of a replication.
     pub fn sessions(self: *const State) []const ConnectionSlot {
         const slots = self.connections.all();
         return slots[0 .. slots.len - self.memory.cancels];
@@ -484,7 +484,7 @@ pub const State = struct {
         return true;
     }
 
-    /// Whether this is the place of the connection that hears notifications.
+    /// Whether this is the place of the connection that receives notifications.
     pub fn is_listener(self: *const State, index: usize) bool {
         return index == (self.memory.listener orelse return false);
     }

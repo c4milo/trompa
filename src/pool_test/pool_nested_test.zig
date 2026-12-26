@@ -72,7 +72,7 @@ test "the rollback of a transaction undoes it alone, whether its statements ran 
             .{ .handle = behind, .outcome = .in_transaction },
             .{ .handle = end, .outcome = .committed },
         }) else try bench.expect_finals(&.{
-            // The server never heard of the inner one.
+            // The server never learned of the inner one.
             .{ .handle = inside, .cause = .transaction_aborted, .outcome = .not_committed },
             .{ .handle = undone, .outcome = .not_committed },
             .{ .handle = before, .outcome = .in_transaction },
@@ -235,7 +235,7 @@ test "a failure in the innermost of three transactions leaves the other two" {
     try bench.finish(0);
 }
 
-test "a transaction with no statement ends with no round trip, and the server never hears of it" {
+test "a transaction with no statement ends with no round trip, and the server never learns of it" {
     var bench: Bench = undefined;
     try bench.start(&fixtures.config);
     const outer = try bench.begin(second_ns);

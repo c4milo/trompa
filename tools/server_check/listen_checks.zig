@@ -1,4 +1,4 @@
-//! What a program hears of its channels, against a real server (docs/design.md §4, "LISTEN and NOTIFY").
+//! What a program learns of its channels, against a real server (docs/design.md §4, "LISTEN and NOTIFY").
 const std = @import("std");
 const trompa = @import("trompa");
 const client_module = @import("client.zig");
@@ -21,11 +21,11 @@ const quiet_ns: u64 = 300 * std.time.ns_per_ms;
 const options = client_module.options;
 
 pub const checks = [_]Check{
-    .{ .name = "a program hears a NOTIFY once its transaction commits", .run = transactions },
-    .{ .name = "a program hears each channel by its exact name", .run = channels },
+    .{ .name = "a program receives a NOTIFY once its transaction commits", .run = transactions },
+    .{ .name = "a program receives each channel by its exact name", .run = channels },
     .{ .name = "a payload has a longest length", .run = payloads },
     .{ .name = "a new session listens again", .run = lost_session },
-    .{ .name = "a program that stops a channel hears it no more", .run = stopped },
+    .{ .name = "a program that stops a channel receives it no more", .run = stopped },
 };
 
 fn listen(client: *Client, name: []const u8) !Handle {
@@ -39,21 +39,21 @@ fn expect_listening(client: *Client, handle: Handle) !void {
     if (event.handle != handle or event.kind != .listening) return error.NotListening;
 }
 
-/// The request commits, and the program hears the payload once. Either can come first.
-fn expect_heard(client: *Client, listener: Handle, request: Handle, name: []const u8, payload: []const u8) !void {
+/// The request commits, and the program receives the payload once. Either can come first.
+fn expect_notification(client: *Client, listener: Handle, request: Handle, name: []const u8, payload: []const u8) !void {
     var has_ended = false;
-    var has_heard = false;
+    var has_notification = false;
     for (0..events_max) |_| {
-        if (has_ended and has_heard) return;
+        if (has_ended and has_notification) return;
         const event = try client.next();
         switch (event.kind) {
             .rows => {},
             .done => has_ended = event.handle == request,
             .notification => |notification| {
-                try testing.expect(event.handle == listener and !has_heard and notification.process_id > 0);
+                try testing.expect(event.handle == listener and !has_notification and notification.process_id > 0);
                 try testing.expectEqualStrings(name, notification.channel);
                 try testing.expectEqualStrings(payload, notification.payload);
-                has_heard = true;
+                has_notification = true;
             },
             .failed => |failure| {
                 _ = try client_module.check_done(.{ .failed = failure }, .committed);
@@ -75,25 +75,25 @@ fn transactions(client: *Client) !void {
     const first = try client.inner.begin(.{});
     for (0..2) |_| _ = try client.expect_done(try client.inner.submit_in(first, trompa.Notify, notify, options), .in_transaction);
     try client.wait(quiet_ns);
-    try expect_heard(client, listener, try client.inner.commit(first, options), channel, notify.payload);
+    try expect_notification(client, listener, try client.inner.commit(first, options), channel, notify.payload);
     const second = try client.inner.begin(.{});
     _ = try client.expect_done(try client.inner.submit_in(second, trompa.Notify, notify, options), .in_transaction);
     _ = try client.expect_done(try client.inner.rollback(second, options), .not_committed);
     try client.wait(quiet_ns);
     const batch = try client.inner.submit_batch(.{ .{ statements.InsertItem, .{ .id = 300 } }, .{ trompa.Notify, .{ .channel = channel } } }, options);
-    try expect_heard(client, listener, batch, channel, "");
+    try expect_notification(client, listener, batch, channel, "");
     try stop(client, listener);
 }
 
 fn channels(client: *Client) !void {
     const listeners = [_]Handle{ try listen(client, channel), try listen(client, longest_channel), try listen(client, other_channel) };
     for ([_][]const u8{ channel, longest_channel, other_channel }, listeners) |name, listener| {
-        try expect_heard(client, listener, try client.submit(trompa.Notify, .{ .channel = name, .payload = name }), name, name);
+        try expect_notification(client, listener, try client.submit(trompa.Notify, .{ .channel = name, .payload = name }), name, name);
     }
     // No quotes, so the name has small letters.
     try client.execute("NOTIFY OTHER2");
     const small = try listen(client, "other2");
-    try expect_heard(client, small, try client.submit_sql("NOTIFY OTHER2, 'small'"), "other2", "small");
+    try expect_notification(client, small, try client.submit_sql("NOTIFY OTHER2, 'small'"), "other2", "small");
     try stop(client, small);
     for (listeners) |listener| try stop(client, listener);
 }
@@ -101,12 +101,12 @@ fn channels(client: *Client) !void {
 fn payloads(client: *Client) !void {
     const listener = try listen(client, other_channel);
     const longest: [longest_payload_bytes]u8 = @splat('x');
-    try expect_heard(client, listener, try client.submit_sql("SELECT pg_notify('other', repeat('x', 7999))"), other_channel, &longest);
+    try expect_notification(client, listener, try client.submit_sql("SELECT pg_notify('other', repeat('x', 7999))"), other_channel, &longest);
     _ = try client.expect_server_error(try client.submit_sql("SELECT pg_notify('other', repeat('x', 8000))"), .invalid_parameter_value);
     try stop(client, listener);
 }
 
-/// The server ends the session that listens, and the next one hears each channel.
+/// The server ends the session that listens, and the next one receives each channel.
 fn lost_session(client: *Client) !void {
     const listeners = [_]Handle{ try listen(client, channel), try listen(client, other_channel) };
     const ended = try client.read(statements.EndListener, .{});
@@ -118,7 +118,7 @@ fn lost_session(client: *Client) !void {
         try testing.expect(event.kind == .listening and !is_listening[place]);
         is_listening[place] = true;
     }
-    try expect_heard(client, listeners[0], try client.submit(trompa.Notify, .{ .channel = channel, .payload = "two" }), channel, "two");
+    try expect_notification(client, listeners[0], try client.submit(trompa.Notify, .{ .channel = channel, .payload = "two" }), channel, "two");
     for (listeners) |listener| try stop(client, listener);
 }
 

@@ -83,7 +83,7 @@ test "a certificate starts a session only when it is right in each way" {
         const alert = if (link.tls_failure) |failure| failure.alert else null;
         try testing.expectEqual(case.alert, alert);
         try testing.expectEqual(case.alert == null, link.has_started);
-        // The server hears why, and it never gets the name of the user.
+        // The server learns why, and it never gets the name of the user.
         try testing.expectEqual(case.alert, link.tls_server.session.alert_received());
         try testing.expectEqual(case.alert != null, link.server.input_bytes == 0);
     }
@@ -156,7 +156,7 @@ test "a server that does not take TLS gets nothing more, and its text stays unkn
     }
 }
 
-test "TLS needs an output with room for its first message, and texts that hold no zero byte" {
+test "TLS needs an output with space for its first message, and texts that hold no zero byte" {
     var fixture: Fixture = undefined;
     try fixture.load(.good, .web);
     var link: Link = undefined;
@@ -228,7 +228,7 @@ test "a request that did not go out does not follow the close" {
         try link.run_requests(scenario, &.{ .tls = secure });
         link.connection.submit(&scenario.requests[0]);
         link.connection.close(.deadline);
-        // With TLS, the server hears that the stream ends. In cleartext, the end of the stream says so.
+        // With TLS, the server learns that the stream ends. In cleartext, the end of the stream says so.
         const last = if (secure == null) 0 else tls.constants.alert_bytes;
         try testing.expectEqual(last, link.connection.send_buffer().len);
         try testing.expectEqual(.not_committed, link.connection.next().?.ended.outcome);

@@ -131,7 +131,7 @@ pub fn spoil(state: *State, transaction: *RequestSlot) void {
 
 /// An outer transaction lost statements that waited, so its end can go out now. It can have nothing left for a connection.
 pub fn settle(state: *State, root: *RequestSlot) void {
-    if (root.phase == .ending and submit.is_unheard(root)) return submit.end_unheard(state, root);
+    if (root.phase == .ending and submit.is_unsent(root)) return submit.end_unsent(state, root);
     if (root.connection) |index| _ = state.connections.change(index);
     if (root.transaction.is_queued and root.transaction.waiting.is_empty()) leave_queue(state, root);
 }
@@ -146,8 +146,8 @@ pub fn lose_transaction(state: *State, owner: *RequestSlot, cause: core.Cause) v
     if (owner.connection) |index| {
         const connection = state.connections.change(index);
         connection.transaction = null;
-        // The server can still hear nothing of the transaction, while a replica says where it is.
-        connection.owes_rollback = owner.transaction.is_begun;
+        // The server can still learn nothing of the transaction, while a replica says where it is.
+        connection.needs_rollback = owner.transaction.is_begun;
         owner.connection = null;
     }
     if (owner.phase == .ending) state.end_request(RequestSlot.index_of(owner.id), cause, .not_committed);

@@ -20,7 +20,7 @@ test "a request that is longer than a segment arrives whole" {
     try program.deinit();
 }
 
-test "a deadline ends a request on time, and the server hears of the cancel" {
+test "a deadline ends a request on time, and the server learns of the cancel" {
     try program.init(.{});
     try program.wait_for_connections(3);
     const start_ns = program.now().monotonic_ns;

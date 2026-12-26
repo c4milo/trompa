@@ -113,7 +113,7 @@ pub fn Pool(comptime options: Options) type {
             links: [options.replicated.len]connection.TableLink,
             replicated_columns: [options_module.replicated_columns(options)]u16,
             log_entries: [options.log_entries]LogEntry,
-            lent_failure: pool_status.LentFailure,
+            failure_copy: pool_status.FailureCopy,
             credential: [@max(options.token_bytes, scram.limits.password_bytes_max)]u8,
             identities: [limits.identities_max]tls.Identity,
         },
@@ -152,7 +152,7 @@ pub fn Pool(comptime options: Options) type {
                 .is_handshake_used = &self.internal.is_handshake_used,
                 .requests = &self.internal.requests,
                 .log_entries = &self.internal.log_entries,
-                .lent_failure = &self.internal.lent_failure,
+                .failure_copy = &self.internal.failure_copy,
                 .credential = &self.internal.credential,
                 .identities = &self.internal.identities,
             }, &self.internal.connections, config, crypto);
@@ -349,7 +349,7 @@ pub fn Pool(comptime options: Options) type {
         }
 
         /// Writes the operations that the pool needs now, and returns their count. The caller starts each of them,
-        /// and says how it ended with `complete`. With room for `operations_max`, none waits.
+        /// and says how it ended with `complete`. With space for `operations_max`, none waits.
         pub fn turn(self: *Self, now: Now, operations: []Operation) usize {
             return self.internal.state.turn(now, operations);
         }

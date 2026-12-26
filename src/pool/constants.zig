@@ -32,7 +32,7 @@ pub const microseconds_per_second: i64 = 1_000_000;
 /// The clock of PostgreSQL starts on 2000-01-01.
 pub const unix_seconds_of_2000: i64 = 946_684_800;
 
-/// The time of a session that no server hears of. stdx refuses zero, which a program without a clock gives.
+/// The time of a session that no server learns of. stdx refuses zero, which a program without a clock gives.
 pub const unix_seconds_unread: u64 = 1;
 
 /// A connection lives up to a tenth less than its age, so that all of them do not end together.

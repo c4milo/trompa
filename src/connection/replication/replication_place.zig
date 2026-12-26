@@ -31,7 +31,7 @@ pub const Place = struct {
     /// The last place that the server said when it had nothing to send.
     seen: Position = log_start,
     /// The last place that the slot can have from this client, or from the run of the program before it.
-    said: Position = log_start,
+    reported: Position = log_start,
 
     /// `after` is the last position that the program stored in an earlier run.
     pub fn init(after: ?Position) Place {
@@ -41,14 +41,14 @@ pub const Place = struct {
 
     /// What the client tells the server that it has stored. A place that the server said with nothing to send counts once
     /// the program has confirmed each commit that came. So a slot whose tables are quiet holds back no log.
-    pub fn told(self: *const Place) Position {
+    pub fn flush_position(self: *const Place) Position {
         return if (self.confirmed.includes(self.given)) later(self.confirmed, self.seen) else self.confirmed;
     }
 
     /// The client tells the server what it has stored.
     pub fn say(self: *Place) Position {
-        self.said = later(self.said, self.told());
-        return self.told();
+        self.reported = later(self.reported, self.flush_position());
+        return self.flush_position();
     }
 
     /// Notes what the program has stored. A position that is not later than the last one says nothing new. False for a
@@ -73,7 +73,7 @@ pub const Place = struct {
     pub fn can_start(self: *const Place, server: *const Server) bool {
         // An earlier run can have told the server more than the program has. So the first session cannot ask this. The others
         // compare the slot with what the client said, because it says less once another commit has come.
-        const is_same_slot = self.is_first or self.said.includes(server.slot);
+        const is_same_slot = self.is_first or self.reported.includes(server.slot);
         const has_what_came = server.end.includes(self.given) and server.shared.includes(self.given);
         return is_same_slot and has_what_came;
     }
@@ -82,10 +82,10 @@ pub const Place = struct {
     /// the same.
     pub fn start(self: *Place, server: *const Server) Position {
         assert(self.can_start(server));
-        if (self.is_first) self.said = server.slot;
+        if (self.is_first) self.reported = server.slot;
         self.is_first = false;
         self.seen = earlier(self.seen, earlier(server.shared, server.end));
-        return self.told();
+        return self.flush_position();
     }
 };
 
@@ -112,15 +112,15 @@ fn server_at(slot: u64, end: u64) Server {
 test "a quiet log is confirmed only when each commit is" {
     var place: Place = .init(null);
     place.see(at(5));
-    try testing.expectEqual(at(5), place.told());
+    try testing.expectEqual(at(5), place.flush_position());
     place.give(at(8));
     place.see(at(12));
-    try testing.expectEqual(at(0), place.told());
+    try testing.expectEqual(at(0), place.flush_position());
     try testing.expect(place.confirm(at(8)));
-    try testing.expectEqual(at(12), place.told());
+    try testing.expectEqual(at(12), place.flush_position());
     // An older place of the server says nothing new.
     place.see(at(11));
-    try testing.expectEqual(at(12), place.told());
+    try testing.expectEqual(at(12), place.flush_position());
 }
 
 test "a program confirms what came, and an earlier position changes nothing" {
@@ -129,7 +129,7 @@ test "a program confirms what came, and an earlier position changes nothing" {
     place.give(at(6));
     place.give(at(9));
     try testing.expect(place.confirm(at(6)) and place.confirm(at(5)));
-    try testing.expectEqual(at(6), place.told());
+    try testing.expectEqual(at(6), place.flush_position());
     try testing.expect(!place.confirm(at(10)));
 }
 

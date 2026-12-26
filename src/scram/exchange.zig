@@ -220,7 +220,7 @@ pub const Exchange = struct {
         hmac.wipe(&self.server_signature);
     }
 
-    /// The parts are as long as their limits at most, and `output` has room for the longest message.
+    /// The parts are as long as their limits at most, and `output` has space for the longest message.
     fn write(self: *Exchange, parts: []const []const u8) []const u8 {
         var writer: core.Writer = .init(&self.output);
         for (parts) |part| writer.put(part) catch unreachable;

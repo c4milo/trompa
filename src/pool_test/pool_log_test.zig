@@ -76,13 +76,13 @@ test "the first answer and the end have a time each" {
 test "a channel has its LISTEN in its span, whatever ran last" {
     var bench: pool_bench.Bench(fixtures.listening) = undefined;
     try bench.init(&fixtures.config);
-    for ([_]bool{ false, true }) |is_heard| {
+    for ([_]bool{ false, true }) |was_sent| {
         const handle = try bench.pool.listen("changes", &.{}, bench.network.now_ns);
-        if (is_heard) try bench.run_for(0);
+        if (was_sent) try bench.run_for(0);
         try testing.expect(bench.pool.cancel(handle, bench.network.now_ns));
         const span = (try take_final(&bench)).kind.failed.span;
         try testing.expectEqualStrings("LISTEN \"changes\"", span.sql);
-        try testing.expectEqual(is_heard, span.sent_ns != null);
+        try testing.expectEqual(was_sent, span.sent_ns != null);
     }
     try bench.finish(0);
 }

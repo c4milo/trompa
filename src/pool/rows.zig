@@ -20,7 +20,7 @@ pub const Rows = struct {
     internal: struct {
         /// Null for SQL that is known only at run time.
         statement: ?*const value.Description,
-        /// They lie in the connection, which must hear of a row that breaks the protocol.
+        /// They lie in the connection, which must learn of a row that breaks the protocol.
         rows: *connection.Rows,
         row: ?wire.row.Row = null,
         /// The statement of the last `next`, once it was the right one.

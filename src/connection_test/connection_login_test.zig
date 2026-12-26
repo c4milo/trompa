@@ -48,7 +48,7 @@ test "the simulated server and the connection log in as PostgreSQL and its clien
     }
 }
 
-test "a login is bound over TLS, and an output with little room changes nothing" {
+test "a login is bound over TLS, and an output with little space changes nothing" {
     for (0..4) |bits| {
         try expect_start(&.{
             .server = .{ .version_max = sim.constants.protocol_3_0, .login = .{ .password = "pencil", .end_point = hash } },

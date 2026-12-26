@@ -298,7 +298,7 @@ test "a client that leaves tells the server of a quiet log" {
     try testing.expect(link.move());
     try testing.expectEqual(null, link.connection.next());
     try testing.expect(link.database.log.slot.?.confirmed < link.database.log.end);
-    try link.say_goodbye();
+    try link.send_terminate();
     try testing.expectEqual(link.database.log.end, link.database.log.slot.?.confirmed);
 }
 

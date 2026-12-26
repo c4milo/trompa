@@ -45,7 +45,7 @@ pub fn HandleOf(comptime Resolver: type) type {
 }
 
 /// Asks for both families. Returns false when no question is left to wait for: the text is no name, or the resolver
-/// has no room.
+/// has no space.
 pub fn start(resolver: anytype, name: anytype, text: []const u8, now_ns: u64) bool {
     assert(!name.is_waiting());
     name.* = .{};

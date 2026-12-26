@@ -18,7 +18,7 @@ const Name = @import("server_statements.zig").Name;
 const Report = script_module.Report;
 const Server = @import("server.zig").Server;
 
-/// What a session for a replication has sent and heard.
+/// What a session for a replication has sent and received.
 pub const Stream = struct {
     /// Whether the client asked for such a session.
     is_on: bool = false,
@@ -28,7 +28,7 @@ pub const Stream = struct {
     /// Each change before this place is sent.
     sent: u64 = 0,
     /// The last place that the server said when it had nothing to send.
-    said: u64 = 0,
+    reported: u64 = 0,
     /// Whether the client must answer. PostgreSQL ends the session when it does not.
     is_reply_due: bool = false,
     described: [limits.tables_max]u32 = undefined,
@@ -63,7 +63,7 @@ pub fn query(server: *Server, sql: []const u8) void {
     const log = &server.database.log;
     if (std.mem.eql(u8, sql, "IDENTIFY_SYSTEM")) return identify(server, log);
     if (std.mem.startsWith(u8, sql, "SELECT s.slot_name, ")) return check(server, log, sql);
-    if (std.mem.startsWith(u8, sql, history_start)) return tell_history(server, log, sql[history_start.len..]);
+    if (std.mem.startsWith(u8, sql, history_start)) return send_history(server, log, sql[history_start.len..]);
     if (std.mem.startsWith(u8, sql, start_start)) return start(server, log, sql);
     if (std.mem.startsWith(u8, sql, make_start)) return ask_slot(server, log, sql[make_start.len..]);
     server.fault("the server knows no such command");
@@ -112,7 +112,7 @@ fn literal_after(sql: []const u8, marker: []const u8) []const u8 {
     return parts.next() orelse "";
 }
 
-fn tell_history(server: *Server, log: *const Log, number: []const u8) void {
+fn send_history(server: *Server, log: *const Log, number: []const u8) void {
     const timeline = std.fmt.parseInt(u32, number, constants.decimal) catch return server.fault("a timeline is no number");
     // The first timeline has no history.
     if (timeline != log.timeline or timeline == 1) return run.fail(server, &.{ .code = "58P01", .message = "could not open the history of the timeline" });
@@ -175,7 +175,7 @@ fn start(server: *Server, log: *Log, sql: []const u8) void {
     if (slot.?.is_lost) return run.fail(server, &.{ .code = "55000", .message = "can no longer access replication slot" });
     slot.?.owner = server.options.process_id;
     const from = @max(@intFromEnum(place), slot.?.confirmed);
-    server.stream = .{ .is_on = true, .transaction = log.first_after(from), .sent = from, .said = from, .is_text = is_text };
+    server.stream = .{ .is_on = true, .transaction = log.first_after(from), .sent = from, .reported = from, .is_text = is_text };
     server.send(server_message.copy_response, .{ 'W', 0, false });
     server.phase = .streaming;
     server.flush();
@@ -207,30 +207,30 @@ fn take_status(server: *Server, data: []const u8) core.Reader.Error!void {
     if (flushed > stream.sent) return server.fault("the client says that it has what the server did not send");
     const slot = &server.database.log.slot.?;
     slot.confirmed = @max(slot.confirmed, flushed);
-    slot.told_at_us = clock_us;
+    slot.status_at_us = clock_us;
     stream.statuses += 1;
     stream.is_reply_due = false;
     if (wants_reply == 1) say_place(server, false);
 }
 
 fn say_place(server: *Server, wants_reply: bool) void {
-    server.stream.said = server.stream.sent;
+    server.stream.reported = server.stream.sent;
     server.stream.is_reply_due = wants_reply;
     server.send(change_message.keepalive, .{ server.stream.sent, wants_reply });
     server.flush();
 }
 
-/// Asks the client for an answer, as a server does when it heard nothing for a while.
+/// Asks the client for an answer, as a server does when it received nothing for a while.
 pub fn ask_reply(server: *Server) void {
     assert(server.phase == .streaming);
     say_place(server, true);
 }
 
 /// Whether the log has something that the client has not got.
-pub fn has_news(server: *const Server) bool {
+pub fn has_pending(server: *const Server) bool {
     const stream = &server.stream;
     const has_space = server.output.len - server.output_len > limits.replication_free_bytes_min;
-    return server.phase == .streaming and has_space and stream.said < server.database.log.end;
+    return server.phase == .streaming and has_space and stream.reported < server.database.log.end;
 }
 
 /// Makes the slot that a client waits for, or sends one message. Returns whether there was one of them.
@@ -242,7 +242,7 @@ pub fn go_on(server: *Server, now_ns: u64) bool {
 }
 
 fn send_next(server: *Server) bool {
-    if (!has_news(server)) return false;
+    if (!has_pending(server)) return false;
     const stream = &server.stream;
     const log = &server.database.log;
     if (stream.transaction == log.transaction_count) {
@@ -259,7 +259,7 @@ fn send_next(server: *Server) bool {
         send_change(server, log, &transaction.changes[stream.step - 1], transaction.commit);
     } else {
         stream.sent = transaction.end;
-        stream.said = transaction.end;
+        stream.reported = transaction.end;
         server.send(change_message.commit, .{transaction});
         stream.transaction += 1;
     }

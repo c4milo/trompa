@@ -22,7 +22,7 @@ pub fn receive(self: *Replication, body: []const u8) Error!Step {
         .keepalive => |*keepalive| {
             self.see(keepalive.end);
             self.place.see(keepalive.end);
-            if (keepalive.wants_reply) self.tell(false);
+            if (keepalive.wants_reply) self.request_status(false);
             return .go_on;
         },
         .log_data => |*data| {

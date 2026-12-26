@@ -84,8 +84,8 @@ pub const Replication = struct {
     /// How much of the last session's log is in this one.
     shared: ?Position = null,
     is_in_transaction: bool = false,
-    /// Whether bytes of the server came since `take_heard`.
-    is_heard: bool = false,
+    /// Whether bytes of the server came since `take_received`.
+    has_received: bool = false,
     /// The last change that came.
     change: Change = .{ .kind = .insert },
 
@@ -175,7 +175,7 @@ pub const Replication = struct {
     /// middle of the log.
     pub fn kept_bytes(self: *const Replication) u64 {
         if (self.purpose == .new_slot) return 0;
-        return @intFromEnum(self.server_end) -| @intFromEnum(self.place.said);
+        return @intFromEnum(self.server_end) -| @intFromEnum(self.place.reported);
     }
 
     /// Takes a row that answers a command.
@@ -278,21 +278,21 @@ pub const Replication = struct {
     /// Notes what the program has stored, and tells the server. False for a position that the program cannot have from here.
     pub fn confirm(self: *Replication, position: Position) bool {
         if (!self.place.confirm(position)) return false;
-        self.tell(false);
+        self.request_status(false);
         return true;
     }
 
     /// Tells the server how far the program is, as soon as the output is free.
-    pub fn tell(self: *Replication, asks_for_reply: bool) void {
+    pub fn request_status(self: *Replication, asks_for_reply: bool) void {
         if (self.stage != .streaming) return;
         if (asks_for_reply) self.due.status = .asks_for_reply;
         if (self.due.status == .none) self.due.status = .plain;
     }
 
     /// Whether the server said something since the last call.
-    pub fn take_heard(self: *Replication) bool {
-        defer self.is_heard = false;
-        return self.is_heard;
+    pub fn take_received(self: *Replication) bool {
+        defer self.has_received = false;
+        return self.has_received;
     }
 
     pub fn has_due(self: *const Replication) bool {

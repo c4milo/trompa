@@ -17,7 +17,7 @@ const TakeJob = trompa.Statement(
     struct { task: []const u8 },
 );
 
-/// `listener` gives the client one connection more, which hears the notifications.
+/// `listener` gives the client one connection more, which receives the notifications.
 const Client = trompa_rotor.Client(.{ .statements = &.{ AddJob, TakeJob, trompa.Notify }, .connections = 2, .requests = 8, .listener = true });
 
 const tasks = [_][]const u8{ "send the welcome mail", "resize the photo" };
@@ -35,7 +35,7 @@ pub fn main(init: std.process.Init) !void {
     try client.finish();
 }
 
-/// The row and the NOTIFY commit together. So a worker that hears of the job finds it.
+/// The row and the NOTIFY commit together. So a worker that learns of the job finds it.
 fn add(task: []const u8) !void {
     _ = try client.submit_batch(.{ .{ AddJob, .{ .task = task } }, .{ trompa.Notify, .{ .channel = "jobs" } } }, .{});
 }

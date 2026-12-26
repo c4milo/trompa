@@ -125,10 +125,10 @@ test "a request for a replica says why the others do not work, though the primar
     var config = fixtures.config;
     config.endpoints = &fixtures.endpoints;
     config.connect_ns = fixtures.minute_ns;
-    for ([_]enum { works, loses_one, says_nothing }{ .works, .loses_one, .says_nothing }) |primary| {
+    for ([_]enum { works, loses_one, no_response }{ .works, .loses_one, .no_response }) |primary| {
         var bench: TwoPrimaryBench = undefined;
         try bench.init(&config);
-        if (primary == .says_nothing) bench.network.hosts[0].kind = .silent;
+        if (primary == .no_response) bench.network.hosts[0].kind = .silent;
         // The first of the two says nothing until the deadline, so it can still turn out to work.
         bench.network.hosts[1].kind = .silent;
         bench.network.hosts[2].kind = .down;
@@ -143,7 +143,7 @@ test "a request for a replica says why the others do not work, though the primar
         const idle: u8 = switch (primary) {
             .works => 2,
             .loses_one => 1,
-            .says_nothing => 0,
+            .no_response => 0,
         };
         try testing.expectEqual(idle, status.idle);
         try testing.expectEqual(primary == .loses_one, status.last_failure != null);

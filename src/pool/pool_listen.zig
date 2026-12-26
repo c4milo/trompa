@@ -1,4 +1,4 @@
-//! The channels that a program listens to, and the one connection that hears them (docs/design.md §4, "LISTEN and
+//! The channels that a program listens to, and the one connection that receives them (docs/design.md §4, "LISTEN and
 //! NOTIFY"). That connection runs one LISTEN or UNLISTEN at a time, and no request of the queue.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -32,7 +32,7 @@ pub fn listen(state: *State, name: []const u8, options: *const event_module.List
     return @enumFromInt(slot.id);
 }
 
-/// Copies the name, and writes the two commands behind it. The pool checks at compile time that they have room.
+/// Copies the name, and writes the two commands behind it. The pool checks at compile time that they have space.
 fn write_channel(memory: []u8, name: []const u8) RequestSlot.Channel {
     var writer: core.Writer = .init(memory);
     write_commands(&writer, name) catch unreachable;
@@ -121,7 +121,7 @@ pub fn stop(state: *State, index: Index, cause: core.Cause) void {
     ask(state, index);
 }
 
-/// A notification of a channel that the program hears. Null for another one, whose LISTEN or UNLISTEN is on its way.
+/// A notification of a channel that the program receives. Null for another one, whose LISTEN or UNLISTEN is on its way.
 pub fn on_notification(state: *State, slot: *ConnectionSlot, notification: *const connection_module.Notification) void {
     const index = find(state, notification.channel) orelse return;
     if (state.memory.requests[index].phase != .listening) return;

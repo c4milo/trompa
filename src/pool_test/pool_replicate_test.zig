@@ -75,7 +75,7 @@ fn expect_last_entry(bench: *const Bench, tag: Tag) !*const pool_module.LogEntry
     return last.?;
 }
 
-test "a program gets each change, and its server hears so" {
+test "a program gets each change, and its server learns it" {
     var bench: Bench = undefined;
     _ = try start(&bench, &fixtures.config, 2);
     try testing.expectEqual(log_end(&bench), confirmed(&bench));
@@ -147,7 +147,7 @@ test "a slot keeps what the program has not confirmed, and the log says once tha
     }
     bench.log.count = 0;
     try bench.pool.confirm(handle, bench.record.program.position.?);
-    // The server has not heard it.
+    // The server has not received it.
     try testing.expectEqual(1, @intFromEnum(bench.pool.status().replication.?.confirmed));
     try bench.run_for(status_ns);
     try testing.expectEqual(log_end(&bench), confirmed(&bench));
@@ -168,7 +168,7 @@ test "a slot keeps what the program has not confirmed, and the log says once tha
 
 test "each word to the server has the time" {
     const now_us = (@as(i64, sim.certificates.valid_at) - pool_module.constants.unix_seconds_of_2000) * pool_module.constants.microseconds_per_second;
-    for ([_]enum { status, confirm, goodbye }{ .status, .confirm, .goodbye }) |word| {
+    for ([_]enum { status, confirm, cancel }{ .status, .confirm, .cancel }) |word| {
         errdefer std.debug.print("{t}\n", .{word});
         var bench: Bench = undefined;
         try init(&bench, &fixtures.config);
@@ -176,9 +176,9 @@ test "each word to the server has the time" {
         if (word == .confirm) commit(&bench, 1);
         const handle = try replicate(&bench);
         try bench.run_for(if (word == .status) status_ns else 0);
-        if (word == .goodbye) try testing.expect(bench.pool.cancel(handle, bench.network.now_ns));
+        if (word == .cancel) try testing.expect(bench.pool.cancel(handle, bench.network.now_ns));
         try bench.run_for(0);
-        try testing.expectEqual(now_us, bench.network.database.log.slot.?.told_at_us);
+        try testing.expectEqual(now_us, bench.network.database.log.slot.?.status_at_us);
         try bench.finish(0);
     }
 }
@@ -333,7 +333,7 @@ test "a pool replicates again after the program has the final event" {
     try bench.expect_finals(&.{.{ .handle = second, .cause = .closed, .outcome = .not_committed }});
 }
 
-test "the server hears the last position when the program ends the replication" {
+test "the server receives the last position when the program ends the replication" {
     var bench: Bench = undefined;
     const handle = try start(&bench, &fixtures.config, 1);
     bench.record.confirms = false;

@@ -176,7 +176,7 @@ test "a position comes with what did what it was for, and with nothing else" {
     try bench.run_for(0);
     try bench.expect_finals(&.{.{ .handle = read, .outcome = .committed }});
     try testing.expectEqual(1, @intFromEnum(bench.record.position.?));
-    // A rollback, and a commit that no server heard of.
+    // A rollback, and a commit that no server learned of.
     const rolled_back = try bench.begin(second_ns);
     _ = try bench.submit_in(rolled_back, Insert, .{ .id = 1 }, second_ns);
     _ = try bench.pool.rollback(rolled_back, &with_position(&bench), now_ns);
@@ -307,13 +307,13 @@ test "a transaction that waits for the position of a replica ends in each way" {
             .close => unreachable,
         }
         bench.record.finals_count = 0;
-        // The connections are idle again, and no server had to roll back what it never heard of.
+        // The connections are idle again, and no server had to roll back what it never learned of.
         try testing.expectEqual(2, bench.pool.status().replicas.idle);
         try bench.finish(@intFromBool(way == .deadline));
     }
 }
 
-test "a replica rolls back no transaction that it never heard of" {
+test "a replica rolls back no transaction that it never learned of" {
     for ([_]bool{ false, true }) |is_abandoned| {
         var bench: Bench = undefined;
         try init(&bench);

@@ -140,7 +140,7 @@ fn copy_and_follow(client: *Client) !void {
     try drop(client);
 }
 
-/// Waits until the last session has let go of its slot and of its snapshot. The client hears of the end before the server does
+/// Waits until the last session has let go of its slot and of its snapshot. The client learns of the end before the server does
 /// both, and the server leaves `pg_stat_activity` after them: `before_shmem_exit` and `on_shmem_exit` in ipc.c.
 fn wait_for_end(client: *Client) !void {
     for (0..end_reads_max) |_| {

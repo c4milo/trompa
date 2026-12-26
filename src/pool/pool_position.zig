@@ -89,7 +89,7 @@ pub fn hold(slot: *ConnectionSlot, index: Index, kind: *const event_module.Event
     return true;
 }
 
-/// The transaction starts when the replica has what it must see. If not, the primary runs it. The server has not heard of it.
+/// The transaction starts when the replica has what it must see. If not, the primary runs it. The server has not learned of it.
 fn start_transaction(state: *State, slot: *ConnectionSlot, index: Index, position: ?core.Position) void {
     const owner = &state.memory.requests[index];
     const after = owner.after orelse return;
@@ -101,7 +101,7 @@ fn start_transaction(state: *State, slot: *ConnectionSlot, index: Index, positio
     slot.transaction = null;
     owner.connection = null;
     if (owner.transaction.waiting.is_empty()) {
-        if (owner.phase == .ending) submit.end_unheard(state, owner);
+        if (owner.phase == .ending) submit.end_unsent(state, owner);
         return;
     }
     owner.use_primary();
@@ -109,7 +109,7 @@ fn start_transaction(state: *State, slot: *ConnectionSlot, index: Index, positio
     state.queue.push_first(state.memory.requests, index);
 }
 
-/// Gives a request to the primary that a replica answered without what the request must see. The program has heard nothing
+/// Gives a request to the primary that a replica answered without what the request must see. The program has received nothing
 /// of it, and a standby changes nothing, so it can run again. False when that is not so, or when the program stopped it.
 pub fn ask_primary(state: *State, slot: *const ConnectionSlot, index: Index, ended: *const connection_module.Ended) bool {
     const running = &state.memory.requests[index];

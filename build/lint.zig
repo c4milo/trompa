@@ -23,6 +23,7 @@ const canary_rules = [_][]const u8{
     "unreleased-acquire",
     "global-state",
     "typed-constants",
+    "standard-terms",
 };
 
 /// The three findings of the typed-constants rule: a limit in a constants file, a limit in a file that
@@ -42,6 +43,7 @@ const canary_source =
     \\const other = @import("/canary/other.zig");
     \\const canary_slots_max: usize = 4;
     \\var shared: u32 = 0;
+    \\threadlocal var silence_ns: u64 = 0;
     \\pub fn canary(allocator: std.mem.Allocator) !void {
     \\    _ = allocator;
     \\    _ = std.posix;

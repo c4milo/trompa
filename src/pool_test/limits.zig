@@ -61,7 +61,7 @@ pub const request_writes_max: usize = 2;
 pub const test_notices_max: usize = 160;
 
 /// The most events of `listen` that a record keeps between two checks.
-pub const news_max: usize = 16;
+pub const listen_events_max: usize = 16;
 
 /// The entries of a log that a check keeps for the test that asks for them.
 pub const log_entries_max: usize = 16;

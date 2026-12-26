@@ -1,4 +1,4 @@
-//! Writes the messages of one request, as many at a time as the output has room for (docs/design.md §6).
+//! Writes the messages of one request, as many at a time as the output has space for (docs/design.md §6).
 //! It writes a statement whole or not at all, so the output holds the longest one (`statement_bytes`).
 const std = @import("std");
 const assert = std.debug.assert;
@@ -59,7 +59,7 @@ pub const WriteCursor = struct {
     }
 
     /// Writes until the request is whole, or until it waits for the server to describe its statements. When
-    /// it fails, the output has no room for the next message, and a later call goes on from there.
+    /// it fails, the output has no space for the next message, and a later call goes on from there.
     /// `is_sync_safe` says that the server drops no Sync of a COPY any more.
     pub fn write(self: *WriteCursor, writer: *Writer, request: *const Request, statements: []const value.Description, is_sync_safe: bool) Error!void {
         // Each pass writes a statement at least, or BEGIN, or a savepoint, or a Sync, or it is the last.
@@ -238,7 +238,7 @@ fn write_query(writer: *Writer, request: *const Request, rolls_back: bool) Error
     try no_zero(wire.client.query(writer, sql));
 }
 
-/// The SQL of a request holds no zero byte (`Request`), so the one failure is a lack of room.
+/// The SQL of a request holds no zero byte (`Request`), so the one failure is a lack of space.
 fn no_zero(result: anytype) Error!@typeInfo(@TypeOf(result)).error_union.payload {
     return result catch |err| switch (err) {
         error.NoSpaceLeft => error.NoSpaceLeft,

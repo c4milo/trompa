@@ -33,7 +33,7 @@ pub const Status = struct {
     busy: usize,
     starting: usize,
     replicas: ReplicaStatus = .{},
-    /// Whether the connection that hears notifications has a session. While it has none, the program hears nothing.
+    /// Whether the connection that receives notifications has a session. While it has none, the program learns nothing.
     is_listener_ready: bool = false,
     /// The replication that goes on. Null: there is none.
     replication: ?replicate.ReplicationStatus = null,
@@ -68,11 +68,11 @@ pub const LastFailure = struct {
 };
 
 /// A copy for the program, which a connection that fails later does not change.
-pub const LentFailure = struct {
+pub const FailureCopy = struct {
     last: LastFailure,
     failure: ConnectFailure,
 
-    fn lend(self: *LentFailure, last: *const LastFailure) ?*const ConnectFailure {
+    fn copy(self: *FailureCopy, last: *const LastFailure) ?*const ConnectFailure {
         self.last = last.*;
         self.failure = self.last.view() orelse return null;
         return &self.failure;
@@ -82,7 +82,7 @@ pub const LentFailure = struct {
 /// Why a request that has ended found no connection until its deadline, or null.
 pub fn explain(state: *State, slot: *const RequestSlot) ?*const ConnectFailure {
     if (slot.end.cause != .deadline) return null;
-    return state.memory.lent_failure.lend(switch (slot.lacked_server orelse return null) {
+    return state.memory.failure_copy.copy(switch (slot.lacked_server orelse return null) {
         .primary => state.last_failures.getPtrConst(.primary),
         .replica => state.last_failures.getPtrConst(.replica),
     });
