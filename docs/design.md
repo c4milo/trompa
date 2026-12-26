@@ -74,7 +74,7 @@ Each was read at its main branch on 2026-12-22, and stdx at the commit that coli
 | --- | --- | --- | --- |
 | stdx | `942d4fc`, 0.13.0, and since 0.3.0 `e3729a1` | `stdx.crypto.tls.Client`, `stdx.crypto.scram`, `stdx.crypto.hash`, `stdx.unicode.utf8` | Unicode normalization (NFKC), which SCRAM needs for a password outside ASCII |
 | rotor | `e37c751`, and since 0.2.0 `8079d23`, the first with Unix sockets, and `6433b38` for a reactor | `rotor.Loop`: connect, receive, send, close and the stored limit. `rotor.SharedLoop`: records, tasks and pollers | an option for TCP keepalive |
-| cocuyo | `1695d41`, 0.10.0, and `02b67d0` for a reactor | `cocuyo_rotor`'s `Resolver` and `resolv_conf`, in the rotor layer alone | `/etc/hosts`, which the client reads itself (§4) |
+| cocuyo | `1695d41`, 0.10.0, and `375e2aa` for a reactor | `cocuyo_rotor`'s `Resolver` and `resolv_conf`, in the rotor layer alone | `/etc/hosts`, which the client reads itself (§4) |
 | colibri | `2b7a9ec`, 0.30.0 | its rules and its layout | its TLS client does not give the server's certificate to the program |
 | pepegrillo | `6421376` | lint, the complexity score at 15, the commit linter, and the TLA+ and coverage tools | nothing |
 | sapo | `485599b` | `add_proofs`, for the proofs of §13. A tool alone, never linked | it does not model inline assembly |
@@ -261,15 +261,19 @@ where the program runs the loop. An attached client has the same calls, but for 
 `drive` and `apply`. `ClientOptions` has each field of `PoolOptions`, and `reactor`.
 
 ```zig
-pub const AttachedPlace = struct {
+pub const AttachedInitOptions = struct {
+    io: std.Io,
     loop: *rotor.SharedLoop,       // what `Reactor.shared()` gives
     group: rotor.SchedulingGroup,  // where the client works, with its shares of the time
     task: *rotor.Task,             // the program's own, which calls `take` until it gives null
+    config: trompa.Config,
+    name_servers: []const NameServer = &.{},
 };
 ```
 
-1. `AttachedInitOptions` has a `place` where `InitOptions` has a `loop`. The reactor has ticked once before `init`, because
-   its clock is 0 until then, and the client reads that clock alone. Before the tick, `init` gives `ReactorHasNotTicked`.
+1. `AttachedInitOptions` has a `group` and a `task` beside the `loop`, as a client of colibri has a `group`. The reactor has
+   ticked once before `init`, because its clock is 0 until then, and the client reads that clock alone. Before the tick,
+   `init` gives `ReactorHasNotTicked`.
 2. Each operation has a record of rotor's, so rotor gives its event to the client, and the program's `tick` gives none.
    The event waits in the client until the client's own task runs, in the group.
 3. One run of the task takes 8 events at most, `attached_events_per_run_max`. It pays one unit of the group's budget for
@@ -690,7 +694,7 @@ A search index then has this loop:
 12. `replicate` has no timeout. It ends with `cancel`, with `close`, with an error of the server, or with one of the causes
     here. A lost connection does not end it. The errors that can pass do not end it either, such as a server that starts, or
     another session that has the slot: the pool then asks again. `status().replication.last_failure` has the last one.
-13. A server that says nothing for `replication_silence_ns` is lost, and the pool opens another session. The server can be
+13. A server that says nothing for `replication_timeout_ns` is lost, and the pool opens another session. The server can be
     silent while it reads a long transaction of other tables.
 14. A publication that is not there ends the replication with `no_publication`. So does a change from before the publication.
 15. A column of a domain is refused with `type_mismatch`, because the server names the domain and not its type.
@@ -1097,7 +1101,7 @@ pub const DriverOptions = struct {
 8. The driver sends with a call of its own, which never waits. The socket takes most sends whole and at once. The loop gets
    a send only when the socket has no space or the stream broke. It then waits for the space, or says what happened.
 
-9. A driver of the kind `.attached` runs on a reactor. `init` takes an `AttachedPlace`, whose task calls `run(now)` in place of
+9. A driver of the kind `.attached` runs on a reactor. `init` takes `AttachedOptions`, whose task calls `run(now)` in place of
    `drive`, `apply` and `limit`. The program calls `wake` after each other call to the pool, and `leave` in the task once
    the pool has `closed`. The task can run once more after that, for the resolver, and a second `leave` does nothing. The
    pool has `turn_deadline`, which counts no event that waits for `take`, and `has_event`.
@@ -1887,7 +1891,7 @@ measured, unless the reason says otherwise.
 | `connection_age_ns` | 30 min, option | less up to a tenth, at random; the connection that listens has none |
 | `backoff_ns_min`, `_max` | 100 ms and 10 s, options | |
 | `replication_status_ns` | 10 s | how often the server of a replication hears how far the program is |
-| `replication_silence_ns` | 60 s, option | the default of PostgreSQL's own `wal_receiver_timeout` |
+| `replication_timeout_ns` | 60 s, option | the default of PostgreSQL's own `wal_receiver_timeout` |
 | `replication_command_bytes_max` | 1,024 | the longest command that starts a replication |
 | `name_bytes_max` | 63 | PostgreSQL's limit for the name of a slot, a publication, a schema or a table |
 | `farewell_ns_max` | 1 s | how long the last words of a connection wait for the socket |
@@ -2342,6 +2346,7 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
     2026-12-26 that the libraries share one loop in the same way, as colibri's decision 205 has it, and that the option
     has the names of colibri's decision 207, which say how the client gets its events. What it beat:
     - The name `.shared`, and a type `SharedClient`. It sounds like threads that share a client.
+    - A struct `AttachedPlace` in the field `place`. The loop, the group and the task are options as the others are.
     - Each program gives each event to its owner. That is the plain loop, which stays. But each program then writes the same
       code, and one library's work can hold up the others.
     - A driver of its own for the reactor. It would be the plain one again, but for where an event comes from.

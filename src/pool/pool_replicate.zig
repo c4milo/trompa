@@ -186,7 +186,7 @@ pub fn on_status_due(state: *State, index: u8) void {
     const replicator = &state.replicator;
     // While the program has an event, the connection reads nothing.
     if (replicator.replication.take_heard() or slot.stash != null) replicator.heard_ns = now_ns;
-    if (now_ns -| replicator.heard_ns >= state.config.replication_silence_ns) {
+    if (now_ns -| replicator.heard_ns >= state.config.replication_timeout_ns) {
         slot.is_probe_lost = true;
         slot.limit_ns = never;
         return slot.close(.deadline, now_ns);

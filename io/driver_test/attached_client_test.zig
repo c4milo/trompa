@@ -36,8 +36,14 @@ const Owner = struct {
     fn start_with(self: *Owner, name_servers: []const trompa_rotor.NameServer) !void {
         self.task = .init(Owner, "task", on_task);
         self.is_woken = false;
-        const place: trompa_rotor.AttachedPlace = .{ .loop = program.reactor.shared(), .group = program.group, .task = &self.task };
-        try self.client.init(.{ .io = testing.io, .place = place, .config = servers.config, .name_servers = name_servers });
+        try self.client.init(.{
+            .io = testing.io,
+            .loop = program.reactor.shared(),
+            .group = program.group,
+            .task = &self.task,
+            .config = servers.config,
+            .name_servers = name_servers,
+        });
     }
 
     fn next(self: *Owner) !trompa.Event {

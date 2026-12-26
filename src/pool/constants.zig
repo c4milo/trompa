@@ -24,7 +24,7 @@ pub const backoff_ns_max_default: u64 = 10 * nanoseconds_per_second;
 pub const replication_status_ns: u64 = 10 * nanoseconds_per_second;
 /// The server can say nothing while it reads a long transaction of other tables. PostgreSQL's own `wal_receiver_timeout` has
 /// the same default.
-pub const replication_silence_ns_default: u64 = 60 * nanoseconds_per_second;
+pub const replication_timeout_ns_default: u64 = 60 * nanoseconds_per_second;
 /// The log has an entry when a slot keeps more than one part in so many of what the server allows.
 pub const replication_late_divisor: u64 = 2;
 
