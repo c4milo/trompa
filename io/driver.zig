@@ -133,6 +133,13 @@ pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
             self.internal.part.wake();
         }
 
+        /// Starts what the pool has to do now. The program can call it before a tick, in place of `wake`, once it called the
+        /// pool. A task runs only after the wait of a tick, so `wake` costs one more tick.
+        pub fn start_operations(self: *Self, now: trompa.Now) void {
+            comptime driver_reactor.require(options.reactor, .attached, "start_operations");
+            run_turn(&self.internal, now);
+        }
+
         /// Takes the driver off a reactor, once the pool has `closed`. The program calls it in its task, after `run`. The task
         /// can run once more, for the resolver, and a second call does nothing.
         pub fn leave(self: *Self) void {
