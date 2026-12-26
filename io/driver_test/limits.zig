@@ -10,6 +10,8 @@ pub const events_per_tick_max: usize = 64;
 /// The rounds of a test, and the longest wait of one. A test that needs more is stuck.
 pub const ticks_max: usize = 2000;
 pub const tick_ns_max: u64 = 20_000_000;
+/// The same for a test with two loops in one thread. While one of them waits, the other one stands still.
+pub const second_loop_ns_max: u64 = 200_000;
 
 /// The descriptors that a test looks at to see that each one is closed. No test has as many.
 pub const descriptors_max: usize = 64;
@@ -25,3 +27,5 @@ pub const link_bytes_max: usize = 5000;
 pub const stream_parts_max: usize = 100_000;
 /// An accept, a receive and a close.
 pub const link_operations_max: u32 = 4;
+/// The pollers of a reactor, by rotor's own limit.
+pub const pollers_max: usize = 32;

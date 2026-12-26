@@ -364,6 +364,17 @@ pub fn Pool(comptime options: Options) type {
             return self.internal.state.deadline();
         }
 
+        /// Whether `take` has an event, as of the last `turn`.
+        pub fn has_event(self: *const Self) bool {
+            return self.internal.state.has_event();
+        }
+
+        /// The time when `turn` has work, if nothing completes before. An event that waits for `take` does not count. It is
+        /// for a caller that has told its program of the event already.
+        pub fn turn_deadline(self: *const Self) ?u64 {
+            return self.internal.state.turn_deadline();
+        }
+
         fn set_part(slot: *RequestSlot, index: usize, comptime S: type, parameters: *const S.Parameters, writer: *core.Writer) SubmitError!void {
             const start = writer.index;
             S.write_parameters(writer, parameters) catch |err| return submit_module.submit_error(err);

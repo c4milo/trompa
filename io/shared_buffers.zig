@@ -54,17 +54,17 @@ pub const SharedBuffers = struct {
 
     const group_bytes: usize = rotor.buffers.group_bytes(limits.shared_buffers_max, limits.shared_buffer_bytes_max);
 
-    /// Starts the receive that stays. False when the connection must receive by itself.
-    pub fn start(self: *SharedBuffers, loop: *rotor.Loop, receiving: *Receiving, user_data: u64, descriptor: rotor.Descriptor) bool {
+    /// Starts the receive that stays, which `part` marks for its loop. False when the connection must receive by itself.
+    pub fn start(self: *SharedBuffers, loop: anytype, part: anytype, receiving: *Receiving, user_data: u64, descriptor: rotor.Descriptor) bool {
         assert(receiving.staying == null and receiving.first_kept == null);
         if (!self.provide(loop)) return false;
         var handles: [1]rotor.Handle = undefined;
-        if (loop.submit(&.{.receive_group(user_data, descriptor, self.group.?)}, &handles) == 0) return false;
+        if (loop.submit(&.{part.mark(.receive_group(user_data, descriptor, self.group.?))}, &handles) == 0) return false;
         receiving.staying = handles[0];
         return true;
     }
 
-    fn provide(self: *SharedBuffers, loop: *rotor.Loop) bool {
+    fn provide(self: *SharedBuffers, loop: anytype) bool {
         if (self.is_provided) return true;
         if (self.is_refused) return false;
         self.is_refused = true;
@@ -78,14 +78,14 @@ pub const SharedBuffers = struct {
     }
 
     /// Takes the buffers back from the loop. No connection has a receive that stays.
-    pub fn release(self: *SharedBuffers, loop: *rotor.Loop) void {
+    pub fn release(self: *SharedBuffers, loop: anytype) void {
         assert(self.kept_count == 0);
         if (self.is_provided) loop.release_buffers(self.group.?);
         self.is_provided = false;
     }
 
     /// Takes an event of the receive that stays.
-    pub fn apply(self: *SharedBuffers, loop: *rotor.Loop, receiving: *Receiving, event: rotor.Event) void {
+    pub fn apply(self: *SharedBuffers, loop: anytype, receiving: *Receiving, event: rotor.Event) void {
         assert(receiving.staying != null and receiving.end == null);
         if (event.is_final()) receiving.staying = null;
         const count = event.outcome() catch |err| {
@@ -113,14 +113,14 @@ pub const SharedBuffers = struct {
         self.kept_count += 1;
     }
 
-    fn stop(loop: *rotor.Loop, receiving: *Receiving) void {
+    fn stop(loop: anytype, receiving: *Receiving) void {
         // The loop can have ended the receive by itself. It must not start again.
         receiving.short_count = 0;
         if (receiving.staying) |handle| loop.cancel(handle);
     }
 
     /// Copies what the connection has to `bytes`, and returns the count.
-    pub fn take(self: *SharedBuffers, loop: *rotor.Loop, receiving: *Receiving, bytes: []u8) usize {
+    pub fn take(self: *SharedBuffers, loop: anytype, receiving: *Receiving, bytes: []u8) usize {
         var count: usize = 0;
         for (0..limits.shared_buffers_max) |_| {
             const id = receiving.first_kept orelse break;
@@ -136,12 +136,12 @@ pub const SharedBuffers = struct {
     }
 
     /// Gives back each buffer of a connection that ends.
-    pub fn drop(self: *SharedBuffers, loop: *rotor.Loop, receiving: *Receiving) void {
+    pub fn drop(self: *SharedBuffers, loop: anytype, receiving: *Receiving) void {
         for (0..limits.shared_buffers_max) |_| self.give_back(loop, receiving, receiving.first_kept orelse return);
         assert(receiving.first_kept == null);
     }
 
-    fn give_back(self: *SharedBuffers, loop: *rotor.Loop, receiving: *Receiving, id: u16) void {
+    fn give_back(self: *SharedBuffers, loop: anytype, receiving: *Receiving, id: u16) void {
         assert(receiving.first_kept == id);
         receiving.first_kept = self.kept[id].next;
         if (receiving.first_kept == null) receiving.last_kept = null;

@@ -136,7 +136,7 @@ test "a connection closes while its receive stays" {
             link.ask(.close, .close);
             try finish_in_order(&link, is_backward);
             try testing.expectEqual(@intFromBool(is_wanted), link.pool.failed);
-            try testing.expectEqual(1, link.pool.closed);
+            try testing.expectEqual(1, link.pool.closed_count);
             try link.end();
         }
     }

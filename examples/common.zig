@@ -37,10 +37,14 @@ var loop_memory: [rotor.Loop.memory_bytes(&loop_options)]u8 align(rotor.memory_a
 
 /// Starts the loop where it lies. It does not move after this.
 pub fn start_loop(loop: *rotor.Loop, init: std.process.Init) !void {
-    if (init.environ_map.get("ROTOR_BACKEND")) |name| {
-        try rotor.require_backend(std.meta.stringToEnum(rotor.Backend, name) orelse return error.UnknownBackend);
-    }
+    try require_backend(init);
     try loop.init(&loop_memory, &loop_options);
+}
+
+/// Makes rotor run the backend that `ROTOR_BACKEND` names.
+pub fn require_backend(init: std.process.Init) !void {
+    const name = init.environ_map.get("ROTOR_BACKEND") orelse return;
+    try rotor.require_backend(std.meta.stringToEnum(rotor.Backend, name) orelse return error.UnknownBackend);
 }
 
 /// The configuration of a client, and the memory that it points to.

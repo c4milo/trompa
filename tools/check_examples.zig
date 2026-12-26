@@ -2,7 +2,7 @@
 //!
 //!     check_examples <backend> <root.pem> <one_query> <answer_later> <compare_and_swap> <load_items> <job_queue>
 //!         <logs_and_traces> <token_login> <certificate_login> <read_from_replica> <follow_changes> <run_migrations>
-//!         <nearest_shops> <order_with_coupon> <certificate of the client> <its key> <token>
+//!         <nearest_shops> <order_with_coupon> <shared_loop> <certificate of the client> <its key> <token>
 //!
 //! The programs get the server from the environment, as they get a real one. The servers run on this thread, and
 //! another one starts the programs and waits for them.
@@ -189,6 +189,7 @@ const outputs = [_][]const u8{
     "The database was at version 1, and is at version 2.\n",
     "La Puerta Falsa, Calle 11 6, at 4.5 -74\n1 shops\n",
     "duplicate key value\nordered, at the full price\n",
+    "00000000-0000-0000-0000-000000000001 ada@example.com\n00000000-0000-0000-0000-000000000002 alan@example.com\n2 users\n",
 };
 /// The program that finds its server by its name.
 const program_with_name = 1;

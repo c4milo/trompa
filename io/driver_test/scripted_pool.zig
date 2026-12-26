@@ -4,7 +4,7 @@ const trompa = @import("trompa");
 /// It gives its operations in one turn, and keeps each result.
 pub const ScriptedPool = struct {
     const operations_per_socket_max: usize = 3;
-    pub const sockets_max: usize = 4;
+    pub const sockets_max: usize = 6;
     pub const operations_max: usize = operations_per_socket_max * sockets_max;
     pub const addresses_max: usize = 16;
 
@@ -14,7 +14,7 @@ pub const ScriptedPool = struct {
     is_turn_due: bool = false,
     /// How many operations ended in each way.
     connected: usize = 0,
-    closed: usize = 0,
+    closed_count: usize = 0,
     failed: usize = 0,
     /// The bytes of the last receive and of the last send.
     received: ?usize = null,
@@ -39,7 +39,7 @@ pub const ScriptedPool = struct {
         self.is_turn_due = true;
         switch (result.*) {
             .connected => self.connected += 1,
-            .closed => self.closed += 1,
+            .closed => self.closed_count += 1,
             .failed => self.failed += 1,
             .resolved => |addresses| {
                 self.address_count = addresses.len;
@@ -48,6 +48,14 @@ pub const ScriptedPool = struct {
             .received => |count| self.received = count,
             .sent => |count| self.sent = count,
         }
+    }
+
+    pub fn closed(self: *const ScriptedPool) bool {
+        return self.closed_count == sockets_max;
+    }
+
+    pub fn turn_deadline(self: *const ScriptedPool) ?u64 {
+        return self.deadline();
     }
 
     pub fn deadline(self: *const ScriptedPool) ?u64 {

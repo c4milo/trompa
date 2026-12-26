@@ -207,11 +207,31 @@ for (events[0..count]) |event| {
 while (client.take()) |event| try on_event(event);
 ```
 
+**When other libraries use the loop too,** such as an HTTP server and a resolver, give all of them a rotor reactor. A
+`SharedClient` takes its own events, and makes a task of your program run when an event is there. The task calls
+`take` until it gives null:
+
+```zig
+try program.client.init(.{
+    .io = init.io,
+    .place = .{
+        .loop = program.reactor.shared(),
+        .group = try program.reactor.reserve_scheduling_group(client_shares),
+        .task = &program.events,
+    },
+    .config = program.settings.config,
+});
+```
+
+The group has shares of the loop's time, so work of the database does not hold up the other parts.
+[shared_loop.zig](examples/shared_loop.zig) is a whole program.
+
 Give each request a `token`, such as the index of its caller. Each event of the request carries that token back.
 
 | Example | Shows |
 | --- | --- |
 | [one_query.zig](examples/one_query.zig) | One query and its rows |
+| [shared_loop.zig](examples/shared_loop.zig) | One query on a loop that other libraries use too |
 | [answer_later.zig](examples/answer_later.zig) | Many callers on one loop, as in an HTTP server, with cancel |
 | [compare_and_swap.zig](examples/compare_and_swap.zig) | A transaction that takes effect once, also when a connection dies in its commit |
 | [order_with_coupon.zig](examples/order_with_coupon.zig) | A transaction inside another one, for a part that is allowed to fail |

@@ -160,7 +160,7 @@ test "a connection that closes ends its questions, and their places are free aga
         bench.run(&.{.{ .id = .{ .connection = 1, .kind = .close }, .kind = .close }});
         // The resolve ends first, and then the close.
         try testing.expectEqual(round, bench.pool.failed);
-        try testing.expectEqual(round, bench.pool.closed);
+        try testing.expectEqual(round, bench.pool.closed_count);
         try testing.expectEqual(0, bench.resolver.questions_count);
     }
     bench.loop.deinit();

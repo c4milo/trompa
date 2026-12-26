@@ -8,10 +8,13 @@ const client = @import("client.zig");
 const driver = @import("driver.zig");
 const polled_queries = @import("polled_queries.zig");
 const schema_versions = @import("schema_versions.zig");
+const shared_loop = @import("shared_loop.zig");
 
 pub const Client = client.Client;
 pub const ClientWithTag = client.ClientWithTag;
+pub const SharedClient = client.SharedClient;
 pub const InitOptions = client.InitOptions;
+pub const SharedInitOptions = client.SharedInitOptions;
 pub const NameServer = client.NameServer;
 pub const RequestOptions = client.RequestOptions;
 pub const BeginOptions = client.BeginOptions;
@@ -37,13 +40,17 @@ pub const SchemaRunError = schema_versions.SchemaRunError;
 pub const Driver = driver.Driver;
 pub const DriverOptions = driver.DriverOptions;
 
+// Where a `SharedClient` or a driver of the kind `.shared` runs.
+pub const LoopKind = shared_loop.Kind;
+pub const SharedPlace = shared_loop.SharedPlace;
+
 comptime {
     // This runs the comptime block of `trompa`, which the C of stdx needs.
     _ = trompa;
 }
 
 test "the root exports each name of docs/design.md §4, and nothing else" {
-    const expected = [_][]const u8{ "Client", "ClientWithTag", "InitOptions", "NameServer", "RequestOptions", "BeginOptions", "CopyOptions", "MakeSlotOptions", "TokenOptions", "InitError", "WaitError", "PolledQueries", "PolledError", "PolledEvent", "Page", "SchemaVersions", "SchemaVersionsOptions", "SchemaGoal", "SchemaResult", "SchemaError", "SchemaRunError", "Driver", "DriverOptions" };
+    const expected = [_][]const u8{ "Client", "ClientWithTag", "SharedClient", "InitOptions", "SharedInitOptions", "NameServer", "RequestOptions", "BeginOptions", "CopyOptions", "MakeSlotOptions", "TokenOptions", "InitError", "WaitError", "PolledQueries", "PolledError", "PolledEvent", "Page", "SchemaVersions", "SchemaVersionsOptions", "SchemaGoal", "SchemaResult", "SchemaError", "SchemaRunError", "Driver", "DriverOptions", "LoopKind", "SharedPlace" };
     const declarations = @typeInfo(@This()).@"struct".decls;
     try std.testing.expectEqual(expected.len, declarations.len);
     inline for (declarations, expected) |declaration, name| try std.testing.expectEqualStrings(name, declaration.name);
