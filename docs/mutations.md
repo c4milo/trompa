@@ -1375,14 +1375,14 @@ a machine: its server takes only AES.
 | D131 | `schema_versions.zig` | a run that finds the type of another one's table fails | "a table that another run made at the same time is read again" |
 | D132 | `client.zig` | `set_client_certificate` does nothing | "a client shows its certificate, and takes another one while it runs" |
 | D133 | `client.zig` | an `init` that fails after the pool has started leaves the password and the key in the memory | "a client whose start fails keeps no password and no key" |
-| D134 | `attached_loop.zig` | an event takes the place of the oldest one that waits | "an attached client finds its server by its name, and gives the program no event of the loop" |
-| D135 | `attached_loop.zig` | the newest event goes first | "two attached clients on one reactor take their own events alone, with no tag" |
-| D136 | `attached_loop.zig` | an event does not make the task run | none ends: the tests run out of time |
-| D137 | `attached_loop.zig` | a driver that left keeps its poller | "an attached client finds its server by its name, and gives the program no event of the loop" |
-| D138 | `attached_loop.zig` | a driver that left still makes the task run | "an attached client finds its server by its name, and gives the program no event of the loop" |
-| D139 | `attached_loop.zig` | a record gives no `user_data` | "an attached client finds its server by its name, and gives the program no event of the loop" |
-| D140 | `attached_loop.zig` | the kinds of a connection have one record | "an attached client finds its server by its name, and gives the program no event of the loop" |
-| D141 | `attached_loop.zig` | a reactor that has not ticked is taken | "a reactor that refuses an attached client holds nothing of it" |
+| D134 | `driver_reactor.zig` | an event takes the place of the oldest one that waits | "an attached client finds its server by its name, and gives the program no event of the loop" |
+| D135 | `driver_reactor.zig` | the newest event goes first | "two attached clients on one reactor take their own events alone, with no tag" |
+| D136 | `driver_reactor.zig` | an event does not make the task run | none ends: the tests run out of time |
+| D137 | `driver_reactor.zig` | a driver that left keeps its poller | "an attached client finds its server by its name, and gives the program no event of the loop" |
+| D138 | `driver_reactor.zig` | a driver that left still makes the task run | "an attached client finds its server by its name, and gives the program no event of the loop" |
+| D139 | `driver_reactor.zig` | a record gives no `user_data` | "an attached client finds its server by its name, and gives the program no event of the loop" |
+| D140 | `driver_reactor.zig` | the kinds of a connection have one record | "an attached client finds its server by its name, and gives the program no event of the loop" |
+| D141 | `driver_reactor.zig` | a reactor that has not ticked is taken | "a reactor that refuses an attached client holds nothing of it" |
 | D142 | `driver.zig` | one run takes twice the bound | "one run of an attached driver takes a bounded count of events, and the next run takes the rest" |
 | D143 | `driver.zig` | the events that a run leaves wait for the next event | "one run of an attached driver takes a bounded count of events, and the next run takes the rest" |
 | D144 | `driver.zig` | a run costs one unit whatever it takes | "one run of an attached driver takes a bounded count of events, and the next run takes the rest" |

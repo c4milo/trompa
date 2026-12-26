@@ -24,7 +24,7 @@ pub fn start(self: anytype, name_servers: anytype, seed: u64, now_ns: u64) Start
 }
 
 /// The resolver makes the client's own task run when it has an address.
-fn resolver_place(self: anytype) cocuyo_rotor.attached.Place {
+fn resolver_place(self: anytype) cocuyo_rotor.AttachedPlace {
     return .{ .loop = self.place.loop, .group = self.place.group, .results = &self.task };
 }
 

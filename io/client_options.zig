@@ -1,17 +1,17 @@
-//! What a program says of a request to a client. Each timeout becomes a time of the pool's clock.
+//! What a program says of a client, and of a request to it. Each timeout becomes a time of the pool's clock.
 const std = @import("std");
 const trompa = @import("trompa");
-const attached_loop = @import("attached_loop.zig");
+const driver_reactor = @import("driver_reactor.zig");
 const constants = @import("constants.zig");
 
-/// The options of `trompa.PoolOptions`, and `reactor`: who gives the client the events of the loop.
+/// The options of `trompa.PoolOptions`, where each one is explained, and `reactor`: who gives the client the events of the loop.
 /// - `.hosted`, the default: the client runs the program's loop in `wait`, or the program gives it each event with `apply`.
 /// - `.attached`: the client joins a rotor reactor of the program, which gives it its own events.
-pub const ClientOptions = with_reactor(trompa.PoolOptions);
+pub const ClientOptions = pool_options_with_reactor();
 
-/// The struct `Options` with one more field. It takes each field from there, so an option of the pool has one place.
-fn with_reactor(comptime Options: type) type {
-    const fields = @typeInfo(Options).@"struct".fields;
+/// It takes each field from the pool's options, so an option of the pool has one place.
+fn pool_options_with_reactor() type {
+    const fields = @typeInfo(trompa.PoolOptions).@"struct".fields;
     var names: [fields.len + 1][]const u8 = undefined;
     var types: [fields.len + 1]type = undefined;
     var attributes: [fields.len + 1]std.builtin.Type.StructField.Attributes = undefined;
@@ -21,8 +21,8 @@ fn with_reactor(comptime Options: type) type {
         attribute.* = .{ .default_value_ptr = field.default_value_ptr };
     }
     names[fields.len] = "reactor";
-    types[fields.len] = attached_loop.Kind;
-    attributes[fields.len] = .{ .default_value_ptr = &@as(attached_loop.Kind, .hosted) };
+    types[fields.len] = driver_reactor.Kind;
+    attributes[fields.len] = .{ .default_value_ptr = &@as(driver_reactor.Kind, .hosted) };
     return @Struct(.auto, null, &names, &types, &attributes);
 }
 

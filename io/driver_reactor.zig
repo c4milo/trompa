@@ -15,7 +15,8 @@ const limits = @import("limits.zig");
 /// The kinds of the operations of one connection.
 const kinds_count: u32 = std.enums.values(@FieldType(trompa.OperationId, "kind")).len;
 
-/// `.hosted` is a `rotor.Loop`, whose events the program gives to `apply`. `.attached` is a reactor of the program.
+/// How a driver gets its events. `.hosted`: the program runs a `rotor.Loop` and gives each event to `apply`, or the client
+/// runs that loop in `wait`. `.attached`: a rotor reactor of the program gives them to the driver.
 pub const Kind = enum { hosted, attached };
 
 pub fn Loop(comptime kind: Kind) type {
@@ -38,7 +39,7 @@ pub const AttachedPlace = struct {
     task: *rotor.Task,
 };
 
-/// What a start on a loop of this kind can fail with. A plain loop has no such failure.
+/// What the start of a driver of this kind can fail with. A `.hosted` driver has no such failure.
 pub fn StartError(comptime kind: Kind) type {
     return if (kind == .hosted) error{} else rotor.Reactor(rotor.Loop).AddPollerError || error{
         /// The clock of a reactor is 0 until its first tick, and the client needs the clock.
@@ -58,21 +59,21 @@ pub fn require(comptime kind: Kind, comptime wanted: Kind, comptime call: []cons
 
 /// What a driver with these sockets has beside its loop.
 pub fn Part(comptime kind: Kind, comptime sockets: u32) type {
-    return if (kind == .hosted) Plain else Shared(sockets);
+    return if (kind == .hosted) Hosted else Attached(sockets);
 }
 
-/// A plain loop needs nothing.
-const Plain = struct {
-    pub fn mark(_: *Plain, operation: rotor.Operation) rotor.Operation {
+/// A `.hosted` driver needs nothing.
+const Hosted = struct {
+    pub fn mark(_: *Hosted, operation: rotor.Operation) rotor.Operation {
         return operation;
     }
 
-    pub fn wake(_: *Plain) void {}
+    pub fn wake(_: *Hosted) void {}
 
-    pub fn leave(_: *Plain) void {}
+    pub fn leave(_: *Hosted) void {}
 };
 
-fn Shared(comptime sockets: u32) type {
+fn Attached(comptime sockets: u32) type {
     return struct {
         const Self = @This();
         /// A connection has one operation of each kind at most, so each has a record of its own.
@@ -149,10 +150,10 @@ fn Shared(comptime sockets: u32) type {
 }
 
 /// What rotor calls with the event of one operation. rotor takes the whole `user_data` for itself, so the driver's is here.
-fn Record(comptime SharedPart: type) type {
+fn Record(comptime AttachedPart: type) type {
     return struct {
         completion: rotor.Completion,
-        part: *SharedPart,
+        part: *AttachedPart,
         user_data: u64,
 
         fn on_event(record: *@This(), event: rotor.Event) void {
