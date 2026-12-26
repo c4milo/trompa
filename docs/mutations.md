@@ -1375,34 +1375,34 @@ a machine: its server takes only AES.
 | D131 | `schema_versions.zig` | a run that finds the type of another one's table fails | "a table that another run made at the same time is read again" |
 | D132 | `client.zig` | `set_client_certificate` does nothing | "a client shows its certificate, and takes another one while it runs" |
 | D133 | `client.zig` | an `init` that fails after the pool has started leaves the password and the key in the memory | "a client whose start fails keeps no password and no key" |
-| D134 | `shared_loop.zig` | an event takes the place of the oldest one that waits | "a shared client finds its server by its name, and gives the program no event of the loop" |
-| D135 | `shared_loop.zig` | the newest event goes first | "two shared clients on one reactor take their own events alone, with no tag" |
-| D136 | `shared_loop.zig` | an event does not make the task run | none ends: the tests run out of time |
-| D137 | `shared_loop.zig` | a driver that left keeps its poller | "a shared client finds its server by its name, and gives the program no event of the loop" |
-| D138 | `shared_loop.zig` | a driver that left still makes the task run | "a shared client finds its server by its name, and gives the program no event of the loop" |
-| D139 | `shared_loop.zig` | a record gives no `user_data` | "a shared client finds its server by its name, and gives the program no event of the loop" |
-| D140 | `shared_loop.zig` | the kinds of a connection have one record | "a shared client finds its server by its name, and gives the program no event of the loop" |
-| D141 | `shared_loop.zig` | a reactor that has not ticked is taken | "a reactor that refuses a shared client holds nothing of it" |
-| D142 | `driver.zig` | one run takes twice the bound | "one run of a shared driver takes a bounded count of events, and the next run takes the rest" |
-| D143 | `driver.zig` | the events that a run leaves wait for the next event | "one run of a shared driver takes a bounded count of events, and the next run takes the rest" |
-| D144 | `driver.zig` | a run costs one unit whatever it takes | "one run of a shared driver takes a bounded count of events, and the next run takes the rest" |
-| D145 | `driver.zig` | a run asks the resolver for no address | "a shared client finds its server by its name, and gives the program no event of the loop" |
-| D146 | `driver.zig` | the poller does not try a waiting operation again | "a shared driver does nothing while the reactor has no place for its operation" |
-| D147 | `driver.zig` | the poller gives no time to the loop | "a shared driver runs again at the deadline of its pool, and not before" |
-| D148 | `driver.zig` | the poller does not make the task run at the deadline | "a request of a shared client ends at its time, when nothing else happens" |
-| D149 | `driver.zig` | an event that waits for `take` counts in the limit of a shared driver | "a shared client does nothing while an event waits for the program" |
-| D150 | `driver.zig` | a driver alone does not make its task run at its start | "a shared driver runs again at the deadline of its pool, and not before" |
-| D151 | `client.zig` | a shared client does not run after its start | "a shared client that has nothing to do queues no task" |
-| D152 | `client.zig` | a call of the program does not make a shared client run | "each answer of the program to an event makes a shared client go on" |
-| D153 | `client.zig` | `set_password` does not make a shared client run | "the password that a shared client asked for makes it go on" |
-| D154 | `client.zig` | a shared client is closed while a task of it waits | "a shared client finds its server by its name, and gives the program no event of the loop" |
-| D155 | `client.zig` | the program's task runs after each run of the client | "a shared client that has nothing to do queues no task" |
-| D156 | `client.zig` | the program's task does not run for an event | "a shared client finds its server by its name, and gives the program no event of the loop" |
-| D157 | `client.zig` | the program's task does not run at the end | "a shared client finds its server by its name, and gives the program no event of the loop" |
-| D158 | `client_resolver.zig` | a resolver that did not start on a reactor receives again after each cancel | "the program ends the reactor after a shared client whose resolver could not start" |
-| D159 | `client.zig` | a client whose resolver did not start stays on the reactor | "the program ends the reactor after a shared client whose resolver could not start" |
-| D160 | `shared_buffers.zig` | a receive into shared buffers has no record | "a shared client finds its server by its name, and gives the program no event of the loop" |
-| D161 | `client.zig` | a shared client reads the clock of the system | "a shared client goes on when a `take` that gives nothing frees the last event" |
+| D134 | `attached_loop.zig` | an event takes the place of the oldest one that waits | "an attached client finds its server by its name, and gives the program no event of the loop" |
+| D135 | `attached_loop.zig` | the newest event goes first | "two attached clients on one reactor take their own events alone, with no tag" |
+| D136 | `attached_loop.zig` | an event does not make the task run | none ends: the tests run out of time |
+| D137 | `attached_loop.zig` | a driver that left keeps its poller | "an attached client finds its server by its name, and gives the program no event of the loop" |
+| D138 | `attached_loop.zig` | a driver that left still makes the task run | "an attached client finds its server by its name, and gives the program no event of the loop" |
+| D139 | `attached_loop.zig` | a record gives no `user_data` | "an attached client finds its server by its name, and gives the program no event of the loop" |
+| D140 | `attached_loop.zig` | the kinds of a connection have one record | "an attached client finds its server by its name, and gives the program no event of the loop" |
+| D141 | `attached_loop.zig` | a reactor that has not ticked is taken | "a reactor that refuses an attached client holds nothing of it" |
+| D142 | `driver.zig` | one run takes twice the bound | "one run of an attached driver takes a bounded count of events, and the next run takes the rest" |
+| D143 | `driver.zig` | the events that a run leaves wait for the next event | "one run of an attached driver takes a bounded count of events, and the next run takes the rest" |
+| D144 | `driver.zig` | a run costs one unit whatever it takes | "one run of an attached driver takes a bounded count of events, and the next run takes the rest" |
+| D145 | `driver.zig` | a run asks the resolver for no address | "an attached client finds its server by its name, and gives the program no event of the loop" |
+| D146 | `driver.zig` | the poller does not try a waiting operation again | "an attached driver does nothing while the reactor has no place for its operation" |
+| D147 | `driver.zig` | the poller gives no time to the loop | "an attached driver runs again at the deadline of its pool, and not before" |
+| D148 | `driver.zig` | the poller does not make the task run at the deadline | "a request of an attached client ends at its time, when nothing else happens" |
+| D149 | `driver.zig` | an event that waits for `take` counts in the limit of an attached driver | "an attached client does nothing while an event waits for the program" |
+| D150 | `driver.zig` | a driver alone does not make its task run at its start | "an attached driver runs again at the deadline of its pool, and not before" |
+| D151 | `client.zig` | an attached client does not run after its start | "an attached client that has nothing to do queues no task" |
+| D152 | `client.zig` | a call of the program does not make an attached client run | "each answer of the program to an event makes an attached client go on" |
+| D153 | `client.zig` | `set_password` does not make an attached client run | "the password that an attached client asked for makes it go on" |
+| D154 | `client.zig` | an attached client is closed while a task of it waits | "an attached client finds its server by its name, and gives the program no event of the loop" |
+| D155 | `client.zig` | the program's task runs after each run of the client | "an attached client that has nothing to do queues no task" |
+| D156 | `client.zig` | the program's task does not run for an event | "an attached client finds its server by its name, and gives the program no event of the loop" |
+| D157 | `client.zig` | the program's task does not run at the end | "an attached client finds its server by its name, and gives the program no event of the loop" |
+| D158 | `client_resolver.zig` | a resolver that did not start on a reactor receives again after each cancel | "the program ends the reactor after an attached client whose resolver could not start" |
+| D159 | `client.zig` | a client whose resolver did not start stays on the reactor | "the program ends the reactor after an attached client whose resolver could not start" |
+| D160 | `shared_buffers.zig` | a receive into shared buffers has no record | "an attached client finds its server by its name, and gives the program no event of the loop" |
+| D161 | `client.zig` | an attached client reads the clock of the system | "an attached client goes on when a `take` that gives nothing frees the last event" |
 
 ## Real servers
 

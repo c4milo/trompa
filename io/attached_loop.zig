@@ -1,5 +1,5 @@
 //! The driver on a loop that other parts of the program share (docs/design.md §4). rotor's reactor gives each library a
-//! view of itself, `rotor.SharedLoop`. A driver of the kind `.shared` runs on that view, and none of its events comes to
+//! view of itself, `rotor.SharedLoop`. A driver of the kind `.attached` runs on that view, and none of its events comes to
 //! the program's `tick`.
 //!
 //! On the reactor it has a record for each operation, which rotor calls with the operation's event. The event waits here,
@@ -15,20 +15,20 @@ const limits = @import("limits.zig");
 /// The kinds of the operations of one connection.
 const kinds_count: u32 = std.enums.values(@FieldType(trompa.OperationId, "kind")).len;
 
-/// `.plain` is a `rotor.Loop`, whose events the program gives to `apply`. `.shared` is a reactor of the program.
-pub const Kind = enum { plain, shared };
+/// `.hosted` is a `rotor.Loop`, whose events the program gives to `apply`. `.attached` is a reactor of the program.
+pub const Kind = enum { hosted, attached };
 
 pub fn Loop(comptime kind: Kind) type {
-    return if (kind == .plain) rotor.Loop else rotor.SharedLoop;
+    return if (kind == .hosted) rotor.Loop else rotor.SharedLoop;
 }
 
 /// What `init` takes for a loop.
 pub fn Place(comptime kind: Kind) type {
-    return if (kind == .plain) *rotor.Loop else SharedPlace;
+    return if (kind == .hosted) *rotor.Loop else AttachedPlace;
 }
 
 /// The place of a client or a driver on a reactor.
-pub const SharedPlace = struct {
+pub const AttachedPlace = struct {
     /// What `Reactor.shared()` gives. The reactor has ticked once.
     loop: *rotor.SharedLoop,
     /// The scheduling group that the work and `task` run in.
@@ -40,7 +40,7 @@ pub const SharedPlace = struct {
 
 /// What a start on a loop of this kind can fail with. A plain loop has no such failure.
 pub fn StartError(comptime kind: Kind) type {
-    return if (kind == .plain) error{} else rotor.Reactor(rotor.Loop).AddPollerError || error{
+    return if (kind == .hosted) error{} else rotor.Reactor(rotor.Loop).AddPollerError || error{
         /// The clock of a reactor is 0 until its first tick, and the client needs the clock.
         ReactorHasNotTicked,
     };
@@ -48,7 +48,7 @@ pub fn StartError(comptime kind: Kind) type {
 
 /// What a start gives. Only a reactor can refuse one.
 pub fn Started(comptime kind: Kind) type {
-    return if (kind == .plain) void else StartError(kind)!void;
+    return if (kind == .hosted) void else StartError(kind)!void;
 }
 
 /// Refuses a call that a client or a driver of the other kind has.
@@ -58,7 +58,7 @@ pub fn require(comptime kind: Kind, comptime wanted: Kind, comptime call: []cons
 
 /// What a driver with these sockets has beside its loop.
 pub fn Part(comptime kind: Kind, comptime sockets: u32) type {
-    return if (kind == .plain) Plain else Shared(sockets);
+    return if (kind == .hosted) Plain else Shared(sockets);
 }
 
 /// A plain loop needs nothing.
@@ -80,7 +80,7 @@ fn Shared(comptime sockets: u32) type {
         /// Each event that waits is the end of an operation, or it has a shared buffer.
         const waiting_max: u32 = records_count + limits.shared_buffers_max;
 
-        place: SharedPlace,
+        place: AttachedPlace,
         /// Whether the driver is on the reactor: from `join` to `leave`.
         is_joined: bool,
         poller: *rotor.Poller,
@@ -91,11 +91,11 @@ fn Shared(comptime sockets: u32) type {
         count: u32,
 
         comptime {
-            assert(limits.shared_events_per_run_max <= rotor.constants.task_charge_max);
+            assert(limits.attached_events_per_run_max <= rotor.constants.task_charge_max);
         }
 
         /// `poller` says when the driver has work, if nothing ends before.
-        pub fn join(self: *Self, place: SharedPlace, poller: *rotor.Poller) StartError(.shared)!void {
+        pub fn join(self: *Self, place: AttachedPlace, poller: *rotor.Poller) StartError(.attached)!void {
             if (place.loop.now_ns() == 0) return error.ReactorHasNotTicked;
             self.place = place;
             self.poller = poller;
@@ -172,8 +172,8 @@ fn record_of(user_data: u64) usize {
 }
 
 /// Puts a task in the group of `place`, unless it is in the queue already.
-pub fn schedule(place: *const SharedPlace, task: *rotor.Task) void {
+pub fn schedule(place: *const AttachedPlace, task: *rotor.Task) void {
     if (place.loop.is_scheduled(task)) return;
     // rotor's bound is 65,536 tasks for each group, and a client has two.
-    place.loop.schedule_in(place.group, task) catch @panic("trompa: the scheduling group of a shared client has no place for its task");
+    place.loop.schedule_in(place.group, task) catch @panic("trompa: the scheduling group of an attached client has no place for its task");
 }

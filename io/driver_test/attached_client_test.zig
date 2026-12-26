@@ -10,10 +10,10 @@ const fixtures = @import("fixtures.zig");
 const limits = @import("limits.zig");
 const testing = std.testing;
 
-const Client = trompa_rotor.SharedClient(client_program.pool_options);
+const Client = trompa_rotor.Client(client_program.attached_options);
 const Reactor = rotor.Reactor(rotor.Loop);
 
-const reactor_options: Reactor.Options = .{ .loop = .{ .operations = constants.shared_clients * Client.loop_operations } };
+const reactor_options: Reactor.Options = .{ .loop = .{ .operations = constants.attached_clients * Client.loop_operations } };
 /// The alignment is on the variable, because Zig 0.16 can drop that of a field.
 threadlocal var reactor_memory: [Reactor.memory_bytes(&reactor_options)]u8 align(rotor.memory_alignment) = undefined;
 threadlocal var servers: client_program.ClientProgram = undefined;
@@ -36,7 +36,7 @@ const Owner = struct {
     fn start_with(self: *Owner, name_servers: []const trompa_rotor.NameServer) !void {
         self.task = .init(Owner, "task", on_task);
         self.is_woken = false;
-        const place: trompa_rotor.SharedPlace = .{ .loop = program.reactor.shared(), .group = program.group, .task = &self.task };
+        const place: trompa_rotor.AttachedPlace = .{ .loop = program.reactor.shared(), .group = program.group, .task = &self.task };
         try self.client.init(.{ .io = testing.io, .place = place, .config = servers.config, .name_servers = name_servers });
     }
 
@@ -102,7 +102,7 @@ const Part = struct {
 const Program = struct {
     reactor: Reactor,
     group: rotor.SchedulingGroup,
-    owners: [constants.shared_clients]Owner,
+    owners: [constants.attached_clients]Owner,
 
     fn init(self: *Program) !void {
         try self.init_reactor(&reactor_options);
@@ -140,7 +140,7 @@ const Program = struct {
     }
 };
 
-test "a shared client finds its server by its name, and gives the program no event of the loop" {
+test "an attached client finds its server by its name, and gives the program no event of the loop" {
     try program.init();
     const owner = &program.owners[0];
     // The memory of a client that has closed is the program's again.
@@ -154,7 +154,7 @@ test "a shared client finds its server by its name, and gives the program no eve
     try program.deinit();
 }
 
-test "a shared client that has nothing to do queues no task" {
+test "an attached client that has nothing to do queues no task" {
     try program.init();
     const owner = &program.owners[0];
     try owner.start();
@@ -181,7 +181,7 @@ test "a shared client that has nothing to do queues no task" {
     try program.deinit();
 }
 
-test "two shared clients on one reactor take their own events alone, with no tag" {
+test "two attached clients on one reactor take their own events alone, with no tag" {
     try program.init();
     for (&program.owners) |*owner| try owner.start();
     for (&program.owners, 1..) |*owner, token| _ = try owner.client.submit(fixtures.Select, .{}, .{ .token = token });
@@ -194,7 +194,7 @@ test "two shared clients on one reactor take their own events alone, with no tag
     try program.deinit();
 }
 
-test "a request of a shared client ends at its time, when nothing else happens" {
+test "a request of an attached client ends at its time, when nothing else happens" {
     try program.init();
     const owner = &program.owners[0];
     try owner.start();
@@ -208,7 +208,7 @@ test "a request of a shared client ends at its time, when nothing else happens" 
     try program.deinit();
 }
 
-test "each answer of the program to an event makes a shared client go on" {
+test "each answer of the program to an event makes an attached client go on" {
     try program.init();
     servers.config.auth = .{ .token = .{ .form = .oauth } };
     servers.server.options.session.token = .{ .form = .oauth, .text = "token" };
@@ -228,7 +228,7 @@ test "each answer of the program to an event makes a shared client go on" {
     try program.deinit();
 }
 
-test "a shared client that closes with requests at work gives each one its end" {
+test "an attached client that closes with requests at work gives each one its end" {
     try program.init();
     const owner = &program.owners[0];
     try owner.start();
@@ -240,7 +240,7 @@ test "a shared client that closes with requests at work gives each one its end" 
     try program.deinit();
 }
 
-test "a shared client goes on when a `take` that gives nothing frees the last event" {
+test "an attached client goes on when a `take` that gives nothing frees the last event" {
     try program.init();
     const owner = &program.owners[0];
     try owner.start();
@@ -256,7 +256,7 @@ test "a shared client goes on when a `take` that gives nothing frees the last ev
     try program.deinit();
 }
 
-test "a shared client does nothing while an event waits for the program" {
+test "an attached client does nothing while an event waits for the program" {
     try program.init();
     const owner = &program.owners[0];
     try owner.start();
@@ -270,7 +270,7 @@ test "a shared client does nothing while an event waits for the program" {
     try program.deinit();
 }
 
-test "a reactor that refuses a shared client holds nothing of it" {
+test "a reactor that refuses an attached client holds nothing of it" {
     try program.init_reactor(&reactor_options);
     const owner = &program.owners[0];
     try testing.expectError(error.ReactorHasNotTicked, owner.start());
@@ -287,7 +287,7 @@ test "a reactor that refuses a shared client holds nothing of it" {
     try program.deinit();
 }
 
-test "the program ends the reactor after a shared client whose resolver could not start" {
+test "the program ends the reactor after an attached client whose resolver could not start" {
     // The receive of the first name server takes the one place.
     try program.init_reactor(&.{ .loop = .{ .operations = 1, .entries = constants.small_ring_entries } });
     var events: [1]rotor.Event = undefined;
@@ -306,7 +306,7 @@ test "the program ends the reactor after a shared client whose resolver could no
     try program.deinit();
 }
 
-test "the password that a shared client asked for makes it go on" {
+test "the password that an attached client asked for makes it go on" {
     try program.init();
     const password = servers.config.auth.scram.password.?;
     servers.config.auth.scram.password = null;

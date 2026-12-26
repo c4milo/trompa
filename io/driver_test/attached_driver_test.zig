@@ -10,7 +10,7 @@ const ScriptedPool = @import("scripted_pool.zig").ScriptedPool;
 const require_backend = @import("program.zig").require_backend;
 const testing = std.testing;
 
-const Driver = trompa_rotor.Driver(ScriptedPool, .{ .loop = .shared });
+const Driver = trompa_rotor.Driver(ScriptedPool, .{ .reactor = .attached });
 const Reactor = rotor.Reactor(rotor.Loop);
 const sockets_max = ScriptedPool.sockets_max;
 /// The receive and the close of each connection.
@@ -148,7 +148,7 @@ const Program = struct {
     }
 };
 
-test "one run of a shared driver takes a bounded count of events, and the next run takes the rest" {
+test "one run of an attached driver takes a bounded count of events, and the next run takes the rest" {
     try program.init(&roomy_memory, &roomy_options);
     try program.connect();
     for (program.operations[0..sockets_max], &program.bytes, 0..) |*operation, *bytes, index| {
@@ -166,20 +166,20 @@ test "one run of a shared driver takes a bounded count of events, and the next r
     // Each close ends a receive too, and the task waits until all of them are there.
     program.waiting_least = ends_max - program.pool.closed_count - program.pool.failed;
     try program.run_until(&program.pool.closed_count);
-    try testing.expectEqual(constants.shared_events_per_run, program.taken_most);
+    try testing.expectEqual(constants.attached_events_per_run, program.taken_most);
     try testing.expect(program.runs > runs_before + 1);
     try testing.expect(!program.has_wrong_charge);
     try program.deinit();
 }
 
-test "an operation of a shared driver goes again while the reactor has no place for it" {
+test "an operation of an attached driver goes again while the reactor has no place for it" {
     try program.init(&small_memory, &small_options);
     try program.connect();
     try program.close();
     try program.deinit();
 }
 
-test "a shared driver does nothing while the reactor has no place for its operation" {
+test "an attached driver does nothing while the reactor has no place for its operation" {
     try program.init(&small_memory, &small_options);
     // Another part of the program has the one place.
     program.other = .init(Program, "other", Program.on_other);
@@ -198,7 +198,7 @@ test "a shared driver does nothing while the reactor has no place for its operat
     try program.deinit();
 }
 
-test "a shared driver runs again at the deadline of its pool, and not before" {
+test "an attached driver runs again at the deadline of its pool, and not before" {
     try program.init(&roomy_memory, &roomy_options);
     // The start of the driver makes the task run.
     try testing.expect(program.reactor.is_scheduled(&program.task));

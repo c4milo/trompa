@@ -15,11 +15,17 @@ const password = @import("program.zig").password;
 const require_backend = @import("program.zig").require_backend;
 const testing = std.testing;
 
-pub const pool_options: trompa.PoolOptions = .{ .statements = &.{ fixtures.Select, fixtures.SelectSlow, fixtures.Insert, fixtures.InsertTwice, fixtures.InsertStandby }, .connections = constants.client_connections, .requests = constants.client_requests, .listener = true };
-pub const Client = trompa_rotor.Client(pool_options);
+pub const client_options: trompa_rotor.ClientOptions = .{ .statements = &.{ fixtures.Select, fixtures.SelectSlow, fixtures.Insert, fixtures.InsertTwice, fixtures.InsertStandby }, .connections = constants.client_connections, .requests = constants.client_requests, .listener = true };
+/// The same, on a reactor of the test.
+pub const attached_options: trompa_rotor.ClientOptions = blk: {
+    var options = client_options;
+    options.reactor = .attached;
+    break :blk options;
+};
+pub const Client = trompa_rotor.Client(client_options);
 /// Its pool has a connection to the primary and one to a replica.
-pub const ReplicaClient = trompa_rotor.Client(.{ .statements = pool_options.statements, .connections = 1, .replica_connections = 1, .requests = constants.client_requests });
-pub const OtherClient = trompa_rotor.ClientWithTag(pool_options, constants.other_tag);
+pub const ReplicaClient = trompa_rotor.Client(.{ .statements = client_options.statements, .connections = 1, .replica_connections = 1, .requests = constants.client_requests });
+pub const OtherClient = trompa_rotor.ClientWithTag(client_options, constants.other_tag);
 
 const loop_options: rotor.Loop.Options = .{ .operations = Client.loop_operations + OtherClient.loop_operations + constants.servers_count * loopback.limits.server_operations_max + loopback.limits.name_server_operations_max };
 /// The alignment is on the variable, because Zig 0.16 can drop that of a field.

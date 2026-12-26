@@ -37,7 +37,7 @@ pub const End = union(enum) {
 pub const Client = ClientOf(.{ .statements = &statements.all, .connections = 2, .listener = true, .requests = 8 });
 
 /// The checks use clients of two sizes. What is long stands behind the struct, once for both.
-pub fn ClientOf(comptime pool_options: trompa.PoolOptions) type {
+pub fn ClientOf(comptime pool_options: trompa_rotor.ClientOptions) type {
     return struct {
         const Self = @This();
 
@@ -140,7 +140,7 @@ pub fn ClientOf(comptime pool_options: trompa.PoolOptions) type {
     };
 }
 
-fn find_sessions(client: anytype, sizes: *const trompa.PoolOptions) !void {
+fn find_sessions(client: anytype, sizes: *const trompa_rotor.ClientOptions) !void {
     for (0..ticks_max) |_| {
         // The pool reads what the server says in this call.
         if (client.inner.take()) |_| return error.UnexpectedEvent;

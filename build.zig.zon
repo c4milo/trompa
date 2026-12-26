@@ -19,8 +19,8 @@
         },
         // The resolver of `trompa_rotor`, for an endpoint that is a name.
         .cocuyo = .{
-            .url = "git+https://github.com/c4milo/cocuyo#f1a0982a1ece4895a5a017d2edb1d41858af12eb",
-            .hash = "cocuyo-0.10.0-WcaY4YyWMgBgwVs42wCq1XjhsRJMHBZxZlJfhCreP0Po",
+            .url = "git+https://github.com/c4milo/cocuyo#118ca288e366512bad5a4144f0ce5a3eb9988c6b",
+            .hash = "cocuyo-0.10.0-WcaY4RWXMgAvRru6t3etBeEmd-GcKN7_RiDe5KN-1VSJ",
             .lazy = true,
         },
         // The linters and the commit linter. Only trompa's own build asks for it, so a program that

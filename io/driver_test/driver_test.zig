@@ -12,6 +12,6 @@ test {
     _ = @import("driver_send_test.zig");
     _ = @import("polled_queries_test.zig");
     _ = @import("schema_versions_test.zig");
-    _ = @import("shared_client_test.zig");
-    _ = @import("shared_driver_test.zig");
+    _ = @import("attached_client_test.zig");
+    _ = @import("attached_driver_test.zig");
 }

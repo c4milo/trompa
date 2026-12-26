@@ -28,10 +28,10 @@ pub const client_requests: usize = 4;
 /// A server, and in some tests its replica.
 pub const servers_count: u32 = 2;
 
-/// The shares of the group of a shared client. No other group has work, so the number does not matter.
+/// The shares of the group of an attached client. No other group has work, so the number does not matter.
 pub const group_shares: u16 = 100;
-/// The events that one run of a shared driver takes: the limit of `io/limits.zig`.
-pub const shared_events_per_run: usize = 8;
+/// The events that one run of an attached driver takes: the limit of `io/limits.zig`.
+pub const attached_events_per_run: usize = 8;
 
 /// The rounds of the loop in which nothing must come.
 pub const quiet_ticks: usize = 20;
@@ -54,7 +54,7 @@ pub const long_answer: [(shared_buffers + 2) * shared_buffer_bytes + 1]u8 = blk:
 /// The long answers of a test. Each one takes shared buffers, which must all come back.
 pub const answers_long: usize = 3;
 /// The clients that share one reactor in a test.
-pub const shared_clients: u32 = 2;
+pub const attached_clients: u32 = 2;
 /// The operations that end when a connection with an open receive closes.
 pub const ends_per_connection: u32 = 2;
 /// The name servers of a client whose reactor has a place for the receive of one alone.
