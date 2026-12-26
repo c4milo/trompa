@@ -2,7 +2,7 @@
 //!
 //!     check_examples <backend> <root.pem> <one_query> <answer_later> <compare_and_swap> <load_items> <job_queue>
 //!         <logs_and_traces> <token_login> <certificate_login> <read_from_replica> <follow_changes> <run_migrations>
-//!         <nearest_shops> <order_with_coupon> <shared_loop> <certificate of the client> <its key> <token>
+//!         <nearest_shops> <order_with_coupon> <attached_client> <certificate of the client> <its key> <token>
 //!
 //! The programs get the server from the environment, as they get a real one. The servers run on this thread, and
 //! another one starts the programs and waits for them.

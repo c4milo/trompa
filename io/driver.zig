@@ -8,7 +8,7 @@
 //! 3. gives each event to `apply`, which returns false for an event of another part,
 //! 4. takes the events of the pool.
 //!
-//! On a loop that other libraries share, the option `loop` is `.shared`. The program then has a task, which calls `run`.
+//! With the option `.reactor = .attached`, the driver joins a rotor reactor of the program. The program then has a task, which calls `run`.
 const std = @import("std");
 const assert = std.debug.assert;
 const rotor = @import("rotor");
@@ -19,7 +19,7 @@ const limits = @import("limits.zig");
 const names_module = @import("names.zig");
 const send_now = @import("send_now.zig").send_now;
 const shared_buffers = @import("shared_buffers.zig");
-const shared_loop = @import("shared_loop.zig");
+const attached_loop = @import("attached_loop.zig");
 const Kind = @FieldType(trompa.OperationId, "kind");
 
 pub const DriverOptions = struct {
@@ -28,18 +28,18 @@ pub const DriverOptions = struct {
     Resolver: type = void,
     /// The high half of the `user_data` of each operation. No other part of the program uses it on the same loop.
     tag: u32 = constants.tag_default,
-    /// Whose loop it is: the program's own, or a reactor that other libraries use too.
-    loop: shared_loop.Kind = .plain,
+    /// Who gives the driver its events: the program, or the program's reactor that the driver is attached to.
+    reactor: attached_loop.Kind = .hosted,
 };
 
 /// What runs a pool of the type `Pool`. It does not move after `init`. The loop holds nothing of
-/// it once the pool has `closed`, and on a shared loop once it has called `leave` too.
+/// it once the pool has `closed`, and on a reactor once it has called `leave` too.
 pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
     comptime assert(Pool.addresses_max == limits.family_addresses_max);
     return struct {
         const Self = @This();
         const Resolver = options.Resolver;
-        const Started = shared_loop.Started(options.loop);
+        const Started = attached_loop.Started(options.reactor);
 
         /// For trompa alone.
         internal: Internal,
@@ -51,12 +51,12 @@ pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
         const Internal = struct {
             const Resolver = options.Resolver;
             const tag = options.tag;
-            const kind = options.loop;
+            const kind = options.reactor;
 
             pool: *Pool,
-            loop: *shared_loop.Loop(options.loop),
-            /// What the driver has on a shared loop. It is empty on a plain one.
-            part: shared_loop.Part(options.loop, Pool.sockets_max),
+            loop: *attached_loop.Loop(options.reactor),
+            /// What the driver has on a reactor. It is empty with `.hosted`.
+            part: attached_loop.Part(options.reactor, Pool.sockets_max),
             resolver: ?*options.Resolver,
             /// The names that need no resolver.
             known: ?*const KnownNames,
@@ -67,7 +67,7 @@ pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
             waiting: [Pool.operations_max]rotor.Operation = undefined,
             waiting_count: usize = 0,
             shared: shared_buffers.SharedBuffers = .{},
-            poller: if (options.loop == .shared) rotor.Poller else void = undefined,
+            poller: if (options.reactor == .attached) rotor.Poller else void = undefined,
             /// The time of the last `drive`, on the program's clock and on the loop's.
             seen_ns: u64 = 0,
             seen_loop_ns: u64 = 0,
@@ -78,22 +78,22 @@ pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
         };
 
         /// Fails when an endpoint is a name.
-        pub fn init(self: *Self, pool: *Pool, loop: shared_loop.Place(options.loop)) (error{NameNeedsResolver} || shared_loop.StartError(options.loop))!void {
+        pub fn init(self: *Self, pool: *Pool, loop: attached_loop.Place(options.reactor)) (error{NameNeedsResolver} || attached_loop.StartError(options.reactor))!void {
             if (pool.has_names()) return error.NameNeedsResolver;
             return start_alone(self, pool, loop, null);
         }
 
         /// The resolver runs on the same loop, and it serves this driver alone. The program still starts and ends
         /// it. It needs room for two questions for each connection.
-        pub fn init_with_resolver(self: *Self, pool: *Pool, loop: shared_loop.Place(options.loop), resolver: *Resolver) Started {
+        pub fn init_with_resolver(self: *Self, pool: *Pool, loop: attached_loop.Place(options.reactor), resolver: *Resolver) Started {
             comptime if (Resolver == void) @compileError("trompa: `DriverOptions.Resolver` names the type of the resolver");
             return start_alone(self, pool, loop, resolver);
         }
 
-        /// For the client, which knows some names itself. Without a resolver, it knows each name of the endpoints. On a shared loop,
+        /// For the client, which knows some names itself. Without a resolver, it knows each name of the endpoints. On a reactor,
         /// the client then calls `wake`, and the first run opens the connections. `undo_start` takes a start back before that.
-        pub fn start(self: *Self, pool: *Pool, loop: shared_loop.Place(options.loop), resolver: ?*Resolver, known: ?*const KnownNames) Started {
-            self.internal = .{ .pool = pool, .loop = if (options.loop == .plain) loop else loop.loop, .part = undefined, .resolver = resolver, .known = known };
+        pub fn start(self: *Self, pool: *Pool, loop: attached_loop.Place(options.reactor), resolver: ?*Resolver, known: ?*const KnownNames) Started {
+            self.internal = .{ .pool = pool, .loop = if (options.reactor == .hosted) loop else loop.loop, .part = undefined, .resolver = resolver, .known = known };
             return join(&self.internal, loop);
         }
 
@@ -103,13 +103,13 @@ pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
 
         /// Starts what the pool needs now.
         pub fn drive(self: *Self, now: trompa.Now) void {
-            comptime shared_loop.require(options.loop, .plain, "drive");
+            comptime attached_loop.require(options.reactor, .hosted, "drive");
             run_turn(&self.internal, now);
         }
 
         /// Takes one event of the loop. False when it belongs to another part of the program.
         pub fn apply(self: *Self, event: rotor.Event, now: trompa.Now) bool {
-            comptime shared_loop.require(options.loop, .plain, "apply");
+            comptime attached_loop.require(options.reactor, .hosted, "apply");
             const id = id_of(options.tag, event) orelse return apply_to_resolver(&self.internal, event, now);
             end_operation(&self.internal, id, event, now);
             return true;
@@ -117,26 +117,26 @@ pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
 
         /// How long the loop can wait, when nothing ends before.
         pub fn limit(self: *const Self) rotor.WaitLimit {
-            comptime shared_loop.require(options.loop, .plain, "limit");
+            comptime attached_loop.require(options.reactor, .hosted, "limit");
             return limit_of(&self.internal);
         }
 
-        /// The work of the program's task on a shared loop: some events of the driver, and what the pool needs then. It makes
+        /// The work of the program's task on a reactor: some events of the driver, and what the pool needs then. It makes
         /// the task run again when more events wait, and when the pool has something to do at a later time.
         pub fn run(self: *Self, now: trompa.Now) void {
-            comptime shared_loop.require(options.loop, .shared, "run");
-            run_shared(&self.internal, now);
+            comptime attached_loop.require(options.reactor, .attached, "run");
+            run_attached(&self.internal, now);
         }
 
-        /// Makes the program's task run on a shared loop. The program calls it after each other call to the pool.
+        /// Makes the program's task run on a reactor. The program calls it after each other call to the pool.
         pub fn wake(self: *Self) void {
             self.internal.part.wake();
         }
 
-        /// Takes the driver off a shared loop, once the pool has `closed`. The program calls it in its task, after `run`. The task
+        /// Takes the driver off a reactor, once the pool has `closed`. The program calls it in its task, after `run`. The task
         /// can run once more, for the resolver, and a second call does nothing.
         pub fn leave(self: *Self) void {
-            comptime shared_loop.require(options.loop, .shared, "leave");
+            comptime attached_loop.require(options.reactor, .attached, "leave");
             assert(self.internal.pool.closed());
             self.internal.part.leave();
         }
@@ -144,14 +144,14 @@ pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
 }
 
 /// The start of a driver that has no client.
-fn start_alone(driver: anytype, pool: anytype, loop: anytype, resolver: anytype) shared_loop.Started(@TypeOf(driver.internal).kind) {
-    if (@TypeOf(driver.internal).kind == .plain) return driver.start(pool, loop, resolver, null);
+fn start_alone(driver: anytype, pool: anytype, loop: anytype, resolver: anytype) attached_loop.Started(@TypeOf(driver.internal).kind) {
+    if (@TypeOf(driver.internal).kind == .hosted) return driver.start(pool, loop, resolver, null);
     try driver.start(pool, loop, resolver, null);
     driver.wake();
 }
 
-fn join(self: anytype, place: anytype) shared_loop.Started(@TypeOf(self.*).kind) {
-    if (@TypeOf(self.*).kind == .plain) return;
+fn join(self: anytype, place: anytype) attached_loop.Started(@TypeOf(self.*).kind) {
+    if (@TypeOf(self.*).kind == .hosted) return;
     self.poller = .init(@TypeOf(self.*), "poller", @TypeOf(self.*).on_poll);
     return self.part.join(place, &self.poller);
 }
@@ -191,8 +191,8 @@ fn apply_to_resolver(self: anytype, event: rotor.Event, now: trompa.Now) bool {
 }
 
 fn limit_of(self: anytype) rotor.WaitLimit {
-    // The task of a shared loop has told the program of each event that waits.
-    const deadline_ns = (if (@TypeOf(self.*).kind == .plain) self.pool.deadline() else self.pool.turn_deadline()) orelse return .none;
+    // The task of a reactor has told the program of each event that waits.
+    const deadline_ns = (if (@TypeOf(self.*).kind == .hosted) self.pool.deadline() else self.pool.turn_deadline()) orelse return .none;
     if (deadline_ns <= self.seen_ns) return .now;
     // The loop can run on another clock, so only the time that is left counts.
     return .at(self.seen_loop_ns +| (deadline_ns - self.seen_ns));
@@ -206,10 +206,10 @@ fn run_turn(self: anytype, now: trompa.Now) void {
     submit_waiting(self);
 }
 
-fn run_shared(self: anytype, now: trompa.Now) void {
+fn run_attached(self: anytype, now: trompa.Now) void {
     const Internal = @TypeOf(self.*);
     var taken: u16 = 0;
-    while (taken < limits.shared_events_per_run_max) : (taken += 1) {
+    while (taken < limits.attached_events_per_run_max) : (taken += 1) {
         const event = self.part.take() orelse break;
         end_operation(self, id_of(Internal.tag, event).?, event, now);
     }

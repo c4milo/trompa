@@ -1,7 +1,46 @@
 //! What a program says of a request to a client. Each timeout becomes a time of the pool's clock.
 const std = @import("std");
 const trompa = @import("trompa");
+const attached_loop = @import("attached_loop.zig");
 const constants = @import("constants.zig");
+
+/// The options of `trompa.PoolOptions`, and `reactor`: who gives the client the events of the loop.
+/// - `.hosted`, the default: the client runs the program's loop in `wait`, or the program gives it each event with `apply`.
+/// - `.attached`: the client joins a rotor reactor of the program, which gives it its own events.
+pub const ClientOptions = with_reactor(trompa.PoolOptions);
+
+/// The struct `Options` with one more field. It takes each field from there, so an option of the pool has one place.
+fn with_reactor(comptime Options: type) type {
+    const fields = @typeInfo(Options).@"struct".fields;
+    var names: [fields.len + 1][]const u8 = undefined;
+    var types: [fields.len + 1]type = undefined;
+    var attributes: [fields.len + 1]std.builtin.Type.StructField.Attributes = undefined;
+    for (fields, names[0..fields.len], types[0..fields.len], attributes[0..fields.len]) |field, *name, *Field, *attribute| {
+        name.* = field.name;
+        Field.* = field.type;
+        attribute.* = .{ .default_value_ptr = field.default_value_ptr };
+    }
+    names[fields.len] = "reactor";
+    types[fields.len] = attached_loop.Kind;
+    attributes[fields.len] = .{ .default_value_ptr = &@as(attached_loop.Kind, .hosted) };
+    return @Struct(.auto, null, &names, &types, &attributes);
+}
+
+/// The options of the client's pool.
+pub fn pool_options(comptime options: ClientOptions) trompa.PoolOptions {
+    var pool: trompa.PoolOptions = .{};
+    for (@typeInfo(trompa.PoolOptions).@"struct".fields) |field| @field(pool, field.name) = @field(options, field.name);
+    return pool;
+}
+
+test "the options of a client are those of its pool, with the same defaults, and the reactor" {
+    const defaults = comptime pool_options(.{});
+    try std.testing.expect(comptime std.meta.eql(trompa.PoolOptions{}, defaults));
+    const options: ClientOptions = .{ .connections = 3, .listener = true, .reactor = .attached };
+    try std.testing.expectEqual(3, comptime pool_options(options).connections);
+    try std.testing.expect(comptime pool_options(options).listener);
+    try std.testing.expectEqual(.hosted, (ClientOptions{}).reactor);
+}
 
 pub const RequestOptions = struct {
     /// The program's own value, which each event of the request carries.

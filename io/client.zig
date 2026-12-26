@@ -8,8 +8,9 @@
 //! 2. give each event to `apply`, which returns false for an event of another part,
 //! 3. take the events of the client.
 //!
-//! On a loop that other libraries share too, `SharedClient` takes its own events, and it makes a task of the program run
-//! when the program can have an event. The program ticks its reactor and does no other thing for the client.
+//! With the option `.reactor = .attached`, the client joins a rotor reactor of the program. It takes its own events, and it
+//! makes a task of the program run when the program can have an event. The program ticks its reactor and does no other thing
+//! for the client.
 const std = @import("std");
 const assert = std.debug.assert;
 const cocuyo = @import("cocuyo");
@@ -23,7 +24,7 @@ const constants = @import("constants.zig");
 const Driver = @import("driver.zig").Driver;
 const known_names = @import("known_names.zig");
 const limits = @import("limits.zig");
-const shared_loop = @import("shared_loop.zig");
+const attached_loop = @import("attached_loop.zig");
 const Random = std.Random.DefaultCsprng;
 
 pub const InitOptions = struct {
@@ -36,17 +37,18 @@ pub const InitOptions = struct {
     name_servers: []const NameServer = &.{},
 };
 
-/// The same for a `SharedClient`.
-pub const SharedInitOptions = struct {
+/// The same for an attached client.
+pub const AttachedInitOptions = struct {
     io: std.Io,
     /// The reactor has room for `loop_operations` of the client, and it outlives the client.
-    place: shared_loop.SharedPlace,
+    place: attached_loop.AttachedPlace,
     config: trompa.Config,
     name_servers: []const NameServer = &.{},
 };
 
 pub const NameServer = struct { address: trompa.Address, port: u16 = constants.name_server_port };
 
+pub const ClientOptions = client_options.ClientOptions;
 pub const RequestOptions = client_options.RequestOptions;
 pub const CopyOptions = client_options.CopyOptions;
 pub const BeginOptions = client_options.BeginOptions;
@@ -69,33 +71,25 @@ pub const WaitError = rotor.Loop.TickError || error{
     EventOfAnotherPart,
 };
 
-/// A pool with these options. It does not move after `init`, and `init` needs no other memory.
-pub fn Client(comptime options: trompa.PoolOptions) type {
+/// A pool with these options. With `.reactor = .attached`, it is on a rotor reactor that other libraries use too, and it has no
+/// `wait`, `finish`, `drive` and `apply`. It does not move after `init`, and `init` needs no other memory.
+pub fn Client(comptime options: ClientOptions) type {
     return ClientWithTag(options, constants.tag_default);
 }
 
 /// A client that marks its operations with `tag` in the high half of their `user_data`. Two clients on one loop have
-/// two tags, and no other part of the program has one of them.
-pub fn ClientWithTag(comptime options: trompa.PoolOptions, comptime tag: u16) type {
-    return ClientOn(options, tag, .plain);
-}
-
-/// A client on a rotor reactor that other libraries use too. It has the calls of `Client`, but for `wait`, `finish`, `drive` and
-/// `apply`. Two of them on one reactor need no tags.
-pub fn SharedClient(comptime options: trompa.PoolOptions) type {
-    return ClientOn(options, constants.tag_default, .shared);
-}
-
-fn ClientOn(comptime options: trompa.PoolOptions, comptime tag: u16, comptime kind: shared_loop.Kind) type {
-    const Pool = trompa.Pool(options);
+/// two tags, and no other part of the program has one of them. Two on one reactor need no tags.
+pub fn ClientWithTag(comptime options: ClientOptions, comptime tag: u16) type {
+    const kind = options.reactor;
+    const Pool = trompa.Pool(client_options.pool_options(options));
     const Resolver = cocuyo_rotor.Resolver(.{
         .lookups = limits.questions_per_name_max * Pool.sockets_max,
         .tag = tag,
         .group_buffers = limits.datagram_buffers_max,
         .tcp_group_buffers = limits.stream_buffers_max,
-        .loop = if (kind == .plain) .plain else .shared,
+        .reactor = if (kind == .hosted) .hosted else .attached,
     });
-    const PoolDriver = Driver(Pool, .{ .Resolver = Resolver, .tag = tag, .loop = kind });
+    const PoolDriver = Driver(Pool, .{ .Resolver = Resolver, .tag = tag, .reactor = kind });
     return struct {
         const Self = @This();
 
@@ -109,7 +103,7 @@ fn ClientOn(comptime options: trompa.PoolOptions, comptime tag: u16, comptime ki
         /// arm64, it sets the thread's data-independent timing (PSTATE.DIT) and leaves it on, because TLS needs it for
         /// AES. When this fails, the client needs no end. After `SocketFailed` and `ReceiveFailed`, the loop can still
         /// hold a part of it, so the program ends the loop or the reactor before it uses the client's memory again.
-        pub fn init(self: *Self, init_options: if (kind == .plain) InitOptions else SharedInitOptions) (InitError || shared_loop.StartError(kind))!void {
+        pub fn init(self: *Self, init_options: if (kind == .hosted) InitOptions else AttachedInitOptions) (InitError || attached_loop.StartError(kind))!void {
             return start(&self.internal, &init_options);
         }
 
@@ -247,7 +241,7 @@ fn ClientOn(comptime options: trompa.PoolOptions, comptime tag: u16, comptime ki
         /// request that goes on. The slices of the last event are not valid after this call. It is for a program that has
         /// nothing else in its loop.
         pub fn wait(self: *Self) WaitError!?trompa.Event {
-            comptime shared_loop.require(kind, .plain, "wait");
+            comptime attached_loop.require(kind, .hosted, "wait");
             var event = self.take();
             while (event == null and self.internal.pool.has_requests()) : (event = self.take()) try tick(&self.internal);
             return event;
@@ -256,7 +250,7 @@ fn ClientOn(comptime options: trompa.PoolOptions, comptime tag: u16, comptime ki
         /// Closes the client, and runs the loop until its last socket is gone. An event that the program did not take
         /// is lost. It is for a loop that has nothing else.
         pub fn finish(self: *Self) WaitError!void {
-            comptime shared_loop.require(kind, .plain, "finish");
+            comptime attached_loop.require(kind, .hosted, "finish");
             self.close();
             while (!self.closed()) try tick(&self.internal);
         }
@@ -264,13 +258,13 @@ fn ClientOn(comptime options: trompa.PoolOptions, comptime tag: u16, comptime ki
         /// Starts what the client needs now, and says how long the loop can wait. The program calls it after its last
         /// other call to the client.
         pub fn drive(self: *Self) rotor.WaitLimit {
-            comptime shared_loop.require(kind, .plain, "drive");
+            comptime attached_loop.require(kind, .hosted, "drive");
             return run_driver(&self.internal);
         }
 
         /// Takes one event of the loop. False when it belongs to another part of the program.
         pub fn apply(self: *Self, event: rotor.Event) bool {
-            comptime shared_loop.require(kind, .plain, "apply");
+            comptime attached_loop.require(kind, .hosted, "apply");
             return apply_event(&self.internal, event);
         }
 
@@ -282,7 +276,7 @@ fn ClientOn(comptime options: trompa.PoolOptions, comptime tag: u16, comptime ki
 
         /// Whether the last socket is gone. The loop then holds nothing of the client. A shared one has no task of it either.
         pub fn closed(self: *const Self) bool {
-            return has_closed(&self.internal) and (kind == .plain or has_left(&self.internal));
+            return has_closed(&self.internal) and (kind == .hosted or has_left(&self.internal));
         }
 
         /// Changes the password of each login that starts from now on. The sessions that run go on. It is also the answer to a
@@ -313,17 +307,17 @@ fn ClientOn(comptime options: trompa.PoolOptions, comptime tag: u16, comptime ki
     };
 }
 
-fn Internal(comptime Pool: type, comptime Resolver: type, comptime PoolDriver: type, comptime loop_kind: shared_loop.Kind) type {
+fn Internal(comptime Pool: type, comptime Resolver: type, comptime PoolDriver: type, comptime loop_kind: attached_loop.Kind) type {
     comptime assert(Pool.endpoints_max == limits.endpoints_max);
     return struct {
         const Self = @This();
         pub const kind = loop_kind;
 
         io: std.Io,
-        loop: *shared_loop.Loop(kind),
-        /// On a shared loop, where the program put the client, and the client's own task.
-        place: if (kind == .shared) shared_loop.SharedPlace else void,
-        task: if (kind == .shared) rotor.Task else void,
+        loop: *attached_loop.Loop(kind),
+        /// On a reactor, where the program put the client, and the client's own task.
+        place: if (kind == .attached) attached_loop.AttachedPlace else void,
+        task: if (kind == .attached) rotor.Task else void,
         random: Random,
         pool: Pool,
         driver: PoolDriver,
@@ -340,17 +334,17 @@ fn Internal(comptime Pool: type, comptime Resolver: type, comptime PoolDriver: t
         date_end_ns: u64,
 
         fn on_task(self: *Self) void {
-            run_shared(self);
+            run_attached(self);
         }
     };
 }
 
-fn start(self: anytype, options: anytype) (InitError || shared_loop.StartError(@TypeOf(self.*).kind))!void {
+fn start(self: anytype, options: anytype) (InitError || attached_loop.StartError(@TypeOf(self.*).kind))!void {
     const kind = @TypeOf(self.*).kind;
     if (options.name_servers.len > self.name_servers.servers.len) return error.TooManyNameServers;
     self.io = options.io;
-    self.loop = if (kind == .plain) options.loop else options.place.loop;
-    if (kind == .shared) {
+    self.loop = if (kind == .hosted) options.loop else options.place.loop;
+    if (kind == .attached) {
         self.place = options.place;
         self.task = .init(@TypeOf(self.*), "task", @TypeOf(self.*).on_task);
     }
@@ -376,21 +370,21 @@ fn start(self: anytype, options: anytype) (InitError || shared_loop.StartError(@
     try start_driver(self, has_resolver);
     errdefer self.driver.undo_start();
     if (has_resolver) try client_resolver.start(self, options.name_servers, self.random.random().int(u64), read_clock(self));
-    // On a shared loop, the first run opens the connections.
+    // On a reactor, the first run opens the connections.
     self.driver.wake();
 }
 
-fn start_driver(self: anytype, has_resolver: bool) shared_loop.StartError(@TypeOf(self.*).kind)!void {
-    const place = if (@TypeOf(self.*).kind == .plain) self.loop else own_task(self);
+fn start_driver(self: anytype, has_resolver: bool) attached_loop.StartError(@TypeOf(self.*).kind)!void {
+    const place = if (@TypeOf(self.*).kind == .hosted) self.loop else own_task(self);
     return self.driver.start(&self.pool, place, if (has_resolver) &self.resolver else null, &self.known);
 }
 
 /// The driver works in the client's own task.
-fn own_task(self: anytype) shared_loop.SharedPlace {
+fn own_task(self: anytype) attached_loop.AttachedPlace {
     return .{ .loop = self.place.loop, .group = self.place.group, .task = &self.task };
 }
 
-/// The time for a call of the program. On a shared loop, the client then does what the call asks for in its next run. A call that
+/// The time for a call of the program. On a reactor, the client then does what the call asks for in its next run. A call that
 /// needs no time marks what it changed, and the driver's poller sees that.
 fn time_of_call(self: anytype) u64 {
     self.driver.wake();
@@ -400,7 +394,7 @@ fn time_of_call(self: anytype) u64 {
 fn read_clock(self: anytype) u64 {
     self.seen_loop_ns = self.loop.now_ns();
     // The resolver on a reactor has the reactor's clock too. A plain loop can have no time before its first tick.
-    self.now.monotonic_ns = if (@TypeOf(self.*).kind == .shared) self.seen_loop_ns else @intCast(std.Io.Clock.awake.now(self.io).nanoseconds);
+    self.now.monotonic_ns = if (@TypeOf(self.*).kind == .attached) self.seen_loop_ns else @intCast(std.Io.Clock.awake.now(self.io).nanoseconds);
     return self.now.monotonic_ns;
 }
 
@@ -436,8 +430,8 @@ fn has_left(self: anytype) bool {
     return !self.loop.is_scheduled(&self.task) and !self.loop.is_scheduled(self.place.task);
 }
 
-/// The work of the client's own task on a shared loop.
-fn run_shared(self: anytype) void {
+/// The work of the client's own task on a reactor.
+fn run_attached(self: anytype) void {
     _ = read_clock(self);
     read_date(self);
     self.driver.run(self.now);
@@ -445,7 +439,7 @@ fn run_shared(self: anytype) void {
     const is_over = has_closed(self);
     if (is_over) self.driver.leave();
     // At the end, the program can see that the client has closed.
-    if (is_over or self.pool.has_event()) shared_loop.schedule(&self.place, self.place.task);
+    if (is_over or self.pool.has_event()) attached_loop.schedule(&self.place, self.place.task);
 }
 
 fn tick(self: anytype) WaitError!void {

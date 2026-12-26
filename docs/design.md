@@ -73,8 +73,8 @@ Each was read at its main branch on 2026-12-22, and stdx at the commit that coli
 | Library | Read at | What trompa uses | What is missing |
 | --- | --- | --- | --- |
 | stdx | `942d4fc`, 0.13.0, and since 0.3.0 `e3729a1` | `stdx.crypto.tls.Client`, `stdx.crypto.scram`, `stdx.crypto.hash`, `stdx.unicode.utf8` | Unicode normalization (NFKC), which SCRAM needs for a password outside ASCII |
-| rotor | `e37c751`, and since 0.2.0 `8079d23`, the first with Unix sockets, and `6433b38` for a shared loop | `rotor.Loop`: connect, receive, send, close and the stored limit. `rotor.SharedLoop`: records, tasks and pollers | an option for TCP keepalive |
-| cocuyo | `1695d41`, 0.10.0, and `f1a0982` for a shared loop | `cocuyo_rotor`'s `Resolver` and `resolv_conf`, in the rotor layer alone | `/etc/hosts`, which the client reads itself (§4) |
+| rotor | `e37c751`, and since 0.2.0 `8079d23`, the first with Unix sockets, and `6433b38` for a reactor | `rotor.Loop`: connect, receive, send, close and the stored limit. `rotor.SharedLoop`: records, tasks and pollers | an option for TCP keepalive |
+| cocuyo | `1695d41`, 0.10.0, and `118ca28` for a reactor | `cocuyo_rotor`'s `Resolver` and `resolv_conf`, in the rotor layer alone | `/etc/hosts`, which the client reads itself (§4) |
 | colibri | `2b7a9ec`, 0.30.0 | its rules and its layout | its TLS client does not give the server's certificate to the program |
 | pepegrillo | `6421376` | lint, the complexity score at 15, the commit linter, and the TLA+ and coverage tools | nothing |
 | sapo | `485599b` | `add_proofs`, for the proofs of §13. A tool alone, never linked | it does not model inline assembly |
@@ -180,7 +180,7 @@ the field `internal`, so the calls are all that a program sees.
 ### The client
 
 ```zig
-pub fn Client(comptime options: PoolOptions) type {
+pub fn Client(comptime options: ClientOptions) type { // `PoolOptions`, and `reactor`
     pub const loop_operations: u32; // how many it needs in `rotor.Loop.Options.operations`
 
     pub fn init(client, options: InitOptions) InitError!void;
@@ -254,24 +254,25 @@ pub const RequestOptions = struct {
    that the machine has no socket for.
 9. The random bytes come from a ChaCha generator. The system seeds it once, at `init`, so no later draw can fail.
 
-#### A client on a shared loop
+#### A client on a reactor
 
-`SharedClient(options)` is a client on a rotor reactor, which other libraries use too. It has the same calls, but for the
-four that run a plain loop: `wait`, `finish`, `drive` and `apply`.
+`Client(.{ .reactor = .attached })` is a client on a rotor reactor, which other libraries use too. The default is `.hosted`,
+where the program runs the loop. An attached client has the same calls, but for the four that run a loop: `wait`, `finish`,
+`drive` and `apply`. `ClientOptions` has each field of `PoolOptions`, and `reactor`.
 
 ```zig
-pub const SharedPlace = struct {
+pub const AttachedPlace = struct {
     loop: *rotor.SharedLoop,       // what `Reactor.shared()` gives
     group: rotor.SchedulingGroup,  // where the client works, with its shares of the time
     task: *rotor.Task,             // the program's own, which calls `take` until it gives null
 };
 ```
 
-1. `SharedInitOptions` has a `place` where `InitOptions` has a `loop`. The reactor has ticked once before `init`, because
+1. `AttachedInitOptions` has a `place` where `InitOptions` has a `loop`. The reactor has ticked once before `init`, because
    its clock is 0 until then, and the client reads that clock alone. Before the tick, `init` gives `ReactorHasNotTicked`.
 2. Each operation has a record of rotor's, so rotor gives its event to the client, and the program's `tick` gives none.
    The event waits in the client until the client's own task runs, in the group.
-3. One run of the task takes 8 events at most, `shared_events_per_run_max`. It pays one unit of the group's budget for
+3. One run of the task takes 8 events at most, `attached_events_per_run_max`. It pays one unit of the group's budget for
    each. More events wait for its next run, after the other parts had their turn.
 4. Each call of the program that changes something makes the client's task run, and so does the time of a deadline. A poller
    looks at the deadline in each tick. When nothing happens, no task runs. An operation for which the reactor has no place
@@ -281,7 +282,7 @@ pub const SharedPlace = struct {
 6. After `close`, the program's task runs once more when the client has nothing left to do. `closed` is true from then on,
    and the memory is the program's. After an `init` that failed with `SocketFailed` or `ReceiveFailed`, the program ends the
    reactor before it uses the memory again, as it ends a plain loop. After another failure, the reactor holds nothing.
-7. Two shared clients need no tags.
+7. Two attached clients need no tags.
 8. A reactor has 32 pollers and 16 buffer groups at most (rotor's `pollers_max` and `buffer_groups_max`), and it takes
    no group back. A client uses one poller and one group, and its resolver uses two groups more once a name needs one.
 
@@ -1074,7 +1075,7 @@ pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
 pub const DriverOptions = struct {
     Resolver: type = void, // such as `cocuyo_rotor.Resolver(...)`
     tag: u32 = 0x7067,     // the high half of each `user_data`
-    loop: LoopKind = .plain, // or `.shared`
+    reactor: ReactorKind = .hosted, // or `.attached`
 };
 ```
 
@@ -1096,7 +1097,7 @@ pub const DriverOptions = struct {
 8. The driver sends with a call of its own, which never waits. The socket takes most sends whole and at once. The loop gets
    a send only when the socket has no space or the stream broke. It then waits for the space, or says what happened.
 
-9. A driver of the kind `.shared` runs on a reactor. `init` takes a `SharedPlace`, whose task calls `run(now)` in place of
+9. A driver of the kind `.attached` runs on a reactor. `init` takes an `AttachedPlace`, whose task calls `run(now)` in place of
    `drive`, `apply` and `limit`. The program calls `wake` after each other call to the pool, and `leave` in the task once
    the pool has `closed`. The task can run once more after that, for the resolver, and a second `leave` does nothing. The
    pool has `turn_deadline`, which counts no event that waits for `take`, and `has_event`.
@@ -2337,8 +2338,10 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
     say less: the request did pass its deadline. A copy of the reason in each request, made at the deadline, needs 4 KB for
     each. So the pool has one copy, which it makes when the program takes the event.
 
-69. **A shared loop is a kind of the driver, and not a second driver.** The owner ruled on 2026-12-26 that the libraries
-    share one loop in the same way, as colibri's decision 205 has it. What it beat:
+69. **A client or a driver can join a rotor reactor of the program, with the option `reactor`.** The owner ruled on
+    2026-12-26 that the libraries share one loop in the same way, as colibri's decision 205 has it, and that the option
+    has the names of colibri's decision 207, which say who owns the reactor. What it beat:
+    - The name `.shared`, and a type `SharedClient`. It sounds like threads that share a client.
     - Each program gives each event to its owner. That is the plain loop, which stays. But each program then writes the same
       code, and one library's work can hold up the others.
     - A driver of its own for the reactor. It would be the plain one again, but for where an event comes from.

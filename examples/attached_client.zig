@@ -13,7 +13,7 @@ const UsersSince = trompa.Statement(
     struct { id: trompa.Uuid, email: []const u8, last_seen: ?trompa.Timestamp },
 );
 
-const Client = trompa_rotor.SharedClient(.{ .statements = &.{UsersSince}, .connections = 1, .requests = 4 });
+const Client = trompa_rotor.Client(.{ .statements = &.{UsersSince}, .connections = 1, .requests = 4, .reactor = .attached });
 const Reactor = rotor.Reactor(rotor.Loop);
 
 const seconds_per_day = 86_400;
