@@ -1,6 +1,7 @@
 //! Logins whose password or token the program gives when the client asks for it (docs/design.md §10). The server has a
 //! user for each kind of login.
 const std = @import("std");
+const stdx = @import("stdx");
 const trompa = @import("trompa");
 const trompa_rotor = @import("trompa_rotor");
 const client_module = @import("client.zig");
@@ -63,10 +64,12 @@ pub fn run(client: *Client, kind: Kind) !void {
 /// Gives the server what it stores, and not the password.
 fn change_password(client: *Client, password: []const u8) !void {
     const stored_password = trompa.stored_password;
+    const random: std.Random.IoSource = .{ .io = client.io };
+    const crypto = stdx.crypto.init(stdx.platform.CpuFeatures.detect(), random.interface());
     var salt: stored_password.Salt = undefined;
     try client.io.randomSecure(&salt);
     var text: [stored_password.text_bytes_max]u8 = undefined;
-    const stored = try stored_password.write(&text, password, .{ .salt = &salt });
+    const stored = try stored_password.write(crypto, &text, password, .{ .salt = &salt });
     var sql: [sql_bytes_max]u8 = undefined;
     try client.execute(try std.fmt.bufPrint(&sql, "ALTER ROLE asked_password PASSWORD '{s}'", .{stored}));
 }

@@ -1648,7 +1648,7 @@ stand in the text of the command, and in the server's log. The program sends wha
 var salt: trompa.stored_password.Salt = undefined;
 try io.randomSecure(&salt);
 var buffer: [trompa.stored_password.text_bytes_max]u8 = undefined;
-const text = try trompa.stored_password.write(&buffer, password, .{ .salt = &salt });
+const text = try trompa.stored_password.write(crypto, &buffer, password, .{ .salt = &salt });
 // CREATE ROLE app LOGIN PASSWORD '<text>'
 ```
 
@@ -1657,7 +1657,8 @@ const text = try trompa.stored_password.write(&buffer, password, .{ .salt = &sal
 2. The text lets nobody log in, because the server keeps a hash of the client's key. But someone who has it can guess
    passwords, so a program keeps it as a secret.
 3. The password has the rules of a login. An empty one is an error, because the server then takes the password away.
-4. The count of iterations is 4,096 by default, as the server's own is, and 100,000 at most. The call does all the work
+4. `crypto` is the value of `stdx.crypto.init`, which a program makes once from the features of its CPU.
+5. The count of iterations is 4,096 by default, as the server's own is, and 100,000 at most. The call does all the work
    at once, about 1 us for each iteration.
 
 ## 11. Types

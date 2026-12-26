@@ -8,6 +8,7 @@ const exchange = @import("exchange.zig");
 const hmac = @import("hmac.zig");
 const Keys = @import("keys.zig").Keys;
 const limits = @import("limits.zig");
+const Context = stdx.crypto.Context;
 const Digest = hmac.Digest;
 const scram = stdx.crypto.scram;
 const base64_len = scram.base64_len;
@@ -34,26 +35,24 @@ pub const Options = struct {
 };
 
 /// Writes the text of `password`. It takes about 1 us for each iteration, on the thread of the caller.
-pub fn write(buffer: *[text_bytes_max]u8, password: []const u8, options: Options) Error![]const u8 {
+pub fn write(crypto: Context, buffer: *[text_bytes_max]u8, password: []const u8, options: Options) Error![]const u8 {
     if (options.iterations < constants.iterations_min_default or options.iterations > constants.iterations_max_default) return error.IterationsOutOfRange;
     if (password.len == 0) return error.PasswordEmpty;
     try exchange.check_password(password);
     var salted: Digest = undefined;
     defer hmac.wipe(&salted);
-    // It refuses a count of zero and an output of more than one digest.
-    scram.pbkdf2_hmac_sha256(&salted, &.{ .password = password, .salt = options.salt, .iteration_count = options.iterations }) catch unreachable;
-    var keys: Keys = undefined;
+    // It refuses a count of zero, an output of more than one digest and a description of another CPU.
+    crypto.scram.pbkdf2_hmac_sha256(&salted, &.{ .password = password, .salt = options.salt, .iteration_count = options.iterations }) catch unreachable;
+    var keys: Keys = .from_salted(crypto, &salted);
     defer hmac.wipe(&keys);
-    scram.hmac_sha256(&keys.client, &.{ .key = &salted, .message = constants.client_key_text });
-    scram.hmac_sha256(&keys.server, &.{ .key = &salted, .message = constants.server_key_text });
-    return write_keys(buffer, &keys, options);
+    return write_keys(crypto, buffer, &keys, options);
 }
 
 /// The order is that of `scram_build_secret` in PostgreSQL's src/common/scram-common.c.
-fn write_keys(buffer: *[text_bytes_max]u8, keys: *const Keys, options: Options) []const u8 {
+fn write_keys(crypto: Context, buffer: *[text_bytes_max]u8, keys: *const Keys, options: Options) []const u8 {
     // The server keeps the hash of the client's key, so its text lets nobody log in (RFC 5802 §3, StoredKey).
     var stored: Digest = undefined;
-    scram.sha256(&stored, &keys.client);
+    hmac.sha256(crypto, &stored, &keys.client);
     var salt_text: [base64_len(constants.stored_salt_bytes)]u8 = undefined;
     var stored_text: [base64_len(constants.digest_bytes)]u8 = undefined;
     var server_text: [base64_len(constants.digest_bytes)]u8 = undefined;
@@ -69,6 +68,7 @@ fn write_keys(buffer: *[text_bytes_max]u8, keys: *const Keys, options: Options) 
 // Tests.
 
 const testing = std.testing;
+const test_support = @import("test_support.zig");
 
 test "the text is the one that another implementation of RFC 5802 makes" {
     // Python's hashlib and hmac made it from the password `pencil` and the salt 00 to 0f.
@@ -77,12 +77,12 @@ test "the text is the one that another implementation of RFC 5802 makes" {
     var salt: Salt = undefined;
     for (&salt, 0..) |*byte, index| byte.* = @intCast(index);
     var buffer: [text_bytes_max]u8 = undefined;
-    try testing.expectEqualStrings(expected, try write(&buffer, "pencil", .{ .salt = &salt }));
+    try testing.expectEqualStrings(expected, try write(test_support.context(), &buffer, "pencil", .{ .salt = &salt }));
 }
 
 test "the longest text fills its buffer, and has its own count" {
     var buffer: [text_bytes_max]u8 = undefined;
-    const text = try write(&buffer, "pencil", .{ .salt = &@splat(255), .iterations = constants.iterations_max_default });
+    const text = try write(test_support.context(), &buffer, "pencil", .{ .salt = &@splat(255), .iterations = constants.iterations_max_default });
     try testing.expectEqual(text_bytes_max, text.len);
     try testing.expectStringStartsWith(text, "SCRAM-SHA-256$100000://///////////////////w==$");
 }
@@ -98,6 +98,6 @@ test "a password or a count that no login can use is refused" {
     };
     var buffer: [text_bytes_max]u8 = undefined;
     for (cases) |case| {
-        try testing.expectError(case.expected, write(&buffer, case.password, .{ .salt = &@splat(1), .iterations = case.iterations }));
+        try testing.expectError(case.expected, write(test_support.context(), &buffer, case.password, .{ .salt = &@splat(1), .iterations = case.iterations }));
     }
 }

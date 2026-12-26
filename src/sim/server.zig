@@ -255,7 +255,7 @@ pub const Server = struct {
             .asks_cleartext => return self.send(server_message.authentication, .{ constants.authentication_cleartext, "" }),
             else => {},
         }
-        self.login = .{ .options = login };
+        self.login = .init(&login);
         self.phase = .login_first;
         const offer = if (login.end_point == null) constants.mechanism ++ "\x00\x00" else constants.mechanism_plus ++ "\x00" ++ constants.mechanism ++ "\x00\x00";
         self.send(server_message.authentication, .{ constants.authentication_sasl, offer });

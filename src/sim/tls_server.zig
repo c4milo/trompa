@@ -30,7 +30,7 @@ pub const Options = struct {
 
 pub const Clients = struct {
     /// The authorities of the clients. PostgreSQL has them in the file of `ssl_ca_file`.
-    anchors: []const tls.TrustAnchor,
+    anchors: []const tls.Anchors.Entry,
     /// Whether the handshake fails for a client with no certificate. PostgreSQL goes on, and refuses that client later,
     /// when its pg_hba.conf asks for a certificate. PgBouncer refuses it here.
     is_required: bool = false,
@@ -44,7 +44,7 @@ pub const TlsServer = struct {
     options: Options,
     crypto: stdx.crypto.Context,
     server: *server_module.Server,
-    session: tls.Server(.{ .chain_max = limits.certificates_max, .anchors_max = 1, .crls_max = 0 }) = undefined,
+    session: tls.Server(.{ .chain_max = limits.certificates_max, .crls_max = 0 }) = undefined,
     phase: enum { asked, handshake, open, ended } = .asked,
     handshake: [limits.handshake_bytes_max]u8 = undefined,
     server_name: [limits.server_name_bytes_max]u8 = undefined,
@@ -64,6 +64,7 @@ pub const TlsServer = struct {
     fn start_handshake(self: *TlsServer) !void {
         const identity = self.options.identity;
         const chain = identity.chain.certs;
+        const anchors: tls.Anchors = .{ .entries = if (self.options.clients) |*clients| clients.anchors else &.{} };
         var values: tls.ServerOptions = .{
             .ecdsa_p256 = if (identity.is_rsa) null else .{ .chain = chain, .public_key = &identity.p256.public_key, .private_key = &identity.p256.private_key },
             .rsa_pss = if (identity.is_rsa) .{ .chain = chain, .public_key = identity.rsa.public_key(), .private_key = &identity.rsa } else null,
@@ -73,7 +74,7 @@ pub const TlsServer = struct {
         };
         if (self.options.clients) |*clients| {
             values.client_auth = if (clients.is_required) .required else .optional;
-            values.client_anchors = clients.anchors;
+            values.client_anchors = &anchors;
             values.clock = .{ .now_seconds = now_seconds };
         }
         try self.session.init(self.crypto, &values, &self.server_name, &self.handshake);
