@@ -675,7 +675,7 @@ A program that copies any database does not know the tables when it is compiled.
 
 ```zig
 pub const Table = struct { id: u32, schema: []const u8, name: []const u8, identity: ..., column_count: u16 };
-pub fn columns(table) Columns;             // `next()` gives the name, the type and whether it is in the key
+pub fn columns(table) Columns;             // `next()` gives the name, the type, its modifier and whether it is in the key
 
 pub fn table_id(change) ?u32;              // the table of an insert, an update or a delete
 pub fn new_values(change) ?Values;         // the row after an insert or an update
