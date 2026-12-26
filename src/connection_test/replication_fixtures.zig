@@ -5,6 +5,7 @@ const connection = @import("connection");
 const core = @import("core");
 const sim = @import("sim");
 const limits = @import("limits.zig");
+const DescribedTables = @import("described_tables.zig").DescribedTables;
 const value = @import("value");
 const LogChange = sim.replication_log.LogChange;
 const LogTable = sim.replication_log.LogTable;
@@ -93,11 +94,11 @@ pub fn expect(is_right: bool) error{Unexpected}!void {
 }
 
 /// A short text that is not NULL, and stays after the change.
-const Text = struct {
+pub const Text = struct {
     bytes: [limits.replicated_text_bytes_max]u8 = @splat(0),
     count: usize = 0,
 
-    fn of(source: []const u8) error{TextTooLong}!Text {
+    pub fn of(source: []const u8) error{TextTooLong}!Text {
         var kept: Text = .{ .count = source.len };
         if (source.len > kept.bytes.len) return error.TextTooLong;
         @memcpy(kept.bytes[0..source.len], source);
@@ -106,7 +107,7 @@ const Text = struct {
 };
 
 /// A byte that changed on its way can make another number of an id.
-fn place_of(id: i64) error{UnknownRow}!usize {
+pub fn place_of(id: i64) error{UnknownRow}!usize {
     return if (id >= 0 and id < limits.replicated_rows_max) @intCast(id) else error.UnknownRow;
 }
 
@@ -174,9 +175,12 @@ pub const Program = struct {
     open: ?Copy = null,
     /// Whether the transaction that is open is there already.
     is_stored: bool = false,
+    /// The tables, for a program that knows none of them when it compiles.
+    described: ?DescribedTables = null,
 
     pub fn start_session(self: *Program) void {
         self.open = null;
+        if (self.described != null) self.described = .{};
     }
 
     /// Gives the position of a commit.
@@ -189,7 +193,14 @@ pub const Program = struct {
                 self.is_stored = if (self.position) |last| begin.is_stored(last) else false;
             },
             // A change that came before does not fit a copy that has it.
-            .insert, .update, .delete, .truncate => if (!self.is_stored) try self.open.?.take(change),
+            .insert, .update, .delete, .truncate => if (!self.is_stored) {
+                const copy = &self.open.?;
+                if (self.described) |*tables| try tables.apply(copy, change) else try copy.take(change);
+            },
+            .table => |*table| {
+                try expect(self.open != null);
+                try self.described.?.learn(table);
+            },
             .commit => |position| {
                 const copy = self.open.?;
                 self.open = null;

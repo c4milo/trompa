@@ -117,7 +117,7 @@ fn take_events(link: anytype, handlers: *const Handlers) usize {
             .rows => |rows| link.rows += handlers.read(rows),
             .copy_writable => |writer| link.rows += handlers.give(writer, link.rows),
             .done => ended += 1,
-            .failed, .copy_data, .listening, .notification, .credential_wanted, .replicating, .change => unreachable,
+            .failed, .copy_data, .listening, .notification, .credential_wanted, .replicating, .slot_made, .change => unreachable,
         }
     }
     unreachable;

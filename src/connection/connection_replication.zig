@@ -66,6 +66,7 @@ fn follow(self: *Connection, replication: *Replication, step: Step, bytes: usize
     switch (step) {
         .go_on => return null,
         .replicating => return self.give(.replicating),
+        .slot_made => return self.give(.{ .slot_made = &replication.new_slot.? }),
         // The change lies in the input until the next call.
         .change => {
             self.rows_bytes = bytes;
@@ -93,8 +94,11 @@ pub fn refuse_long(self: *Connection, replication: *Replication) void {
 
 /// Notes an error of the server that no other session can change.
 pub fn note_error(self: *const Connection, replication: *Replication, report: *const wire.report.Report) void {
+    const is_starting = self.phase == .starting;
+    const is_new = !is_starting and (replication.stage == .making_slot or replication.stage == .holding_snapshot);
+    if (is_new and replication.slot_outcome == .unknown and report.severity == .failure and Replication.undoes_new_slot(report.state)) replication.slot_outcome = .not_committed;
     // The server says at the login that the user has no right to replicate. Another login error can pass.
-    const is_final = if (self.phase == .starting) report.state == .insufficient_privilege else Replication.is_final(report.state);
+    const is_final = if (is_starting) report.state == .insufficient_privilege else is_new or Replication.is_final(report.state);
     if (!is_final) return;
     // Before PostgreSQL 18, a change from before the publication gives this error: `GetPublicationByName` in
     // pg_publication.c.

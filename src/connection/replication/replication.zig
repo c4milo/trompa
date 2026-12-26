@@ -16,6 +16,7 @@ const replication_place = @import("replication_place.zig");
 const Change = @import("../change.zig").Change;
 const Place = replication_place.Place;
 const Position = core.Position;
+const Setting = wire.client.Setting;
 const TableLink = @import("replication_table.zig").TableLink;
 
 pub const Options = struct {
@@ -25,8 +26,17 @@ pub const Options = struct {
     /// The last position that the program stored.
     after: ?Position = null,
     accepts_unlimited_log: bool = false,
-    /// One for each table that the program lists.
-    links: []TableLink,
+    purpose: Purpose,
+};
+
+/// What the program wants from the server.
+pub const Purpose = union(enum) {
+    /// The changes of the tables that it lists, with one link for each of them.
+    listed_tables: []TableLink,
+    /// The changes of each table of the publication, with the values as texts.
+    any_table,
+    /// A slot and its snapshot, and no change.
+    new_slot,
 };
 
 /// Why the replication cannot go on, on this connection or on another one.
@@ -37,15 +47,24 @@ pub const Refusal = struct {
 };
 
 /// What a message means to the connection.
-pub const Step = enum { go_on, replicating, change, refused };
+pub const Step = enum { go_on, replicating, slot_made, change, refused };
 
 pub const Error = wire.frame.Error;
+
+/// `libpqrcv_connect` in libpqwalreceiver.c. Another server reads each text in the same way then.
+const text_settings = [_]Setting{ .{ .name = "datestyle", .value = "ISO" }, .{ .name = "intervalstyle", .value = "postgres" }, .{ .name = "extra_float_digits", .value = "3" }, .{ .name = "bytea_output", .value = "hex" } };
+/// A session that holds a snapshot says nothing, and it has a transaction: `SnapBuildExportSnapshot` in snapbuild.c. Before that
+/// it waits for the lock of each older transaction: `SnapBuildWaitSnapshot`. `command.check` sets `transaction_timeout`.
+const snapshot_settings = [_]Setting{ .{ .name = "idle_in_transaction_session_timeout", .value = "0" }, .{ .name = "idle_session_timeout", .value = "0" }, .{ .name = "lock_timeout", .value = "0" } };
 
 pub const Replication = struct {
     slot: command.Name,
     publication: command.Name,
     accepts_unlimited_log: bool,
-    links: []TableLink,
+    purpose: Purpose,
+    /// Whether the server has made the new slot. After an end in the middle, nobody knows.
+    slot_outcome: core.Outcome = .not_committed,
+    new_slot: ?answer.NewSlot = null,
     place: Place,
     /// The server of the last session.
     last: ?answer.Identity = null,
@@ -70,10 +89,10 @@ pub const Replication = struct {
     /// The last change that came.
     change: Change = .{ .kind = .insert },
 
-    pub const Stage = enum { identifying, checking, asking_history, starting, streaming };
+    pub const Stage = enum { identifying, checking, asking_history, starting, streaming, making_slot, holding_snapshot };
 
     const Due = struct {
-        command: enum { none, identify, history, start } = .none,
+        command: enum { none, identify, history, start, make_slot } = .none,
         status: enum { none, plain, asks_for_reply } = .none,
         /// Where the session starts.
         start: Position = replication_place.log_start,
@@ -84,15 +103,29 @@ pub const Replication = struct {
             .slot = .of(options.slot),
             .publication = .of(options.publication),
             .accepts_unlimited_log = options.accepts_unlimited_log,
-            .links = options.links,
+            .purpose = options.purpose,
             .place = .init(options.after),
         };
     }
 
+    /// What the session needs from the server, whatever the settings of the program and of the server are.
+    pub fn needed_settings(self: *const Replication) []const Setting {
+        return switch (self.purpose) {
+            .listed_tables => &.{},
+            .any_table => &text_settings,
+            .new_slot => &snapshot_settings,
+        };
+    }
+
+    /// The tables that the program lists.
+    pub fn links(self: *const Replication) []TableLink {
+        return if (self.purpose == .listed_tables) self.purpose.listed_tables else &.{};
+    }
+
     /// A connection has started a session for this replication.
     pub fn begin(self: *Replication) void {
-        assert(self.refusal == null);
-        for (self.links) |*link| link.id = null;
+        assert(self.refusal == null and self.slot_outcome == .not_committed);
+        for (self.links()) |*link| link.id = null;
         self.stage = .identifying;
         self.due = .{ .command = .identify };
         self.identity = null;
@@ -108,6 +141,12 @@ pub const Replication = struct {
         return .refused;
     }
 
+    /// The session has ended. A slot that the server was about to make can be there, and a snapshot is gone with its session. So no
+    /// other session goes on with either.
+    pub fn end_session(self: *Replication, cause: core.Cause) void {
+        if (self.refusal == null and self.slot_outcome != .not_committed) _ = self.refuse(cause, null);
+    }
+
     /// Whether an error of the server ends the replication. The other errors can pass: the server is full, it stops, or the
     /// last session still has the slot.
     pub fn is_final(state: core.SqlState) bool {
@@ -115,6 +154,16 @@ pub const Replication = struct {
         const class = state.class();
         for ([_]*const [class.len]u8{ "08", "53", "57", "58" }) |passing| if (std.mem.eql(u8, &class, passing)) return false;
         return true;
+    }
+
+    /// Whether an error in the answer to CREATE_REPLICATION_SLOT says that there is no new slot. `ReplicationSlotPersist` in slot.c
+    /// keeps the slot in memory before it writes the file, so the slot stays when the disk fails. These errors come before that.
+    pub fn undoes_new_slot(state: core.SqlState) bool {
+        return switch (state) {
+            .duplicate_object, .configuration_limit_exceeded, .object_not_in_prerequisite_state => true,
+            .feature_not_supported, .syntax_error, .lock_not_available, .query_canceled => true,
+            else => false,
+        };
     }
 
     /// The log of the server goes this far, at least.
@@ -125,6 +174,7 @@ pub const Replication = struct {
     /// How many bytes of log the server keeps for the slot. A program that stored nothing yet has a slot that starts in the
     /// middle of the log.
     pub fn kept_bytes(self: *const Replication) u64 {
+        if (self.purpose == .new_slot) return 0;
         return @intFromEnum(self.server_end) -| @intFromEnum(self.place.said);
     }
 
@@ -135,7 +185,8 @@ pub const Replication = struct {
             .identifying => self.identity = answer.Identity.parse(&row) orelse return error.Malformed,
             .checking => self.slot_state = answer.SlotState.parse(&row) orelse return error.Malformed,
             .asking_history => self.shared = answer.end_of_timeline(&row, self.last.?.timeline) orelse replication_place.log_start,
-            .starting, .streaming => return error.Malformed,
+            .making_slot => self.new_slot = answer.NewSlot.parse(&row) orelse return error.Malformed,
+            .starting, .streaming, .holding_snapshot => return error.Malformed,
         }
     }
 
@@ -153,14 +204,21 @@ pub const Replication = struct {
                 if (self.shared == null) return error.Malformed;
                 return self.start();
             },
-            // The server starts to send, or it gives an error.
-            .starting, .streaming => return error.Malformed,
+            .making_slot => {
+                if (self.new_slot == null) return error.Malformed;
+                self.slot_outcome = .committed;
+                self.stage = .holding_snapshot;
+                return .slot_made;
+            },
+            // The server starts to send, or it gives an error. One that holds a snapshot has no command.
+            .starting, .streaming, .holding_snapshot => return error.Malformed,
         }
     }
 
     /// Whether the server has what the replication needs.
     fn check(self: *Replication, state: *const answer.SlotState) Step {
         self.limit_bytes = state.limit_bytes;
+        if (self.purpose == .new_slot) return self.check_new(state);
         const identity = &self.identity.?;
         if (self.last) |*last| {
             if (last.system != identity.system or state.confirmed == null) return self.refuse(.slot_lost, null);
@@ -168,8 +226,7 @@ pub const Replication = struct {
         if (state.is_lost) return self.refuse(.slot_lost, null);
         // The server says itself that it has no such slot.
         if (state.confirmed == null) return self.start();
-        if (state.limit_bytes == null and !self.accepts_unlimited_log) return self.refuse(.unlimited_log, null);
-        if (!state.has_publication) return self.refuse(.no_publication, null);
+        if (self.find_missing(state)) |cause| return self.refuse(cause, null);
         const last = self.last orelse return self.start();
         if (last.timeline == identity.timeline) return self.start();
         if (last.timeline < identity.timeline) {
@@ -180,6 +237,20 @@ pub const Replication = struct {
         // The server is older than the last one.
         self.shared = replication_place.log_start;
         return self.start();
+    }
+
+    /// What the server needs before a slot can keep its log.
+    fn find_missing(self: *const Replication, state: *const answer.SlotState) ?core.Cause {
+        if (state.limit_bytes == null and !self.accepts_unlimited_log) return .unlimited_log;
+        return if (state.has_publication) null else .no_publication;
+    }
+
+    /// Whether the server can have a new slot. It says itself that it has one of this name.
+    fn check_new(self: *Replication, state: *const answer.SlotState) Step {
+        if (self.find_missing(state)) |cause| return self.refuse(cause, null);
+        self.stage = .making_slot;
+        self.due.command = .make_slot;
+        return .go_on;
     }
 
     fn start(self: *Replication) Step {
@@ -239,7 +310,11 @@ pub const Replication = struct {
                 try command.check(writer, &self.slot, &self.publication);
             },
             .history => try command.history(writer, self.identity.?.timeline),
-            .start => try command.start(writer, &self.slot, &self.publication, self.due.start),
+            .start => try command.start(writer, &self.slot, &self.publication, self.due.start, if (self.purpose == .any_table) .text else .binary),
+            .make_slot => {
+                try command.make_slot(writer, &self.slot);
+                self.slot_outcome = .unknown;
+            },
         }
         if (self.due.status != .none) {
             const status: wire.replication.Status = .{ .stored = self.place.say(), .clock_us = clock_us, .wants_reply = self.due.status == .asks_for_reply };
@@ -259,7 +334,7 @@ test "an error that can pass does not end a replication" {
 }
 
 test "a session tells no place before the server has started to send" {
-    var replication: Replication = .init(&.{ .slot = "s", .publication = "p", .links = &.{} });
+    var replication: Replication = .init(&.{ .slot = "s", .publication = "p", .purpose = .any_table });
     replication.begin();
     const position: Position = @enumFromInt(9);
     replication.place.give(position);

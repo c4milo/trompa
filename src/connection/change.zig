@@ -6,7 +6,7 @@ const value = @import("value");
 const wire = @import("wire");
 const TableLink = @import("replication/replication_table.zig").TableLink;
 const Sent = value.replicated.Sent;
-const Table = value.replicated.Table;
+const ListedTable = value.replicated.Table;
 const Truncate = wire.change.Truncate;
 const Tuple = wire.change.Tuple;
 
@@ -25,6 +25,7 @@ pub const Change = struct {
     internal: struct {
         links: []const TableLink = &.{},
         link: ?*const TableLink = null,
+        table_id: ?u32 = null,
         truncated: ?Truncate = null,
         new: ?Tuple = null,
         old: ?wire.change.Old = null,
@@ -37,8 +38,27 @@ pub const Change = struct {
         delete,
         /// The table has no row any more. One change can be of more than one table.
         truncate,
+        /// What the server says of a table, in a pool with `Options.replicates_any_table`. It comes before the first change of
+        /// the table in each session, and again before the next change after the table changed. The changes name it by its id.
+        table: Table,
         /// The place that the program confirms, once it has stored the transaction.
         commit: core.Position,
+    };
+
+    pub const Table = wire.change.Table;
+
+    /// The values of one row, in the order of the columns of its table.
+    /// `next` gives the next one or null, and `left` says how many remain.
+    pub const Values = wire.change.TupleColumns;
+
+    /// One of them.
+    pub const Value = wire.change.Value;
+
+    /// A row as it was before a change.
+    pub const OldValues = struct {
+        /// The server sent the key alone, and each other column is null here, whatever it was.
+        is_key: bool,
+        values: Values,
     };
 
     pub const Begin = struct {
@@ -57,6 +77,33 @@ pub const Change = struct {
     /// Whether the change is of the table of `Replicated`, a type that `trompa.Replicated` made.
     pub fn of(self: *const Change, comptime Replicated: type) bool {
         return self.link_of(&Replicated.table) != null;
+    }
+
+    /// The table of an insert, an update or a delete, by the id in its `table` change.
+    pub fn table_id(self: *const Change) ?u32 {
+        return self.internal.table_id;
+    }
+
+    /// How many tables a truncate empties. Zero for each other change.
+    pub fn truncated_count(self: *const Change) usize {
+        return if (self.internal.truncated) |*truncated| truncated.table_count else 0;
+    }
+
+    /// The id of one of the tables that a truncate empties. `index` is less than `truncated_count`.
+    pub fn truncated_id(self: *const Change, index: usize) u32 {
+        return self.internal.truncated.?.table(index);
+    }
+
+    /// The row after an insert or an update as the server sent it. Null for each other change. A server can send another count of
+    /// values than its table has columns, so the program compares the two.
+    pub fn new_values(self: *const Change) ?Values {
+        return if (self.internal.new) |*tuple| tuple.columns() else null;
+    }
+
+    /// The row before an update or a delete as the server sent it. Null when it sent none: the update then left the key as it was.
+    pub fn old_values(self: *const Change) ?OldValues {
+        const before = if (self.internal.old) |*before| before else return null;
+        return .{ .is_key = before.is_key, .values = before.tuple.columns() };
     }
 
     /// The row after an insert or an update. Its slices are valid until the next event.
@@ -92,20 +139,20 @@ pub const Change = struct {
         return if (before.is_key) null else before.tuple;
     }
 
-    fn own_link(self: *const Change, table: *const Table) error{WrongTable}!*const TableLink {
+    fn own_link(self: *const Change, table: *const ListedTable) error{WrongTable}!*const TableLink {
         const link = self.link_of(table) orelse return error.WrongTable;
         // The places are those of the fields in the pool's list.
         const is_listed = link.table.key.ptr == table.key.ptr and link.table.row.ptr == table.row.ptr;
         return if (is_listed) link else error.WrongTable;
     }
 
-    fn link_of(self: *const Change, table: *const Table) ?*const TableLink {
+    fn link_of(self: *const Change, table: *const ListedTable) ?*const TableLink {
         if (self.internal.truncated) |*truncated| return self.truncated_link(truncated, table);
         const link = self.internal.link orelse return null;
         return if (is_same(link.table, table)) link else null;
     }
 
-    fn truncated_link(self: *const Change, truncated: *const Truncate, table: *const Table) ?*const TableLink {
+    fn truncated_link(self: *const Change, truncated: *const Truncate, table: *const ListedTable) ?*const TableLink {
         const link = for (self.internal.links) |*link| {
             if (is_same(link.table, table)) break link;
         } else return null;
@@ -115,7 +162,7 @@ pub const Change = struct {
     }
 };
 
-fn is_same(one: *const Table, other: *const Table) bool {
+fn is_same(one: *const ListedTable, other: *const ListedTable) bool {
     return one == other or std.mem.eql(u8, one.full_name, other.full_name);
 }
 

@@ -103,7 +103,7 @@ fn read_both(client: *Client, comptime S: type, handles: *const [replicas_count]
             },
             .done => ended += 1,
             .failed => failed += 1,
-            .copy_writable, .copy_data, .listening, .notification, .credential_wanted, .replicating, .change => return error.UnexpectedEvent,
+            .copy_writable, .copy_data, .listening, .notification, .credential_wanted, .replicating, .slot_made, .change => return error.UnexpectedEvent,
         }
         if (ended + failed == replicas_count) return if (failed == 0) sessions else null;
     }

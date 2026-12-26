@@ -4,6 +4,7 @@ const tls = @import("tls");
 const wire = @import("wire");
 const copy_writer = @import("copy_writer.zig");
 const request_module = @import("request.zig");
+const NewSlot = @import("replication/replication_answer.zig").NewSlot;
 const rows_module = @import("rows.zig");
 const Change = @import("change.zig").Change;
 const ServerError = @import("server_error.zig").ServerError;
@@ -69,6 +70,8 @@ pub const Event = union(enum) {
     part_ended: PartEnded,
     /// The server sends its changes from now on. Only a connection with a replication has this event and the next one.
     replicating,
+    /// The server has made the slot, and it holds the snapshot for as long as the connection lives.
+    slot_made: *const NewSlot,
     /// A change of a table, or the start or the end of a transaction.
     change: *const Change,
     /// The oldest request has ended. It gets this event once, and no other event after it.

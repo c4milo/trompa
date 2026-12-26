@@ -36,3 +36,6 @@ pub const sessions_max: usize = 4;
 
 /// The longest statement of `named_fixtures.zig` with the query that names its types. Both go out together.
 pub const named_statement_bytes_max: usize = 200;
+
+/// The tables that a program learns from its server. Each one comes once in a session.
+pub const described_tables_max: usize = 4;

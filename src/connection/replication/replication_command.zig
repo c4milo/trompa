@@ -32,11 +32,13 @@ pub fn identify(writer: *Writer) Writer.Error!void {
 }
 
 /// Asks for the slot, for the limit of the log that a slot keeps, and for the publication. The answer has one row, also
-/// when the server has none of them.
+/// when the server has none of them. It also turns off `transaction_timeout`, which would end the session in the middle of a long
+/// transaction or of a snapshot. PostgreSQL 17 added it, and an older server refuses it in the startup message.
 pub fn check(writer: *Writer, slot: *const Name, publication: *const Name) Writer.Error!void {
     return write(writer, &.{
         .{ .sql = "SELECT s.slot_name, s.confirmed_flush_lsn, s.wal_status, " ++
             "(SELECT setting FROM pg_catalog.pg_settings WHERE name = 'max_slot_wal_keep_size'), " ++
+            "(SELECT pg_catalog.set_config(name, '0', false) FROM pg_catalog.pg_settings WHERE name = 'transaction_timeout'), " ++
             "EXISTS (SELECT FROM pg_catalog.pg_publication WHERE pubname = " },
         .{ .text = publication.view() },
         .{ .sql = ") FROM (VALUES (1)) AS one LEFT JOIN pg_catalog.pg_replication_slots AS s ON s.slot_name = " },
@@ -49,14 +51,29 @@ pub fn history(writer: *Writer, timeline: u32) Writer.Error!void {
     return write(writer, &.{ .{ .sql = "TIMELINE_HISTORY " }, .{ .number = timeline } });
 }
 
+/// Asks for a slot at the end of the log, and for a snapshot of the database at that place. Another transaction can take the
+/// snapshot until this session ends or gets its next command. The options came in this form with PostgreSQL 15.
+pub fn make_slot(writer: *Writer, slot: *const Name) Writer.Error!void {
+    return write(writer, &.{
+        .{ .sql = "CREATE_REPLICATION_SLOT " },
+        .{ .identifier = slot.view() },
+        .{ .sql = " LOGICAL pgoutput (SNAPSHOT 'export')" },
+    });
+}
+
+/// How the server writes the values of a row.
+pub const ValueForm = enum { text, binary };
+
 /// Asks for each change of the publication after `position`. `binary` came with PostgreSQL 14.
-pub fn start(writer: *Writer, slot: *const Name, publication: *const Name, position: Position) Writer.Error!void {
+pub fn start(writer: *Writer, slot: *const Name, publication: *const Name, position: Position, form: ValueForm) Writer.Error!void {
     return write(writer, &.{
         .{ .sql = "START_REPLICATION SLOT " },
         .{ .identifier = slot.view() },
         .{ .sql = " LOGICAL " },
         .{ .position = position },
-        .{ .sql = " (proto_version '1', binary 'true', publication_names '" },
+        .{ .sql = " (proto_version '1', binary '" },
+        .{ .sql = if (form == .binary) "true" else "false" },
+        .{ .sql = "', publication_names '" },
         .{ .quoted_identifier = publication.view() },
         .{ .sql = "')" },
     });
@@ -125,8 +142,14 @@ fn sql_of(writer: *const Writer) []const u8 {
 test "a replication starts behind what the program has stored" {
     var buffer: [buffer_bytes]u8 = undefined;
     var writer: Writer = .init(&buffer);
-    try start(&writer, &.of("search"), &.of("items"), @enumFromInt(0x16_b374_d848));
+    try start(&writer, &.of("search"), &.of("items"), @enumFromInt(0x16_b374_d848), .binary);
     try testing.expectEqualStrings("START_REPLICATION SLOT \"search\" LOGICAL 16/B374D848 (proto_version '1', binary 'true', publication_names '\"items\"')", sql_of(&writer));
+    writer = .init(&buffer);
+    try start(&writer, &.of("search"), &.of("items"), @enumFromInt(1), .text);
+    try testing.expectEqualStrings("START_REPLICATION SLOT \"search\" LOGICAL 0/1 (proto_version '1', binary 'false', publication_names '\"items\"')", sql_of(&writer));
+    writer = .init(&buffer);
+    try make_slot(&writer, &.of("search"));
+    try testing.expectEqualStrings("CREATE_REPLICATION_SLOT \"search\" LOGICAL pgoutput (SNAPSHOT 'export')", sql_of(&writer));
     writer = .init(&buffer);
     try history(&writer, 3);
     try testing.expectEqualStrings("TIMELINE_HISTORY 3", sql_of(&writer));
@@ -139,7 +162,7 @@ test "a name cannot end the text that holds it" {
     var buffer: [buffer_bytes]u8 = undefined;
     var writer: Writer = .init(&buffer);
     const publication: Name = .of("it's \"a\\b\"");
-    try start(&writer, &.of("s"), &publication, @enumFromInt(0));
+    try start(&writer, &.of("s"), &publication, @enumFromInt(0), .binary);
     try testing.expect(std.mem.endsWith(u8, sql_of(&writer), "publication_names '\"it''s \"\"a\\b\"\"\"')"));
     writer = .init(&buffer);
     try check(&writer, &.of("s"), &publication);
@@ -154,7 +177,7 @@ test "the longest command has its limit, and one with no space writes nothing" {
     try check(&writer, &longest, &longest);
     try testing.expect(writer.written().len > buffer.len / 2);
     writer = .init(&buffer);
-    try start(&writer, &longest, &longest, @enumFromInt(std.math.maxInt(u64)));
+    try start(&writer, &longest, &longest, @enumFromInt(std.math.maxInt(u64)), .text);
     var small: Writer = .init(buffer[0..20]);
     try testing.expectError(error.NoSpaceLeft, history(&small, 1));
     try testing.expectEqual(0, small.written().len);

@@ -45,7 +45,10 @@ pub const tables_max: usize = 8;
 
 /// The longest number or place in the answer to a command, and the most values of an answer.
 pub const answer_digits_max: usize = 20;
-pub const answer_values_max: usize = 5;
+pub const answer_values_max: usize = 6;
+
+/// The longest name of a slot.
+pub const slot_name_bytes_max: usize = 63;
 
 /// The file of the history of the timelines.
 pub const history_bytes_max: usize = 1024;

@@ -4,7 +4,9 @@ const std = @import("std");
 const core = @import("core");
 const constants = @import("constants.zig");
 const replication_log = @import("replication_log.zig");
+const limits = @import("limits.zig");
 const LogChange = replication_log.LogChange;
+const LogColumn = replication_log.LogColumn;
 const LogTable = replication_log.LogTable;
 const LogValue = replication_log.LogValue;
 const Transaction = replication_log.Transaction;
@@ -86,7 +88,8 @@ pub fn table(writer: *Writer, described: *const LogTable) Error!void {
     open.end(writer);
 }
 
-pub fn change(writer: *Writer, place: u64, item: *const LogChange) Error!void {
+/// With `is_text`, each value is as the output function of its type writes it.
+pub fn change(writer: *Writer, place: u64, item: *const LogChange, is_text: bool) Error!void {
     const open = try Open.begin(writer, place);
     const tag: u8 = switch (item.kind) {
         .insert => 'I',
@@ -102,25 +105,41 @@ pub fn change(writer: *Writer, place: u64, item: *const LogChange) Error!void {
         return open.end(writer);
     }
     try writer.int(u32, item.tables[0].id);
-    if (item.old) |values| try tuple(writer, if (item.tables[0].identity == 'f') 'O' else 'K', values);
-    if (item.kind != .delete) try tuple(writer, 'N', item.new);
+    const columns = if (is_text) item.tables[0].columns else null;
+    if (item.old) |values| try tuple(writer, if (item.tables[0].identity == 'f') 'O' else 'K', values, columns);
+    if (item.kind != .delete) try tuple(writer, 'N', item.new, columns);
     open.end(writer);
 }
 
-fn tuple(writer: *Writer, tag: u8, values: []const LogValue) Error!void {
+/// The columns are there when each value is a text.
+fn tuple(writer: *Writer, tag: u8, values: []const LogValue, columns: ?[]const LogColumn) Error!void {
     try writer.int(u8, tag);
     try writer.int(u16, @intCast(values.len));
-    for (values) |*value| switch (value.*) {
+    for (values, 0..) |*value, index| switch (value.*) {
         .null => try writer.int(u8, 'n'),
         .unchanged => try writer.int(u8, 'u'),
         .text => |text| {
             try writer.int(u8, 't');
             try writer.value(text);
         },
-        .binary => |bytes| {
+        .binary => |bytes| if (columns) |described| {
+            var digits: [limits.answer_digits_max]u8 = undefined;
+            try writer.int(u8, 't');
+            try writer.value(text_of(&digits, bytes, described[index].type_id));
+        } else {
             try writer.int(u8, 'b');
             try writer.value(bytes);
         },
+    };
+}
+
+/// The text of a value. A test reads no time.
+fn text_of(digits: *[limits.answer_digits_max]u8, bytes: []const u8, type_id: u32) []const u8 {
+    return switch (type_id) {
+        constants.type_id_int4 => std.fmt.bufPrint(digits, "{d}", .{std.mem.readInt(i32, bytes[0..@sizeOf(i32)], .big)}) catch unreachable,
+        constants.type_id_int8 => std.fmt.bufPrint(digits, "{d}", .{std.mem.readInt(i64, bytes[0..@sizeOf(i64)], .big)}) catch unreachable,
+        constants.type_id_timestamptz => "2026-01-01 00:00:00+00",
+        else => bytes,
     };
 }
 
@@ -153,11 +172,15 @@ test "wire reads each message of a replication" {
     var columns = (try wire.change.Change.parse(described.data)).table.columns();
     try testing.expect(columns.take().is_key and !columns.take().is_key);
     const update: LogChange = .{ .kind = .update, .tables = &.{&items}, .old = &.{ .{ .binary = "a" }, .null }, .new = &.{ .unchanged, .{ .text = "b" } } };
-    const changed = (try wire.change.Change.parse((try write_and_read(&buffer, change, .{ 3, &update })).log_data.data)).update;
+    const changed = (try wire.change.Change.parse((try write_and_read(&buffer, change, .{ 3, &update, false })).log_data.data)).update;
     var values = changed.new.columns();
     try testing.expect(changed.old.?.is_key and values.take() == .unchanged and std.mem.eql(u8, values.take().text, "b"));
+    const insert: LogChange = .{ .kind = .insert, .tables = &.{&items}, .new = &.{ .{ .binary = "\xff" ** 7 ++ "\xfe" }, .{ .binary = "b" } } };
+    const texts = (try wire.change.Change.parse((try write_and_read(&buffer, change, .{ 3, &insert, true })).log_data.data)).insert;
+    values = texts.new.columns();
+    try testing.expect(std.mem.eql(u8, values.take().text, "-2") and std.mem.eql(u8, values.take().text, "b"));
     const truncate: LogChange = .{ .kind = .truncate, .tables = &.{ &items, &items } };
-    const truncated = (try wire.change.Change.parse((try write_and_read(&buffer, change, .{ 3, &truncate })).log_data.data)).truncate;
+    const truncated = (try wire.change.Change.parse((try write_and_read(&buffer, change, .{ 3, &truncate, false })).log_data.data)).truncate;
     try testing.expect(truncated.table_count == 2 and truncated.table(1) == 7);
     try testing.expectEqual(constants.length_bytes + 1, constants.header_bytes);
 }

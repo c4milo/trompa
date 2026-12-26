@@ -89,7 +89,7 @@ pub const statements: []const type = list: {
     break :list &list;
 };
 
-const rows = [_][]const ?[]const u8{
+pub const rows = [_][]const ?[]const u8{
     &.{"\x00\x00\x00\x00\x00\x00\x00\x01"},
     &.{"\x00\x00\x00\x00\x00\x00\x00\x02"},
     &.{"\x00\x00\x00\x00\x00\x00\x00\x03"},

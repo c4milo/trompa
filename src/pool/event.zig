@@ -63,9 +63,10 @@ pub const ListenOptions = struct {
 };
 
 pub const ReplicateOptions = struct {
-    /// The slot, which `pg_create_logical_replication_slot` made with the plugin `pgoutput`.
+    /// The slot, which `make_slot` or `pg_create_logical_replication_slot` made with the plugin `pgoutput`.
     slot: []const u8,
-    /// The publication, which `CREATE PUBLICATION` made before the slot. Its tables are those of `Options.replicated`.
+    /// The publication, which `CREATE PUBLICATION` made before the slot. Its tables are those of `Options.replicated`, or any with
+    /// `Options.replicates_any_table`.
     publication: []const u8,
     /// The position of the last commit that the program stored. Null for a program that has stored none.
     after: ?Position = null,
@@ -73,6 +74,19 @@ pub const ReplicateOptions = struct {
     /// program is away.
     accept_unlimited_log: bool = false,
     /// The caller's own value, which each event of the replication carries.
+    token: u64 = 0,
+};
+
+pub const MakeSlotOptions = struct {
+    /// The name of the slot, which the server does not have yet.
+    slot: []const u8,
+    /// The publication that the program replicates later. It must be there before the slot.
+    publication: []const u8,
+    /// When it passes before the slot is made, the request ends. The server waits for each transaction that writes when it makes a
+    /// slot, so a long one holds it back.
+    deadline_ns: u64,
+    /// The same as that of `ReplicateOptions`.
+    accept_unlimited_log: bool = false,
     token: u64 = 0,
 };
 
@@ -130,6 +144,10 @@ pub const Event = struct {
         /// The changes of the replication come from now on. It comes again after each reconnect, and then the program drops
         /// each change that it has not stored, because the server sends that one again.
         replicating,
+        /// The slot of `make_slot` is there. A transaction with the isolation `repeatable_read` whose first statement is
+        /// `SET TRANSACTION SNAPSHOT '<snapshot>'` sees the database as it is at `position`. `replicate` starts there with
+        /// `after = position`.
+        slot_made: SlotMade,
         /// One change of a table, or the start or the end of its transaction.
         change: *const connection.Change,
         done: Done,
@@ -138,6 +156,13 @@ pub const Event = struct {
         /// when it has one. The event belongs to no request, and it comes once for each time that the pool needs one.
         credential_wanted,
     };
+};
+
+pub const SlotMade = struct {
+    position: Position,
+    /// The name of the snapshot. It holds only capital hexadecimal digits and `-`. It is valid until the next `make_slot` or
+    /// `replicate`.
+    snapshot: []const u8,
 };
 
 /// What a trace needs of one request. Each time is on the clock of `Now.monotonic_ns`. The pool reads the next answer once
@@ -246,7 +271,7 @@ pub const ReplicateError = error{
     InvalidSlot,
     /// The name is empty, longer than 63 bytes, not UTF-8, or it holds a zero byte.
     InvalidPublication,
-    /// The pool has a replication, or the program has not taken the final event of the last one.
+    /// The pool has a replication or the snapshot of a new slot, or the program has not taken the final event of the last one.
     AlreadyReplicating,
     /// The pool is closed.
     Closed,

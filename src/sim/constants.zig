@@ -56,3 +56,8 @@ pub const send_buffer_bytes: usize = 8192;
 pub const nanoseconds_per_millisecond: u64 = 1_000_000;
 pub const decimal: u8 = 10;
 pub const state_code_bytes: usize = 5;
+
+/// The ids of the types whose text the server writes (pg_type.dat).
+pub const type_id_int8: u32 = 20;
+pub const type_id_int4: u32 = 23;
+pub const type_id_timestamptz: u32 = 1184;

@@ -161,6 +161,7 @@ fn open_session(state: *State, slot: *ConnectionSlot) OpenError!void {
             .settings = state.config.settings,
             .protocol_min = @intFromEnum(state.config.protocol_min),
             .replicates = slot.role == .replication,
+            .needed_settings = if (slot.role == .replication) state.replicator.replication.needed_settings() else &.{},
         });
     }
     slot.has_session = true;
@@ -394,6 +395,7 @@ pub fn on_limit(state: *State, index: u8) void {
         .open => {
             if (slot.own == .replication) return replicate.on_status_due(state, index);
             slot.limit_ns = never;
+            if (slot.role == .replication and replicate.waits_for_slot(state)) return;
             slot.is_probe_lost = slot.own == .probe;
             slot.close(.deadline, state.now.monotonic_ns);
         },

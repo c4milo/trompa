@@ -57,6 +57,43 @@ test "a client gets each change of a table, and again after it lost the server" 
     try program.deinit(.{&client});
 }
 
+const AnyClient = trompa_rotor.Client(.{ .connections = 1, .requests = constants.client_requests, .replicates_any_table = true });
+threadlocal var any_client: AnyClient = undefined;
+
+fn next_of_any(handle: trompa.Handle) !trompa.Event.Kind {
+    const event = try program.next(.{&any_client}, &any_client);
+    try testing.expect(event.handle == handle and event.token == token);
+    return event.kind;
+}
+
+test "a client makes a slot, and then follows a table that it does not know" {
+    try program.init();
+    const log = &program.server.database.log;
+    log.publication = "items";
+    try any_client.init(program.client_options());
+    const making = try any_client.make_slot(.{ .slot = "search", .publication = "items", .token = token });
+    const made = (try next_of_any(making)).slot_made;
+    try testing.expectEqualStrings(sim.snapshot_name, made.snapshot);
+    const position = made.position;
+    try testing.expect(any_client.cancel(making));
+    try testing.expectEqual(trompa.Outcome.committed, (try next_of_any(making)).failed.outcome);
+    log.commit(&.{insert});
+    const handle = try any_client.replicate(.{ .slot = "search", .publication = "items", .after = position, .token = token });
+    try testing.expect(try next_of_any(handle) == .replicating);
+    try testing.expect((try next_of_any(handle)).change.kind == .begin);
+    const table = (try next_of_any(handle)).change.kind.table;
+    try testing.expectEqualStrings("items", table.name);
+    const change = (try next_of_any(handle)).change;
+    try testing.expectEqual(table.id, change.table_id());
+    try testing.expect(change.kind == .insert and change.old_values() == null);
+    var values = change.new_values().?;
+    try testing.expectEqualStrings("5", values.next().?.text);
+    try testing.expectEqualStrings("a", values.next().?.text);
+    try testing.expectEqual(null, values.next());
+    try testing.expect((try next_of_any(handle)).change.kind == .commit);
+    try program.deinit(.{&any_client});
+}
+
 fn wait_for_confirmed(log: *const sim.replication_log.Log) !void {
     for (0..limits.ticks_max) |_| {
         if (log.slot.?.confirmed == log.end) return;

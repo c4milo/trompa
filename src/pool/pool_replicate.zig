@@ -1,5 +1,5 @@
 //! The one replication of a pool, and the connection that it has (docs/design.md §4, "Logical replication"). That connection
-//! opens with `replicate`, and it takes no request. What it says to the server is in `connection.Replication`.
+//! opens with `replicate` or `make_slot`, and it takes no request. What it says to the server is in `connection.Replication`.
 const std = @import("std");
 const assert = std.debug.assert;
 const connection_module = @import("connection");
@@ -23,7 +23,7 @@ const never = request_slot.never;
 
 /// What the pool knows of its replication. It lasts from one session to the next.
 pub const Replicator = struct {
-    /// The request of the last `replicate`. No other request has this number.
+    /// The request of the last `replicate` or `make_slot`. No other request has this number.
     id: u64 = 0,
     replication: Replication = undefined,
     reconnect: Reconnect,
@@ -59,6 +59,28 @@ pub fn init_links(comptime tables: []const type, links: *[tables.len]connection_
 
 /// Takes a replication from the program. One whose final event the program has makes place for the next.
 pub fn replicate(state: *State, options: *const event_module.ReplicateOptions, now_ns: u64) event_module.ReplicateError!event_module.Handle {
+    return add(state, now_ns, "START_REPLICATION", &.{ .token = options.token, .deadline_ns = never }, &.{
+        .slot = options.slot,
+        .publication = options.publication,
+        .after = options.after,
+        .accepts_unlimited_log = options.accept_unlimited_log,
+        // `pool_options.check_replicated` lets no pool have both, or none.
+        .purpose = if (state.memory.links.len == 0) .any_table else .{ .listed_tables = state.memory.links },
+    });
+}
+
+/// Takes a new slot from the program. It has the connection of the replication.
+pub fn make_slot(state: *State, options: *const event_module.MakeSlotOptions, now_ns: u64) event_module.ReplicateError!event_module.Handle {
+    return add(state, now_ns, "CREATE_REPLICATION_SLOT", &.{ .token = options.token, .deadline_ns = options.deadline_ns }, &.{
+        .slot = options.slot,
+        .publication = options.publication,
+        .accepts_unlimited_log = options.accept_unlimited_log,
+        .purpose = .new_slot,
+    });
+}
+
+/// `command` is what the span of the request says.
+fn add(state: *State, now_ns: u64, command: []const u8, request: *const event_module.RequestOptions, options: *const connection_module.ReplicationOptions) event_module.ReplicateError!event_module.Handle {
     state.release_final(state.replicator.id);
     const slot = submit.claim(state, now_ns) catch |err| return switch (err) {
         error.Closed => error.Closed,
@@ -67,19 +89,13 @@ pub fn replicate(state: *State, options: *const event_module.ReplicateOptions, n
     if (!is_slot_name(options.slot)) return error.InvalidSlot;
     if (!is_publication_name(options.publication)) return error.InvalidPublication;
     if (is_in_use(state)) return error.AlreadyReplicating;
-    slot.request = .{ .kind = .script, .script = "START_REPLICATION" };
-    _ = submit.use(state, slot, &.{ .token = options.token, .deadline_ns = never });
+    slot.request = .{ .kind = .script, .script = command };
+    _ = submit.use(state, slot, request);
     slot.phase = .replicating;
     const replicator = &state.replicator;
     replicator.id = slot.id;
     replicator.is_late = false;
-    replicator.replication = .init(&.{
-        .slot = options.slot,
-        .publication = options.publication,
-        .after = options.after,
-        .accepts_unlimited_log = options.accept_unlimited_log,
-        .links = state.memory.links,
-    });
+    replicator.replication = .init(options);
     // The endpoint that works for the requests is most likely the one.
     replicator.reconnect.failures = 0;
     replicator.reconnect.endpoint = state.reconnect.endpoint;
@@ -102,7 +118,7 @@ fn is_publication_name(name: []const u8) bool {
     return std.mem.indexOfScalar(u8, name, 0) == null and std.unicode.utf8ValidateSlice(name);
 }
 
-/// The slot of the last `replicate`, until its final event is made.
+/// The slot of the last request for the replication, until its final event is made.
 fn find(state: *const State) ?*RequestSlot {
     const slot = state.find(state.replicator.id) orelse return null;
     assert(slot.phase == .replicating);
@@ -143,6 +159,20 @@ pub fn on_replicating(state: *State, index: u8) void {
     slot.start_wait(state.now.monotonic_ns, constants.replication_status_ns);
     note_late(state, index);
     work.stash_event(state, index, RequestSlot.index_of(state.replicator.id), .replicating);
+}
+
+/// The server has made the slot. The session holds its snapshot and does nothing else until the program ends it.
+pub fn on_slot_made(state: *State, index: u8, made: *const connection_module.NewSlot) void {
+    connect.make_ready(state, index);
+    state.connections.change(index).own = .replication;
+    const request = find(state).?;
+    request.deadline_ns = never;
+    work.stash_event(state, index, RequestSlot.index_of(request.id), .{ .slot_made = .{ .position = made.position, .snapshot = made.snapshot.view() } });
+}
+
+/// Whether the server makes the slot now. The deadline of the request ends that wait, and not the one of the start of a session.
+pub fn waits_for_slot(state: *const State) bool {
+    return find(state) != null and state.replicator.replication.slot_outcome == .unknown;
 }
 
 pub fn on_change(state: *State, index: u8, change: *const connection_module.Change) void {
@@ -194,12 +224,14 @@ pub fn confirm(state: *State, handle: event_module.Handle, position: core.Positi
 /// The session is over. The replication goes on with another one, unless the server or the program cannot.
 pub fn on_closed(state: *State, index: u8, closed: *const connection_module.Closed) void {
     const request = find(state) orelse return;
-    const refusal = state.replicator.replication.refusal orelse return;
+    const replication = &state.replicator.replication;
+    replication.end_session(closed.cause.of_request(true));
+    const refusal = replication.refusal orelse return;
     // A server that refuses the login never heard of the replication.
     if (request.span.sent_ns != null) pool_log.on_answer(state, request);
     work.give_end(state, index, RequestSlot.index_of(request.id), .{ .failed = .{
         .cause = refusal.cause,
-        .outcome = .not_committed,
+        .outcome = replication.slot_outcome,
         .server = closed.server,
         .table = refusal.table,
         .span = &request.span,
@@ -216,7 +248,7 @@ pub fn stop(state: *State, request: Index, cause: core.Cause) void {
     const connection = state.connections.change(index);
     if (connection.phase == .open) connection.connection.clock_us = clock_us(state);
     connect.end_connection(state, connection);
-    state.end_request(request, cause, .not_committed);
+    state.end_request(request, cause, state.replicator.replication.slot_outcome);
 }
 
 pub fn status(state: *const State) ?ReplicationStatus {
@@ -224,7 +256,7 @@ pub fn status(state: *const State) ?ReplicationStatus {
     const slot = state.connections.get(state.memory.replicator.?);
     const replication = &state.replicator.replication;
     return .{
-        .is_replicating = slot.phase == .open and slot.is_ready,
+        .is_replicating = slot.phase == .open and slot.is_ready and replication.purpose != .new_slot,
         .confirmed = replication.place.said,
         .kept_bytes = replication.kept_bytes(),
         .limit_bytes = replication.limit_bytes,

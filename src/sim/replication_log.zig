@@ -2,6 +2,7 @@
 //! session, and a crash of the server does not change it.
 const std = @import("std");
 const assert = std.debug.assert;
+const constants = @import("constants.zig");
 const limits = @import("limits.zig");
 
 /// A table as its server describes it.
@@ -60,6 +61,12 @@ pub const Log = struct {
     transactions: [limits.transactions_max]Transaction = undefined,
     transaction_count: usize = 0,
     slot: ?Slot = null,
+    /// The name of a slot that a client made.
+    slot_name: [limits.slot_name_bytes_max]u8 = undefined,
+    /// The error of the server when it writes the file of a new slot.
+    slot_file_error: ?*const [constants.state_code_bytes]u8 = null,
+    /// When the transactions end that a new slot waits for.
+    slot_ready_ns: u64 = 0,
     publication: ?[]const u8 = null,
     /// The publication is not there for the changes before this place.
     published_from: u64 = 0,
@@ -79,6 +86,13 @@ pub const Log = struct {
         self.transactions[self.transaction_count] = .{ .id = @intCast(self.transaction_count + 1), .changes = changes, .commit = at, .end = at + 1 };
         self.transaction_count += 1;
         self.end = at + 1;
+    }
+
+    /// A client makes the slot, at the end of the log.
+    pub fn make_slot(self: *Log, name: []const u8) void {
+        assert(self.slot == null);
+        @memcpy(self.slot_name[0..name.len], name);
+        self.slot = .{ .name = self.slot_name[0..name.len], .confirmed = self.end };
     }
 
     /// Another database of the server writes, so no client of the slot gets anything.

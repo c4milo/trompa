@@ -302,7 +302,7 @@ and V104 were not caught at first, and their tests were then added. Each one is 
 
 ## sim
 
-Run on 2026-12-22, with `zig build test-sim`, and S66 to S84 on 2026-12-24. S69 and S71 to S74 fail in
+Run on 2026-12-22, with `zig build test-sim`, and S66 to S84 on 2026-12-24, and S85 on 2026-12-26. S69 and S71 to S74 fail in
 `zig build test-connection_test`, and S84 fails in `zig build test-pool_test`. Each one was caught.
 
 | Id | File | Change | What fails |
@@ -392,6 +392,7 @@ Run on 2026-12-22, with `zig build test-sim`, and S66 to S84 on 2026-12-24. S69 
 | S82 | `server_run.zig` | a transaction that failed refuses the way back | "the simulated server answers as PostgreSQL does" |
 | S83 | `server_run.zig` | the savepoints of a transaction stay for the next one | "the simulated server answers as PostgreSQL does" |
 | S84 | `server_run.zig` | a transaction that failed refuses a way back that needs some time | "no cancel hits the way back" |
+| S85 | `change_message.zig` | the text of a number has its bytes in the wrong order | "wire reads each message of a replication" |
 
 ## scram
 
@@ -751,17 +752,33 @@ Run on 2026-12-22, with `zig build test-connection` and `zig build test-connecti
 | N256 | `progress.zig` | the way back claims that something is in the transaction | "each end that the server states has its outcome" |
 | N257 | `request.zig` | the savepoints of a request do not count as commands before its statements | "each scenario comes to what it expects" |
 | N258 | `connection_receive.zig` | a transaction goes on after the way back, though the server said that it has none | "a server that has no transaction, and then goes back in it, commits nothing" |
+| N259 | `replication.zig` | a program that lists no table gets the values in binary | "a program that lists no table learns each one from the server, and gets each value as a text" |
+| N260 | `replication_stream.zig` | what the server says of a table does not reach a program that lists none | "a program that lists no table learns each one from the server, and gets each value as a text" |
+| N261 | `replication.zig` | a lost answer to a new slot says that no slot is there | "the end of a session at any byte leaves no doubt that the client does not name" |
+| N262 | `connection_replication.zig` | an error that undoes a new slot leaves it in doubt | "no slot is made on a server that could fill its disk, or without its publication" |
+| N263 | `replication.zig` | a slot is made on a server with no limit of the log | "no slot is made on a server that could fill its disk, or without its publication" |
+| N264 | `replication.zig` | a client goes on after the session of its snapshot is gone | "a snapshot is gone with its session" |
+| N265 | `replication.zig` | the status says that the server keeps its whole log for a snapshot | "a program copies the tables at the place of the slot, and then gets each later change once" |
+| N266 | `replication_answer.zig` | the name of a snapshot can hold a quote | "a server says where a new slot is, and names its snapshot" |
+| N267 | `session_start.zig` | the settings of the program count more than those that trompa needs | "the startup message has the settings of the program before those that trompa needs, and no timeout of zero" |
+| N268 | `replication.zig` | a slot that the server made stays in doubt | "a snapshot is gone with its session" |
+| N269 | `replication_command.zig` | a new slot comes with no snapshot | "a replication starts behind what the program has stored" |
+| N270 | `replication.zig` | a session that holds a snapshot sends its status, which drops the snapshot | "a server makes a slot at the end of its log, and holds the snapshot" |
+| N271 | `replication.zig` | each error says that there is no new slot | "an error says that no slot is there only when it comes before the server keeps the slot" |
 
 Rows N34 and later were run on 2026-12-23, for what the pool needs of a connection. N1 to N33 were run again
 that day. N45, N66 and N71 need `zig build test-pool_test`, because only a pool makes such a request.
+
+N259 to N271 were run on 2026-12-26, for tables known at run time and for a first copy. N265 needs `zig build
+test-pool_test`, and N266, N267 and N269 need `zig build test-connection`.
 
 N72 and later are of COPY. Those with a test of `copy_writable` or of a program that stops need `zig build
 test-pool_test`, and so do N80, N81, N87 and N102.
 
 ## pool
 
-Run on 2026-12-23, with `zig build test-pool` and `zig build test-pool_test`, Q323 to Q432 on 2026-12-24, and Q433 to
-Q444 on 2026-12-25. Each one was caught. Where several tests fail, the table names one.
+Run on 2026-12-23, with `zig build test-pool` and `zig build test-pool_test`, Q323 to Q432 on 2026-12-24, Q433 to Q444
+on 2026-12-25, and Q445 to Q451 on 2026-12-26. Each one was caught. Where several tests fail, the table names one.
 
 | Id | File | Change | The test that fails |
 | --- | --- | --- | --- |
@@ -1208,6 +1225,13 @@ Q444 on 2026-12-25. Each one was caught. Where several tests fail, the table nam
 | Q442 | `pool_nested.zig` | a statement of a transaction that is over does not say why that one found no connection | "a request that found no connection says why the last one did not start" |
 | Q443 | `pool_replica.zig` | a request that waits for the last replica blames another connection of the primary | "a request for a replica says why the others do not work, though the primary has not failed" |
 | Q444 | `pool_replica.zig` | a statement of a transaction for a replica names the primary | "a request for a replica names the kind of server that it waited for" |
+| Q445 | `pool_connect.zig` | the time limit of a login ends the wait for a slot | "a slot waits for the transactions before it, until its deadline" |
+| Q446 | `pool_replicate.zig` | a snapshot ends at the deadline of its slot | "a program copies the tables at the place of the slot, and then gets each later change once" |
+| Q447 | `pool_replicate.zig` | a slot that is there when the program cancels has the outcome `not_committed` | "a program copies the tables at the place of the slot, and then gets each later change once" |
+| Q448 | `pool_replicate.zig` | a slot is asked for again after its snapshot is lost | "a slot whose snapshot is lost is not made again" |
+| Q449 | `pool_replicate.zig` | the loss of a snapshot says that no slot is there | "a slot whose snapshot is lost is not made again" |
+| Q450 | `pool_replicate.zig` | the status says that a pool with a snapshot replicates | "a program copies the tables at the place of the slot, and then gets each later change once" |
+| Q451 | `pool.zig` | SQL that is known only at run time runs outside its transaction | "SQL that is known only at run time runs in its transaction, in the order of its statements" |
 
 ## io
 
@@ -1353,7 +1377,8 @@ With the change, the comparison of `bench/competitors/` failed on such a machine
 
 ## Real servers
 
-Run on 2026-12-23 against PostgreSQL 18.7, and S8 against 18.6, with `tools/check_servers.py`. Each one was caught.
+Run on 2026-12-23 against PostgreSQL 18.7, and S8 against 18.6, with `tools/check_servers.py`. S86 and
+S87 ran on 2026-12-26. Each one was caught.
 
 | Id | File | Change | The part that fails |
 | --- | --- | --- | --- |
@@ -1364,6 +1389,8 @@ Run on 2026-12-23 against PostgreSQL 18.7, and S8 against 18.6, with `tools/chec
 | S5 | `wire/client.zig` | a cancel carries the first 4 bytes of its key alone | `requests` |
 | S6 | `wire/constants.zig` | the first message of OAuth ends with one separator and not two | `login bearer` |
 | S7 | `pool/pool_position.zig` | a replica that is late counts as one that has the write | `replicas` |
+| S86 | `connection/replication/replication.zig` | a session that waits for a slot keeps the `lock_timeout` of the role | `first_copy` |
+| S87 | `connection/replication/replication_command.zig` | a session that holds a snapshot keeps the `transaction_timeout` of the role | `first_copy` |
 
 ## The proofs
 

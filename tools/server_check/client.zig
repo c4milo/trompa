@@ -193,7 +193,7 @@ fn find_end(client: anytype, handle: trompa.Handle) !End {
         if (event.handle != handle) return error.OtherRequest;
         switch (event.kind) {
             .rows => {},
-            .copy_writable, .copy_data, .listening, .notification, .credential_wanted, .replicating, .change => return error.UnexpectedEvent,
+            .copy_writable, .copy_data, .listening, .notification, .credential_wanted, .replicating, .slot_made, .change => return error.UnexpectedEvent,
             .done => |done| return .{ .done = done },
             .failed => |failure| return .{ .failed = failure },
         }
@@ -211,7 +211,7 @@ fn read_row(comptime S: type, client: anytype, handle: trompa.Handle) !Answer(S)
             const done = try client.expect_done(handle, .committed);
             return .{ .value = row.value, .server = done.span.server.? };
         },
-        .done, .copy_writable, .copy_data, .listening, .notification, .credential_wanted, .replicating, .change => return error.NoRow,
+        .done, .copy_writable, .copy_data, .listening, .notification, .credential_wanted, .replicating, .slot_made, .change => return error.NoRow,
         .failed => |failure| print_failure(&failure),
     }
     return error.UnexpectedEnd;

@@ -106,7 +106,7 @@ fn take_event(comptime Rules: type, pending: anytype, event: *const trompa.Event
         },
         .failed => |*failure| pending.fail(Rules.error_of(failure)),
         // They are events of a COPY, of a channel, of a replication and of no request.
-        .copy_writable, .copy_data, .listening, .notification, .replicating, .change, .credential_wanted => unreachable,
+        .copy_writable, .copy_data, .listening, .notification, .replicating, .slot_made, .change, .credential_wanted => unreachable,
     }
     pending.end();
     return true;

@@ -4,6 +4,8 @@ const std = @import("std");
 const core = @import("core");
 const wire = @import("wire");
 const constants = @import("../constants.zig");
+const limits = @import("../limits.zig");
+const Name = @import("replication_command.zig").Name;
 const Position = core.Position;
 const Row = wire.row.Row;
 
@@ -49,6 +51,8 @@ pub const SlotState = struct {
         const place = Position.parse(columns.take() orelse "0/0") orelse return null;
         const status = columns.take() orelse "";
         const limit = number_of(i64, columns.take()) orelse return null;
+        // What `transaction_timeout` is now.
+        _ = columns.take();
         const has_publication = columns.take() orelse return null;
         return .{
             .confirmed = if (name == null) null else place,
@@ -58,8 +62,39 @@ pub const SlotState = struct {
         };
     }
 
-    const column_count: u16 = 5;
+    const column_count: u16 = 6;
 };
+
+/// The answer to CREATE_REPLICATION_SLOT: where the slot is, and the snapshot of the database at that place.
+pub const NewSlot = struct {
+    position: Position,
+    snapshot: Name,
+
+    /// Null for another row.
+    pub fn parse(row: *const Row) ?NewSlot {
+        if (row.column_count != column_count) return null;
+        var columns = row.columns();
+        // The name of the slot.
+        _ = columns.take();
+        const position = Position.parse(columns.take() orelse return null) orelse return null;
+        const snapshot = columns.take() orelse return null;
+        return if (is_snapshot_name(snapshot)) .{ .position = position, .snapshot = .of(snapshot) } else null;
+    }
+
+    /// The last column is the plugin.
+    const column_count: u16 = 4;
+};
+
+/// Whether `text` is the name of a snapshot, such as `00000003-0000001B-1`: `ExportSnapshot` in snapmgr.c. A program writes it into
+/// its SQL, so no other byte is in it.
+fn is_snapshot_name(text: []const u8) bool {
+    if (text.len == 0 or text.len > limits.name_bytes_max) return false;
+    for (text) |byte| switch (byte) {
+        '0'...'9', 'A'...'F', '-' => {},
+        else => return false,
+    };
+    return true;
+}
 
 /// The answer to TIMELINE_HISTORY: where the log left `timeline`. Null when it was never on it. Each line has a timeline
 /// and the place of its end: `readTimeLineHistory` in timeline.c.
@@ -107,18 +142,33 @@ test "a server says which one it is" {
 
 test "a server says what it has of the slot" {
     var buffer: [buffer_bytes]u8 = undefined;
-    const good = SlotState.parse(&try row_of(&buffer, &.{ "search", "0/20", "reserved", "64", "t" })).?;
+    const good = SlotState.parse(&try row_of(&buffer, &.{ "search", "0/20", "reserved", "64", "0", "t" })).?;
     try testing.expectEqual(SlotState{ .confirmed = @enumFromInt(0x20), .is_lost = false, .limit_bytes = 64 * constants.megabyte, .has_publication = true }, good);
-    const none = SlotState.parse(&try row_of(&buffer, &.{ null, null, null, "-1", "f" })).?;
+    const none = SlotState.parse(&try row_of(&buffer, &.{ null, null, null, "-1", "0", "f" })).?;
     try testing.expectEqual(SlotState{ .confirmed = null, .is_lost = false, .limit_bytes = null, .has_publication = false }, none);
-    const lost = SlotState.parse(&try row_of(&buffer, &.{ "search", "0/20", "lost", "0", "t" })).?;
+    const lost = SlotState.parse(&try row_of(&buffer, &.{ "search", "0/20", "lost", "0", "0", "t" })).?;
     try testing.expect(lost.is_lost and lost.limit_bytes.? == 0);
-    const physical = SlotState.parse(&try row_of(&buffer, &.{ "search", null, null, "64", "t" })).?;
+    const physical = SlotState.parse(&try row_of(&buffer, &.{ "search", null, null, "64", "0", "t" })).?;
     try testing.expectEqual(@as(Position, @enumFromInt(0)), physical.confirmed.?);
-    for ([_][5]?[]const u8{ .{ "s", "20", null, "64", "t" }, .{ "s", "0/20", null, null, "t" }, .{ "s", "0/20", null, "64MB", "t" }, .{ "s", "0/20", null, "64", null } }) |values| {
+    for ([_][6]?[]const u8{ .{ "s", "20", null, "64", "0", "t" }, .{ "s", "0/20", null, null, "0", "t" }, .{ "s", "0/20", null, "64MB", "0", "t" }, .{ "s", "0/20", null, "64", "0", null } }) |values| {
         try testing.expectEqual(null, SlotState.parse(&try row_of(&buffer, &values)));
     }
     try testing.expectEqual(null, SlotState.parse(&try row_of(&buffer, &.{"search"})));
+}
+
+test "a server says where a new slot is, and names its snapshot" {
+    var buffer: [buffer_bytes]u8 = undefined;
+    const made = NewSlot.parse(&try row_of(&buffer, &.{ "search", "0/14F0A10", "00000003-0000001B-1", "pgoutput" })).?;
+    try testing.expectEqual(@as(Position, @enumFromInt(0x14f_0a10)), made.position);
+    try testing.expectEqualStrings("00000003-0000001B-1", made.snapshot.view());
+    const longest = "A" ** limits.name_bytes_max;
+    try testing.expect(is_snapshot_name(longest));
+    // A name is in the SQL of the program, so it cannot hold a quote.
+    for ([_]?[]const u8{ null, "", "1'1", longest ++ "A" }) |name| {
+        try testing.expectEqual(null, NewSlot.parse(&try row_of(&buffer, &.{ "search", "0/1", name, "pgoutput" })));
+    }
+    try testing.expectEqual(null, NewSlot.parse(&try row_of(&buffer, &.{ "search", null, "1-1", "pgoutput" })));
+    try testing.expectEqual(null, NewSlot.parse(&try row_of(&buffer, &.{ "search", "0/1", "1-1" })));
 }
 
 test "a history says where each timeline ended" {

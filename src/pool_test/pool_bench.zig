@@ -54,6 +54,10 @@ pub const Record = struct {
     stored: ?pool_module.Position = null,
     confirms: bool = true,
     replicating_count: usize = 0,
+    /// The last slot that a program made, with the name of its snapshot.
+    slot_made: ?pool_module.Position = null,
+    snapshot: [limits.name_bytes_max]u8 = undefined,
+    snapshot_len: usize = 0,
     /// What ended the last request that failed.
     failure_code: ?core.SqlState = null,
     /// Why each request in `finals` found no connection.
@@ -95,6 +99,13 @@ pub const Record = struct {
             .replicating => {
                 self.replicating_count += 1;
                 return self.program.start_session();
+            },
+            .slot_made => |*made| {
+                try testing.expectEqual(null, self.slot_made);
+                self.slot_made = made.position;
+                self.snapshot_len = made.snapshot.len;
+                @memcpy(self.snapshot[0..made.snapshot.len], made.snapshot);
+                return;
             },
             .change => |change| {
                 self.stored = try self.program.take(change);

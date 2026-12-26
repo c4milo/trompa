@@ -382,6 +382,7 @@ def check_version(programs):
             results.append(check(primary, "losses", orders={"restart": primary.restart_after_kill}))
             results += check_poolers(primary)
             results.append(check_replication(primary))
+            results.append(check(primary, "first_copy"))
             standby.copy_from(primary)
 
             def promote():

@@ -16,6 +16,7 @@ pub const NameServer = client.NameServer;
 pub const RequestOptions = client.RequestOptions;
 pub const BeginOptions = client.BeginOptions;
 pub const CopyOptions = client.CopyOptions;
+pub const MakeSlotOptions = client.MakeSlotOptions;
 pub const TokenOptions = client.TokenOptions;
 pub const InitError = client.InitError;
 pub const WaitError = client.WaitError;
@@ -42,7 +43,7 @@ comptime {
 }
 
 test "the root exports each name of docs/design.md §4, and nothing else" {
-    const expected = [_][]const u8{ "Client", "ClientWithTag", "InitOptions", "NameServer", "RequestOptions", "BeginOptions", "CopyOptions", "TokenOptions", "InitError", "WaitError", "PolledQueries", "PolledError", "PolledEvent", "Page", "SchemaVersions", "SchemaVersionsOptions", "SchemaGoal", "SchemaResult", "SchemaError", "SchemaRunError", "Driver", "DriverOptions" };
+    const expected = [_][]const u8{ "Client", "ClientWithTag", "InitOptions", "NameServer", "RequestOptions", "BeginOptions", "CopyOptions", "MakeSlotOptions", "TokenOptions", "InitError", "WaitError", "PolledQueries", "PolledError", "PolledEvent", "Page", "SchemaVersions", "SchemaVersionsOptions", "SchemaGoal", "SchemaResult", "SchemaError", "SchemaRunError", "Driver", "DriverOptions" };
     const declarations = @typeInfo(@This()).@"struct".decls;
     try std.testing.expectEqual(expected.len, declarations.len);
     inline for (declarations, expected) |declaration, name| try std.testing.expectEqualStrings(name, declaration.name);

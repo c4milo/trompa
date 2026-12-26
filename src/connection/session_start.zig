@@ -71,6 +71,8 @@ pub const Options = struct {
     settings: []const Setting = &.{},
     /// Whether the session is for a replication. The server then takes its commands beside SQL.
     replicates: bool = false,
+    /// The settings that trompa needs. They count more than those of the program.
+    needed_settings: []const Setting = &.{},
     /// The oldest version of the protocol that the session accepts.
     protocol_min: u32 = wire.constants.protocol_3_0,
 };
@@ -195,7 +197,7 @@ pub const SessionStart = struct {
         if (options.server_options) |text| settings.appendAssumeCapacity(.{ .name = "options", .value = text });
         // libpqrcv_connect in libpqwalreceiver.c.
         if (options.replicates) settings.appendAssumeCapacity(.{ .name = "replication", .value = "database" });
-        return wire.client.startup(writer, self.version, &.{ settings.items, options.settings });
+        return wire.client.startup(writer, self.version, &.{ settings.items, options.settings, options.needed_settings });
     }
 
     /// Writes the startup message or the next one of the login, when it waits.
@@ -417,14 +419,14 @@ test "the startup message asks for version 3.2, the user, UTF-8 and the timeout"
     try testing.expectEqualStrings(expected, writer.written());
 }
 
-test "the startup message has the settings of the program, and no timeout of zero" {
+test "the startup message has the settings of the program before those that trompa needs, and no timeout of zero" {
     var buffer: [longest_startup_bytes]u8 = undefined;
     var writer: core.Writer = .init(&buffer);
     const settings = [_]Setting{.{ .name = "search_path", .value = "shop" }} ** limits.session_settings_max;
-    const start: SessionStart = .init(&.{ .security = .cleartext, .login = .trust, .user = "app", .server_options = "-c geqo=off", .settings = &settings, .replicates = true });
+    const start: SessionStart = .init(&.{ .security = .cleartext, .login = .trust, .user = "app", .server_options = "-c geqo=off", .settings = &settings, .replicates = true, .needed_settings = &.{.{ .name = "search_path", .value = "a" }} });
     try start.write(&writer);
     const expected = "\x00\x03\x00\x02user\x00app\x00database\x00app\x00client_encoding\x00UTF8\x00application_name\x00\x00" ++
-        "options\x00-c geqo=off\x00replication\x00database\x00" ++ "search_path\x00shop\x00" ** limits.session_settings_max ++ "\x00";
+        "options\x00-c geqo=off\x00replication\x00database\x00" ++ "search_path\x00shop\x00" ** limits.session_settings_max ++ "search_path\x00a\x00\x00";
     try testing.expectEqualStrings(expected, writer.written()["\x00\x00\x00\x00".len..]);
 }
 

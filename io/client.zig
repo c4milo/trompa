@@ -14,6 +14,7 @@ const cocuyo_rotor = @import("cocuyo_rotor");
 const rotor = @import("rotor");
 const stdx = @import("stdx");
 const trompa = @import("trompa");
+const client_options = @import("client_options.zig");
 const constants = @import("constants.zig");
 const Driver = @import("driver.zig").Driver;
 const known_names = @import("known_names.zig");
@@ -32,67 +33,17 @@ pub const InitOptions = struct {
 
 pub const NameServer = struct { address: trompa.Address, port: u16 = constants.name_server_port };
 
-pub const RequestOptions = struct {
-    /// The program's own value, which each event of the request carries.
-    token: u64 = 0,
-    /// When it has passed, the request ends with the cause `deadline`. It covers the queue, the connection and the
-    /// server.
-    timeout: std.Io.Duration = constants.request_timeout_default,
-    flow: trompa.Flow = .automatic,
-    /// The server that answers. A request of a transaction goes where the transaction is.
-    server: trompa.ServerRole = .primary,
-    /// The answer has each change up to this position, which the end of an earlier request gave.
-    after: ?trompa.Position = null,
-    /// The end of the request, or of a commit, gives the position of its changes.
-    wants_position: bool = false,
-
-    fn at(self: *const RequestOptions, now_ns: u64) trompa.RequestOptions {
-        return .{ .token = self.token, .deadline_ns = deadline(now_ns, self.timeout), .flow = self.flow, .server = self.server, .after = self.after, .wants_position = self.wants_position };
-    }
-};
-
-pub const CopyOptions = struct {
-    token: u64 = 0,
-    /// The same as that of a request. It also covers the time in which the program makes its data.
-    timeout: std.Io.Duration = constants.request_timeout_default,
-    /// With `manual`, the next `copy_writable` or `copy_data` event comes after the program calls `more`.
-    flow: trompa.Flow = .automatic,
-    server: trompa.ServerRole = .primary,
-    /// The transaction that the COPY belongs to. With `none`, it is a transaction of its own.
-    transaction: trompa.Transaction = .none,
-
-    fn at(self: *const CopyOptions, now_ns: u64) trompa.CopyOptions {
-        return .{ .token = self.token, .deadline_ns = deadline(now_ns, self.timeout), .flow = self.flow, .server = self.server, .transaction = self.transaction };
-    }
-};
-
-pub const BeginOptions = struct {
-    /// When it has passed, the pool rolls the transaction back.
-    timeout: std.Io.Duration = constants.request_timeout_default,
-    /// A transaction on a replica only reads.
-    server: trompa.ServerRole = .primary,
-    /// The transaction sees each change up to this position.
-    after: ?trompa.Position = null,
-    isolation: @FieldType(trompa.BeginOptions, "isolation") = .default,
-    is_read_only: bool = false,
-    /// With `serializable` and `is_read_only`, the transaction waits for a snapshot that cannot fail.
-    is_deferrable: bool = false,
-
-    fn at(self: *const BeginOptions, now_ns: u64) trompa.BeginOptions {
-        return .{ .deadline_ns = deadline(now_ns, self.timeout), .server = self.server, .after = self.after, .isolation = self.isolation, .is_read_only = self.is_read_only, .is_deferrable = self.is_deferrable };
-    }
-};
+pub const RequestOptions = client_options.RequestOptions;
+pub const CopyOptions = client_options.CopyOptions;
+pub const BeginOptions = client_options.BeginOptions;
+pub const MakeSlotOptions = client_options.MakeSlotOptions;
+const deadline = client_options.deadline;
 
 pub const TokenOptions = struct {
     /// When it has passed, the client asks for another token at the next login. The connections that it has go on. With
     /// null, it keeps the token until the server refuses it.
     valid_for: ?std.Io.Duration = null,
 };
-
-/// A timeout below zero has passed. One that no clock reaches never does.
-fn deadline(now_ns: u64, timeout: std.Io.Duration) u64 {
-    return now_ns +| std.math.lossyCast(u64, timeout.nanoseconds);
-}
 
 pub const InitError = trompa.InitError || std.Io.RandomSecureError || known_names.ReadError || cocuyo_rotor.InitError || error{
     /// More of them than `cocuyo.limits.servers_max`.
@@ -182,8 +133,16 @@ pub fn ClientWithTag(comptime options: trompa.PoolOptions, comptime tag: u16) ty
             return self.internal.pool.listen(channel, &listen_options, read_clock(&self.internal));
         }
 
-        /// Gets each change of the tables in the option `replicated`, until `cancel` or `close`. A `replicating` event says that
-        /// the changes come from now on, and again after each reconnect. Each `change` event is one change, or the start or the
+        /// Makes a slot, and a snapshot of the database at its place, for a first copy that misses no change. The `slot_made`
+        /// event has both. The snapshot is there until `cancel` or `close`, or until the client loses the connection. The client
+        /// has no other replication until then.
+        pub fn make_slot(self: *Self, slot_options: MakeSlotOptions) trompa.ReplicateError!trompa.Handle {
+            const now_ns = read_clock(&self.internal);
+            return self.internal.pool.make_slot(&slot_options.at(now_ns), now_ns);
+        }
+
+        /// Gets each change of the tables in the option `replicated`, or of each table with `replicates_any_table`, until `cancel` or
+        /// `close`. A `replicating` event says that the changes come from now on, and again after each reconnect. Each `change` event is one change, or the start or the
         /// end of a transaction. The program confirms each commit that it has stored.
         pub fn replicate(self: *Self, replicate_options: trompa.ReplicateOptions) trompa.ReplicateError!trompa.Handle {
             return self.internal.pool.replicate(&replicate_options, read_clock(&self.internal));
@@ -211,6 +170,12 @@ pub fn ClientWithTag(comptime options: trompa.PoolOptions, comptime tag: u16) ty
         pub fn submit_in(self: *Self, transaction: trompa.Transaction, comptime S: type, parameters: S.Parameters, request: RequestOptions) trompa.SubmitError!trompa.Handle {
             const now_ns = read_clock(&self.internal);
             return self.internal.pool.submit_in(transaction, S, parameters, &request.at(now_ns), now_ns);
+        }
+
+        /// The same with SQL that is known only at run time.
+        pub fn submit_dynamic_in(self: *Self, transaction: trompa.Transaction, sql: []const u8, values: []const trompa.Value, request: RequestOptions) trompa.SubmitError!trompa.Handle {
+            const now_ns = read_clock(&self.internal);
+            return self.internal.pool.submit_dynamic_in(transaction, sql, values, &request.at(now_ns), now_ns);
         }
 
         /// Commits the transaction. One inside another commits with the outer one, and its event says `in_transaction`.
@@ -462,12 +427,6 @@ fn tick(self: anytype) WaitError!void {
     if (has_other) return error.EventOfAnotherPart;
 }
 
-test "a timeout becomes a time, whatever its size" {
-    for ([_]std.Io.Duration{ .fromNanoseconds(7), .zero, .fromSeconds(-1), .max }, [_]u64{ 107, 100, 100, std.math.maxInt(u64) }) |timeout, deadline_ns| {
-        try std.testing.expectEqual(deadline_ns, deadline(100, timeout));
-    }
-}
-
 test "a name server of a family that the machine does not have is left out" {
     const ipv4: cocuyo.Server = .{ .endpoint = .{ .address = .from_v4(@splat(1)) } };
     const ipv6: cocuyo.Server = .{ .endpoint = .{ .address = .from_v6(@splat(1)) } };
@@ -484,5 +443,6 @@ test "a text that was cut keeps its whole lines alone" {
 }
 
 test {
+    _ = client_options;
     _ = known_names;
 }

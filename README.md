@@ -42,7 +42,7 @@ The name is Spanish for an elephant's trunk. The elephant is PostgreSQL's animal
 | Many rows | COPY in both directions: rows as Zig structs into a table, and text or CSV into a table and out of it |
 | Migrations | Your program holds its SQL migrations and applies the missing ones in order. Two copies can start together |
 | Notifications | LISTEN and NOTIFY, on a connection of its own that comes back after a loss |
-| Logical replication | Each committed change of your tables as a typed event, with a guard for the disk of the server |
+| Logical replication | Each committed change of your tables as a typed event, or of tables known only at run time. A first copy with no gap. A guard for the disk of the server |
 | Types | [35 types of PostgreSQL](#types), arrays, NULL, and the [types that your database adds](#types-that-your-database-adds): enums, composite types, `hstore` and the vectors of pgvector |
 | Control | A timeout on each request, cancel, and a flow that waits until you ask for more rows |
 | Pool | A fixed count of connections, with health checks, reconnects and failover to another server. It also works through PgBouncer |
@@ -585,7 +585,8 @@ Each change is an event:
 ```zig
 .replicating => index.start_again(),
 .change => |change| switch (change.kind) {
-    .begin => {},
+    // `.table` comes only to a client with `replicates_any_table`.
+    .begin, .table => {},
     .insert => index.put(try change.new(Items)),
     .update => index.replace(try change.key(Items), try change.new(Items)),
     .delete => index.remove(try change.key(Items)),
@@ -611,6 +612,15 @@ So trompa refuses to start when `max_slot_wal_keep_size` has no limit. When you 
 
 [follow_changes.zig](examples/follow_changes.zig) is a whole program. [The design](docs/design.md#logical-replication)
 says what happens when a slot is lost.
+
+Two more calls help a program that copies whole databases:
+
+- **Tables that you do not know when you compile.** A client with `.replicates_any_table = true` gets a `.table` event
+  with the names and types of the columns, and then each value as text. See
+  [Tables known at run time](docs/design.md#tables-known-at-run-time).
+- **The rows that are there already.** `make_slot` makes the slot and a snapshot of the same moment. Copy the rows from
+  the snapshot, then follow the changes, and no row is missing or comes twice. See
+  [A first copy](docs/design.md#a-first-copy).
 
 ### Types
 

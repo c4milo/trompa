@@ -64,6 +64,8 @@ pub const Notification = connection.Notification;
 pub const Now = event_module.Now;
 pub const Options = options_module.Options;
 pub const Position = core.Position;
+pub const SlotMade = event_module.SlotMade;
+pub const MakeSlotOptions = event_module.MakeSlotOptions;
 pub const ReplicateError = event_module.ReplicateError;
 pub const ReplicateOptions = event_module.ReplicateOptions;
 pub const ReplicationStatus = replicate_module.ReplicationStatus;
@@ -84,7 +86,7 @@ pub const RowsError = @import("rows.zig").Error;
 /// promises.
 pub fn Pool(comptime options: Options) type {
     options_module.check(options);
-    const replicators: usize = @intFromBool(options.replicated.len > 0);
+    const replicators: usize = @intFromBool(options_module.replicates(options));
     const sessions = options_module.queue_count(options) + @intFromBool(options.listener) + replicators;
     const connections = sessions + options.cancels;
     const primary_handshakes: usize = @min(options.handshakes, options.connections);
@@ -216,6 +218,14 @@ pub fn Pool(comptime options: Options) type {
             return listen_module.listen(&self.internal.state, channel, listen_options, now_ns);
         }
 
+        /// Makes a slot, and gives a `slot_made` event with its place and a snapshot of the database at that place. So the program
+        /// can copy the tables as they are there, and `replicate` then gives each change after it. The server holds the snapshot
+        /// until `cancel` or `close`. Until then the pool has no other replication.
+        pub fn make_slot(self: *Self, slot_options: *const MakeSlotOptions, now_ns: u64) ReplicateError!Handle {
+            comptime options_module.check_replicated(options);
+            return replicate_module.make_slot(&self.internal.state, slot_options, now_ns);
+        }
+
         /// Gives the program each committed change of the tables in `Options.replicated`, until `cancel` or `close`. A program
         /// that has the final event of its last replication can start the next. What that event holds is not valid after this.
         pub fn replicate(self: *Self, replicate_options: *const ReplicateOptions, now_ns: u64) ReplicateError!Handle {
@@ -248,6 +258,14 @@ pub fn Pool(comptime options: Options) type {
             var writer: core.Writer = .init(slot.memory);
             try set_part(slot, 0, S, &parameters, &writer);
             submit_module.set_statements(slot, 1);
+            return submit_module.add_in(&self.internal.state, owner, slot, request);
+        }
+
+        /// Runs SQL that is known only at run time, in a transaction.
+        pub fn submit_dynamic_in(self: *Self, transaction: Transaction, sql: []const u8, values: []const value.Value, request: *const RequestOptions, now_ns: u64) SubmitError!Handle {
+            const slot = try submit_module.claim(&self.internal.state, now_ns);
+            const owner = try submit_module.find_innermost(&self.internal.state, transaction);
+            try submit_module.set_dynamic(slot, sql, values);
             return submit_module.add_in(&self.internal.state, owner, slot, request);
         }
 

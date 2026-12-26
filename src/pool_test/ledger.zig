@@ -208,7 +208,7 @@ pub const Ledger = struct {
                 } else return error.TooManyRows;
             },
             // The program takes them before the ledger.
-            .credential_wanted, .replicating, .change => unreachable,
+            .credential_wanted, .replicating, .slot_made, .change => unreachable,
             .listening => try know(request, database, now_ns),
             .notification => |notification| {
                 const place = try fixtures.place_of(notification.payload);

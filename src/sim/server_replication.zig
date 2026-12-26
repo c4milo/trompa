@@ -14,6 +14,7 @@ const Log = @import("replication_log.zig").Log;
 const LogChange = @import("replication_log.zig").LogChange;
 const LogTable = @import("replication_log.zig").LogTable;
 const Slot = @import("replication_log.zig").Slot;
+const Name = @import("server_statements.zig").Name;
 const Report = script_module.Report;
 const Server = @import("server.zig").Server;
 
@@ -32,6 +33,10 @@ pub const Stream = struct {
     is_reply_due: bool = false,
     described: [limits.tables_max]u32 = undefined,
     described_count: usize = 0,
+    /// Whether the client asked for texts, and not for the binary form.
+    is_text: bool = false,
+    /// The slot that the client asked for, while the server waits for the transactions before it.
+    new_slot: ?Name = null,
     /// What the client said last.
     statuses: usize = 0,
 
@@ -60,11 +65,14 @@ pub fn query(server: *Server, sql: []const u8) void {
     if (std.mem.startsWith(u8, sql, "SELECT s.slot_name, ")) return check(server, log, sql);
     if (std.mem.startsWith(u8, sql, history_start)) return tell_history(server, log, sql[history_start.len..]);
     if (std.mem.startsWith(u8, sql, start_start)) return start(server, log, sql);
+    if (std.mem.startsWith(u8, sql, make_start)) return ask_slot(server, log, sql[make_start.len..]);
     server.fault("the server knows no such command");
 }
 
 const history_start = "TIMELINE_HISTORY ";
 const start_start = "START_REPLICATION SLOT \"";
+
+const make_start = "CREATE_REPLICATION_SLOT \"";
 
 const Digits = [limits.answer_digits_max]u8;
 
@@ -84,7 +92,7 @@ fn check(server: *Server, log: *const Log, sql: []const u8) void {
         values[0..slot_values].* = .{ slot.name, print(&place, "0/{X}", .{slot.confirmed}), state };
     }
     const has_publication = if (log.publication) |name| std.mem.eql(u8, name, literal_after(sql, "pubname = ")) else false;
-    values[slot_values..].* = .{ print(&limit, "{d}", .{log.limit_megabytes}), if (has_publication) "t" else "f" };
+    values[slot_values..].* = .{ print(&limit, "{d}", .{log.limit_megabytes}), "0", if (has_publication) "t" else "f" };
     answer(server, &values, "SELECT 1");
 }
 
@@ -121,6 +129,32 @@ fn answer(server: *Server, values: []const ?[]const u8, tag: []const u8) void {
 
 const text_type_id: u32 = 25;
 
+/// `CreateReplicationSlot` in walsender.c.
+fn ask_slot(server: *Server, log: *const Log, rest: []const u8) void {
+    const end = std.mem.indexOfScalar(u8, rest, '"') orelse return server.fault("a new slot has no name");
+    if (!std.mem.eql(u8, rest[end..], "\" LOGICAL pgoutput (SNAPSHOT 'export')")) return server.fault("an option of a new slot is wrong");
+    if (log.slot != null) return run.fail(server, &.{ .code = "42710", .message = "replication slot already exists" });
+    server.stream.new_slot = .init(rest[0..end]);
+}
+
+fn make_slot(server: *Server) void {
+    const new = server.stream.new_slot.?;
+    const log = &server.database.log;
+    server.stream.new_slot = null;
+    log.make_slot(new.bytes[0..new.len]);
+    // `ReplicationSlotPersist` in slot.c: the slot stays when its file cannot be written.
+    if (log.slot_file_error) |code| {
+        run.fail(server, &.{ .code = code, .message = "could not write the file of the slot" });
+        return server.flush();
+    }
+    var place: Digits = undefined;
+    answer(server, &.{ log.slot.?.name, print(&place, "0/{X}", .{log.end}), snapshot_name, "pgoutput" }, "CREATE_REPLICATION_SLOT");
+    server.flush();
+}
+
+/// The one of each new slot.
+pub const snapshot_name = "00000003-0000001B-1";
+
 fn print(buffer: []u8, comptime format: []const u8, arguments: anytype) []const u8 {
     return std.fmt.bufPrint(buffer, format, arguments) catch unreachable;
 }
@@ -133,14 +167,15 @@ fn start(server: *Server, log: *Log, sql: []const u8) void {
     if (!std.mem.startsWith(u8, rest[name.len..], place_start)) return server.fault("a slot is not for changes");
     const place_text = rest[name.len + place_start.len ..];
     const place = core.Position.parse(place_text[0 .. std.mem.indexOfScalar(u8, place_text, ' ') orelse return server.fault("a slot has no place")]) orelse return server.fault("a place is malformed");
-    if (std.mem.indexOf(u8, sql, " (proto_version '1', binary 'true', publication_names '\"") == null) return server.fault("an option is wrong");
+    const is_text = std.mem.indexOf(u8, sql, " (proto_version '1', binary 'false', publication_names '\"") != null;
+    if (!is_text and std.mem.indexOf(u8, sql, " (proto_version '1', binary 'true', publication_names '\"") == null) return server.fault("an option is wrong");
     const slot = if (log.slot) |*slot| if (std.mem.eql(u8, slot.name, name)) slot else null else null;
     if (slot == null) return run.fail(server, &.{ .code = "42704", .message = "replication slot does not exist" });
     if (slot.?.owner != null) return run.fail(server, &.{ .code = "55006", .message = "replication slot is active" });
     if (slot.?.is_lost) return run.fail(server, &.{ .code = "55000", .message = "can no longer access replication slot" });
     slot.?.owner = server.options.process_id;
     const from = @max(@intFromEnum(place), slot.?.confirmed);
-    server.stream = .{ .is_on = true, .transaction = log.first_after(from), .sent = from, .said = from };
+    server.stream = .{ .is_on = true, .transaction = log.first_after(from), .sent = from, .said = from, .is_text = is_text };
     server.send(server_message.copy_response, .{ 'W', 0, false });
     server.phase = .streaming;
     server.flush();
@@ -198,8 +233,15 @@ pub fn has_news(server: *const Server) bool {
     return server.phase == .streaming and has_space and stream.said < server.database.log.end;
 }
 
-/// Sends one message. Returns whether there was one.
-pub fn send_next(server: *Server) bool {
+/// Makes the slot that a client waits for, or sends one message. Returns whether there was one of them.
+pub fn go_on(server: *Server, now_ns: u64) bool {
+    if (server.stream.new_slot == null) return send_next(server);
+    if (now_ns < server.database.log.slot_ready_ns) return false;
+    make_slot(server);
+    return true;
+}
+
+fn send_next(server: *Server) bool {
     if (!has_news(server)) return false;
     const stream = &server.stream;
     const log = &server.database.log;
@@ -234,7 +276,7 @@ fn send_change(server: *Server, log: *const Log, change: *const LogChange, place
         return run.fail(server, &.{ .code = "42704", .message = "publication does not exist" });
     }
     for (change.tables) |table| describe(server, table);
-    server.send(change_message.change, .{ place, change });
+    server.send(change_message.change, .{ place, change, server.stream.is_text });
 }
 
 /// `LoadPublications` in pgoutput.c.
@@ -250,6 +292,7 @@ fn describe(server: *Server, table: *const LogTable) void {
 
 /// The session ends or goes back to its commands, and another one can use the slot.
 pub fn end_stream(server: *Server) void {
+    server.stream.new_slot = null;
     if (server.phase != .streaming) return;
     server.phase = .ready;
     const slot = if (server.database.log.slot) |*slot| slot else return;

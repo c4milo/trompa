@@ -37,7 +37,10 @@ fn take(self: *Replication, change: *const wire.change.Change) Error!Step {
     if (change.* != .begin and !self.is_in_transaction) return error.Malformed;
     switch (change.*) {
         .origin, .type_name => return .go_on,
-        .table => |*table| return join(self, table),
+        .table => |*table| {
+            if (self.purpose != .any_table) return join(self, table);
+            self.change = .{ .kind = .{ .table = table.* } };
+        },
         .begin => |*begin| {
             if (self.is_in_transaction) return error.Malformed;
             self.is_in_transaction = true;
@@ -54,8 +57,8 @@ fn take(self: *Replication, change: *const wire.change.Change) Error!Step {
         .update => |*update| self.change = try change_of(self, .update, update.table, update.new, update.old),
         .delete => |*delete| self.change = try change_of(self, .delete, delete.table, null, delete.old),
         .truncate => |*truncate| {
-            if (!are_joined(self, truncate)) return error.Malformed;
-            self.change = .{ .kind = .truncate, .internal = .{ .links = self.links, .truncated = truncate.* } };
+            if (truncate.table_count == 0 or !(self.purpose == .any_table or are_joined(self, truncate))) return error.Malformed;
+            self.change = .{ .kind = .truncate, .internal = .{ .links = self.links(), .truncated = truncate.* } };
         },
     }
     return .change;
@@ -63,7 +66,7 @@ fn take(self: *Replication, change: *const wire.change.Change) Error!Step {
 
 /// The server describes a table before its first change. So a table that is not in the list ends the replication here.
 fn join(self: *Replication, table: *const wire.change.Table) Step {
-    for (self.links) |*link| {
+    for (self.links()) |*link| {
         if (!link.is_of(table)) continue;
         return if (link.join(table)) .go_on else self.refuse(.type_mismatch, link.table.full_name);
     }
@@ -79,17 +82,19 @@ fn name_of(self: *Replication, table: *const wire.change.Table) []const u8 {
 }
 
 fn change_of(self: *const Replication, kind: Change.Kind, table: u32, new: ?Tuple, old: ?wire.change.Old) Error!Change {
-    const link = link_of(self.links, table) orelse return error.Malformed;
+    // The program knows the tables, and it checks the ids and the counts.
+    if (self.purpose == .any_table) return .{ .kind = kind, .internal = .{ .table_id = table, .new = new, .old = old } };
+    const link = link_of(self.links(), table) orelse return error.Malformed;
     if (new) |*tuple| if (tuple.column_count != link.column_count) return error.Malformed;
     if (old) |*before| if (before.tuple.column_count != link.column_count) return error.Malformed;
-    return .{ .kind = kind, .internal = .{ .links = self.links, .link = link, .new = new, .old = old } };
+    return .{ .kind = kind, .internal = .{ .links = self.links(), .link = link, .table_id = table, .new = new, .old = old } };
 }
 
 fn are_joined(self: *const Replication, truncate: *const Truncate) bool {
     for (0..truncate.table_count) |index| {
-        if (link_of(self.links, truncate.table(index)) == null) return false;
+        if (link_of(self.links(), truncate.table(index)) == null) return false;
     }
-    return truncate.table_count > 0;
+    return true;
 }
 
 fn link_of(links: []const TableLink, table: u32) ?*const TableLink {
@@ -117,7 +122,7 @@ const Fixture = struct {
 
     fn init(self: *Fixture) void {
         self.links[0] = .{ .table = &Items.table, .columns = &self.places };
-        self.replication = .init(&.{ .slot = "s", .publication = "p", .links = &self.links });
+        self.replication = .init(&.{ .slot = "s", .publication = "p", .purpose = .{ .listed_tables = &self.links } });
     }
 
     fn start(self: *Fixture) !void {

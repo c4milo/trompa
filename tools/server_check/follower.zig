@@ -180,6 +180,7 @@ pub const Follower = struct {
                 if (!self.is_repeated) self.stored = position;
                 if (self.confirms) try self.client.inner.confirm(self.handle, position);
             },
+            .table => return error.UnexpectedEvent,
             .insert, .update, .delete, .truncate => {
                 self.changes += 1;
                 if (change.of(EachType)) return self.each_type.?(&try change.new(EachType));

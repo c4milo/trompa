@@ -123,6 +123,7 @@ pub const Server = struct {
     /// The time when a statement or a commit ends its wait, or null. A notification is due at once.
     pub fn deadline(self: *const Server) ?u64 {
         if (self.work.wait) |*wait| return wait.until_ns;
+        if (self.stream.new_slot != null) return self.database.log.slot_ready_ns;
         return if (server_listen.has_news(self) or server_replication.has_news(self)) 0 else null;
     }
 
@@ -178,7 +179,7 @@ pub const Server = struct {
         const len = client_message.whole_len(input, tag_bytes) catch return self.violate("a length is too short");
         const message = input[0 .. len orelse {
             if (self.is_client_gone) self.end_session();
-            return server_listen.tell_at_once(self) or server_replication.send_next(self);
+            return server_listen.tell_at_once(self) or server_replication.go_on(self, now_ns);
         }];
         if (self.phase != .copying) self.work.request = .extended;
         self.handle(message, now_ns);

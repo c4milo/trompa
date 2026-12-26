@@ -26,6 +26,7 @@ test {
     _ = @import("pool_replica_test.zig");
     _ = @import("pool_replicate_test.zig");
     _ = @import("pool_session_test.zig");
+    _ = @import("pool_slot_test.zig");
     _ = @import("pool_stop_test.zig");
     _ = @import("pool_close_test.zig");
 }

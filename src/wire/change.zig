@@ -114,6 +114,7 @@ pub const Table = struct {
         return if (table_columns_are_whole(table.columns_left, table.column_count)) table else error.Malformed;
     }
 
+    /// The columns, in the order of the values of a row.
     pub fn columns(self: *const Table) TableColumns {
         return .{ .reader = core.Reader.init(self.columns_left), .left = self.column_count };
     }
@@ -122,6 +123,11 @@ pub const Table = struct {
 pub const TableColumns = struct {
     reader: core.Reader,
     left: u16,
+
+    /// The next column, or null at the end.
+    pub fn next(self: *TableColumns) ?TableColumn {
+        return if (self.left == 0) null else self.take();
+    }
 
     /// The caller takes no more columns than `left`.
     pub fn take(self: *TableColumns) TableColumn {
@@ -263,6 +269,11 @@ pub const Value = union(enum) {
 pub const TupleColumns = struct {
     reader: core.Reader,
     left: u16,
+
+    /// The next value, or null at the end.
+    pub fn next(self: *TupleColumns) ?Value {
+        return if (self.left == 0) null else self.take();
+    }
 
     /// The caller takes no more values than `left`.
     pub fn take(self: *TupleColumns) Value {

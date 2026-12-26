@@ -47,6 +47,7 @@ pub const SqlState = enum(u40) {
     disk_full = code("53100"),
     out_of_memory = code("53200"),
     too_many_connections = code("53300"),
+    configuration_limit_exceeded = code("53400"),
     object_not_in_prerequisite_state = code("55000"),
     object_in_use = code("55006"),
     lock_not_available = code("55P03"),

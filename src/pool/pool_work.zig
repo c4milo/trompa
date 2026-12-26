@@ -227,6 +227,7 @@ noinline fn on_rare_event(state: *State, index: u8, slot: *ConnectionSlot, event
         .notification => |*notification| listen.on_notification(state, slot, notification),
         .notice => |*notice| pool_log.on_notice(state, index, notice),
         .replicating => replicate.on_replicating(state, index),
+        .slot_made => |made| replicate.on_slot_made(state, index, made),
         .change => |change| replicate.on_change(state, index, change),
         .part_ended => |*ended| on_part_ended(state, index, slot, ended),
         .closed => |*closed| connect.on_closed(state, index, closed),

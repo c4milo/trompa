@@ -7,6 +7,7 @@ pub const certificates = @import("certificates.zig");
 pub const client_message = @import("client_message.zig");
 pub const random = @import("random.zig");
 pub const replication_log = @import("replication_log.zig");
+pub const snapshot_name = @import("server_replication.zig").snapshot_name;
 pub const script = @import("script.zig");
 pub const server_message = @import("server_message.zig");
 pub const server = @import("server.zig");

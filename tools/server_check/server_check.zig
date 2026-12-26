@@ -22,6 +22,7 @@
 //!     server_check pooler
 //!     server_check losses
 //!     server_check replication
+//!     server_check first_copy
 //!     server_check failover <port of the standby>
 //!     server_check replicas <port of the first replica> <port of the second one>
 //!
@@ -41,6 +42,7 @@ const named_type_checks = @import("named_type_checks.zig");
 const nested_checks = @import("nested_checks.zig");
 const polled_checks = @import("polled_checks.zig");
 const pooler_checks = @import("pooler_checks.zig");
+const first_copy_checks = @import("first_copy_checks.zig");
 const replica_checks = @import("replica_checks.zig");
 const replication_checks = @import("replication_checks.zig");
 const request_checks = @import("request_checks.zig");
@@ -51,7 +53,7 @@ const type_checks = @import("type_checks.zig");
 const client_module = @import("client.zig");
 const Client = client_module.Client;
 
-const Part = enum { start, tables, types, named_types, extensions, requests, nested, copies, channels, logs, schema, polled, login, certificates, socket, idle, settings, refused_settings, pooler, losses, replication, failover, replicas };
+const Part = enum { start, tables, types, named_types, extensions, requests, nested, copies, channels, logs, schema, polled, login, certificates, socket, idle, settings, refused_settings, pooler, losses, replication, first_copy, failover, replicas };
 const CertificateReader = enum { server, pooler };
 const TlsMode = enum { request, direct, cleartext };
 
@@ -62,6 +64,7 @@ var loop: rotor.Loop = undefined;
 var settings: common.Settings = undefined;
 var client: Client = undefined;
 var replica_client: replica_checks.Client = undefined;
+var first_copy_client: first_copy_checks.Client = undefined;
 var replication_client: @import("follower.zig").Client = undefined;
 var endpoints: [1 + replica_checks.replicas_count]trompa.Endpoint = undefined;
 
@@ -165,6 +168,11 @@ pub fn main(init: std.process.Init) !void {
             try replication_client.open(io, &loop, config);
             try replication_checks.run(&replication_client);
             try replication_client.close();
+        },
+        .first_copy => {
+            try first_copy_client.open(io, &loop, config);
+            try first_copy_checks.run(&first_copy_client);
+            try first_copy_client.close();
         },
         .failover => try check_failover(io, config, try next_port(&arguments)),
         .replicas => try check_replicas(io, config, .{ try next_port(&arguments), try next_port(&arguments) }),

@@ -45,6 +45,15 @@ test "a program gets each change once, and the server can drop its whole log" {
     try testing.expectEqual(0, link.replication.kept_bytes());
 }
 
+test "a program that lists no table learns each one from the server, and gets each value as a text" {
+    var link: Link = undefined;
+    try run(&link, &.{ .takes_any_table = true });
+    try testing.expectEqual(1, link.sessions);
+    try testing.expectEqual(fixtures.transactions.len, link.program.stored_count);
+    try testing.expectEqual(2, link.program.described.?.count);
+    try testing.expect(link.server.stream.is_text);
+}
+
 test "a server keeps its log for a program that confirms nothing" {
     var link: Link = undefined;
     try run(&link, &.{ .confirms = false });
@@ -76,6 +85,7 @@ fn expect_every_byte(comptime direction: Direction, options: *const Options) !vo
 test "a replication that is cut or lost at any byte misses no change" {
     inline for (.{ Direction.to_client, .to_server }) |direction| {
         for ([_]bool{ true, false }) |confirms| try expect_every_byte(direction, &.{ .confirms = confirms });
+        try expect_every_byte(direction, &.{ .takes_any_table = true });
     }
 }
 
@@ -83,7 +93,7 @@ test "the bytes of a replication can come in any pieces" {
     var link: Link = undefined;
     for (0..seeds) |seed| {
         errdefer std.debug.print("seed {d}\n", .{seed});
-        try run(&link, &.{ .to_client = .{ .seed = seed }, .to_server = .{ .seed = seed +% 1 } });
+        try run(&link, &.{ .to_client = .{ .seed = seed }, .to_server = .{ .seed = seed +% 1 }, .takes_any_table = seed % 2 == 0 });
     }
 }
 
@@ -91,13 +101,13 @@ const seeds: usize = 200;
 
 test "a byte that changes on its way ends no replication in a wrong state" {
     var link: Link = undefined;
-    try run(&link, &.{});
-    for (0..link.options.to_client.delivered) |at| {
-        for ([_]u8{ 0x01, 0x80, 0xff }) |with| {
-            link.init(&.{ .changed_at = at, .changed_with = with });
+    for ([_]bool{ false, true }) |takes_any_table| {
+        try run(&link, &.{ .takes_any_table = takes_any_table });
+        for (0..link.options.to_client.delivered) |at| for ([_]u8{ 0x01, 0x80, 0xff }) |with| {
+            link.init(&.{ .changed_at = at, .changed_with = with, .takes_any_table = takes_any_table });
             // A change can hold another value then. The test is that nothing halts.
             link.run() catch {};
-        }
+        };
     }
 }
 

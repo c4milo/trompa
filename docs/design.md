@@ -115,7 +115,7 @@ The five versions share one protocol, and the messages of §6 are the same. Thes
 | Newest protocol | 3.0 | 3.0 | 3.0 | 3.2 | 3.2 | asks for 3.2; an older server answers with `NegotiateProtocolVersion` and 3.0, as 16 did in the probe |
 | Direct TLS and ALPN | no | no | yes | yes | yes | `SSLRequest` by default; with it, a server may select no ALPN name |
 | TLS groups by default | P-256 | P-256 | P-256 | X25519, P-256 | X25519, P-256 | connects to both; P-256 alone costs one more round trip |
-| `transaction_timeout` | no | no | yes | yes | yes | never sends it; the pool holds that deadline itself (§8) |
+| `transaction_timeout` | no | no | yes | yes | yes | turns it off for a replication (§4); the pool holds the deadline of a request itself (§8) |
 
 trompa reads no version number to choose what it does. It follows what the server answers. When
 PostgreSQL ends a version, the next release of trompa drops it from the tests.
@@ -188,6 +188,7 @@ pub fn Client(comptime options: PoolOptions) type {
     // Each call returns at once.
     pub fn submit(client, S: type, parameters: S.Parameters, options: RequestOptions) SubmitError!Handle;
     pub fn submit_dynamic(client, sql: []const u8, values: []const Value, options) SubmitError!Handle;
+    pub fn submit_dynamic_in(client, transaction, sql: []const u8, values: []const Value, options) SubmitError!Handle;
     pub fn submit_batch(client, batch: anytype, options) SubmitError!Handle;
     pub fn submit_script(client, sql: []const u8, options) SubmitError!Handle;
     pub fn submit_load(client, S: type, options: CopyOptions) SubmitError!Handle;
@@ -568,7 +569,7 @@ a search index, a cache or another system current, with no query that polls. Pos
 - A **slot** is a place in the log of the server. The program has stored each change before that place. The server keeps the
   log behind it, so no change is lost while the program is away.
 
-The program makes both, and trompa never does: `CREATE PUBLICATION items FOR TABLE shop.items`, and then
+The program makes the publication, and trompa never does. The slot comes from SQL, or from `make_slot` ("A first copy"): `CREATE PUBLICATION items FOR TABLE shop.items`, and then
 `SELECT pg_create_logical_replication_slot('search', 'pgoutput')`. The publication comes first, because the server cannot
 give a change from before it. The server needs `wal_level = logical`, and the user needs the `REPLICATION` right.
 
@@ -599,6 +600,7 @@ change: *Change, // one change, or the start or the end of a transaction
 pub const Change = struct {
     kind: union(enum) {
         begin: Begin, // `committed_at`, `transaction_id`, and `is_stored(last)`
+        table: Table, // "Tables known at run time"
         insert, update, delete, truncate,
         commit: Position,
     },
@@ -615,7 +617,7 @@ A search index then has this loop:
 ```zig
 .replicating => index.drop_open_transaction(),
 .change => |change| switch (change.kind) {
-    .begin => {},
+    .begin, .table => {},
     .insert => index.put(try change.new(Items)),
     .update => index.replace(try change.key(Items), try change.new(Items)),
     .delete => index.remove(try change.key(Items)),
@@ -641,7 +643,7 @@ A search index then has this loop:
    column that is not there, or that has another type, ends the replication with `type_mismatch`. A column that the program
    does not name is passed over, so a new column of the table changes nothing.
 7. A change to a table that is not in `replicated` ends the replication with `unlisted_table`. trompa never passes over
-   one. `Failure.table` names it. A change to a partitioned table comes under the name of the partition, unless the
+   one, unless the client has `replicates_any_table`. `Failure.table` names it. A change to a partitioned table comes under the name of the partition, unless the
    publication has `publish_via_partition_root`.
 8. The key is the replica identity of the table, which is its primary key by default. The key struct has each column of it. A
    table without one can have `struct {}` as its key, and PostgreSQL then takes inserts alone.
@@ -661,8 +663,72 @@ A search index then has this loop:
 14. A publication that is not there ends the replication with `no_publication`. So does a change from before the publication.
 15. A column of a domain is refused with `type_mismatch`, because the server names the domain and not its type.
 
-Left out are physical replication, transactions before their commit, changes to the schema, which PostgreSQL does not
-send, and a first copy of the tables. A second step adds a slot with a snapshot for that copy.
+Left out are physical replication, transactions before their commit, and changes to the schema, which PostgreSQL does not
+send.
+
+A program that follows several servers has one client for each of them. The clients share one loop.
+
+#### Tables known at run time
+
+A program that copies any database does not know the tables when it is compiled. Its client has
+`.replicates_any_table = true` and no `.replicated`.
+
+```zig
+pub const Table = struct { id: u32, schema: []const u8, name: []const u8, identity: ..., column_count: u16 };
+pub fn columns(table) Columns;             // `next()` gives the name, the type and whether it is in the key
+
+pub fn table_id(change) ?u32;              // the table of an insert, an update or a delete
+pub fn new_values(change) ?Values;         // the row after an insert or an update
+pub fn old_values(change) ?OldValues;      // the row before the change: `is_key`, and `values`
+pub fn truncated_count(change) usize;
+pub fn truncated_id(change, index: usize) u32;
+```
+
+1. The server describes a table before its first change in a session, and again after the table changes. Each description
+   is a `.table` event. The program keeps it, because each later change names the table by its `id` alone.
+2. After `replicating` the server describes each table again. The program then drops the descriptions that it kept.
+3. `Values.next()` gives the values in the order of the columns, and `Values.left` says how many remain. A value is `null`, `unchanged` (rule 10), or text.
+4. **The values are text**, because each type has a text form and the program may not know the type. trompa sets
+   `datestyle`, `intervalstyle`, `extra_float_digits` and `bytea_output` for the session. So a date, an interval and a `bytea`
+   have one form on each server, and a float keeps each bit. These beat the settings of the program and of the role. The text of
+   `money` depends on `lc_monetary` of the server, and that of `regclass` on `search_path`.
+5. When `is_key` is true, `old_values` has the key alone, and each other column is `null`.
+6. An update that did not change the key has no old values, unless the table has `REPLICA IDENTITY FULL`. PostgreSQL also
+   sends the old key when it keeps a value of the key apart from the row: `heap_update` in heapam.c.
+
+#### A first copy
+
+A slot gives the changes after it. The rows that were there before must be copied. When the copy reads a different moment
+than the slot, rows are missing or come twice. `make_slot` gives both at one moment.
+
+```zig
+pub fn make_slot(client, options: *const MakeSlotOptions) ReplicateError!Handle;
+
+slot_made: SlotMade, // the event: `position`, and `snapshot`, the name of the snapshot
+```
+
+1. The program calls `make_slot` and gets `slot_made`.
+2. It begins a transaction with `REPEATABLE READ`, runs `SET TRANSACTION SNAPSHOT` with that name first, and copies the
+   tables. `submit_dynamic_in` runs SQL that is known only at run time in a transaction. Several transactions, on several
+   connections, can use one snapshot.
+3. When each of them has the snapshot, the program can end `make_slot` with `cancel`. The snapshot lives as long as its
+   session, and a transaction that has it already keeps it.
+4. It then calls `replicate` with `.after = position`.
+
+- The slot waits until each transaction that was open on the server and writes has ended. So `make_slot` takes a deadline.
+- The final event says whether this request made a slot: `committed` when it did, `not_committed` when it did not, and
+  `unknown` when nobody knows. A slot that is there keeps the log of the server until it is dropped.
+- It is `unknown` after a lost connection, a deadline or a `cancel` before the answer. It is also `unknown` after an error of
+  the server's disk, because PostgreSQL keeps the slot when it cannot write the slot's file.
+- After `unknown`, the server can still be at work on the slot, until the older transactions end. The program looks for the slot
+  in `pg_replication_slots`, and drops it. That fails with `object_in_use` while the server is at work.
+- The session of a snapshot has no idle timeout, no `lock_timeout` and no `transaction_timeout`, whatever the role has. The
+  transactions of the copy are the program's own, so it sets theirs.
+- A lost connection ends the snapshot. The program then drops the slot, and starts the copy again. When the network drops the
+  connection with no word, trompa does not see it, because the session is silent. So call `cancel` as soon as each
+  transaction has the snapshot.
+- `make_slot` has the same guard as `replicate`: it refuses a server with no limit on the log of a slot.
+- A pool has one connection for replication. So `make_slot` and `replicate` do not run at the same time.
 
 #### The log that a slot keeps
 

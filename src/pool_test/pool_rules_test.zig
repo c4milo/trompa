@@ -63,6 +63,32 @@ test "a failure says what the server said, and the others run" {
     try bench.finish(0);
 }
 
+test "SQL that is known only at run time runs in its transaction, in the order of its statements" {
+    var bench: Bench = undefined;
+    try bench.start(&fixtures.config);
+    const transaction = try bench.begin(second_ns);
+    const options = bench.within(second_ns);
+    const now_ns = bench.network.now_ns;
+    const before = try bench.submit_in(transaction, fixtures.Insert, .{ .id = 1 }, second_ns);
+    const items = try bench.pool.submit_dynamic_in(transaction, "SELECT items", &.{}, &options, now_ns);
+    const behind = try bench.pool.submit_dynamic_in(transaction, "SELECT items", &.{}, &options, now_ns);
+    try testing.expectError(error.TransactionControl, bench.pool.submit_dynamic_in(transaction, "COMMIT", &.{}, &options, now_ns));
+    try bench.run_for(0);
+    try bench.expect_committed(&.{0});
+    try testing.expectEqual(2 * fixtures.rows.len, bench.record.rows_count);
+    const end = try bench.commit(transaction, second_ns);
+    try testing.expectError(error.TransactionEnded, bench.pool.submit_dynamic_in(transaction, "SELECT items", &.{}, &options, now_ns));
+    try bench.run_for(0);
+    try bench.expect_finals(&.{
+        .{ .handle = before, .outcome = .in_transaction },
+        .{ .handle = items, .outcome = .in_transaction },
+        .{ .handle = behind, .outcome = .in_transaction },
+        .{ .handle = end, .outcome = .committed },
+    });
+    try bench.expect_committed(&.{1});
+    try bench.finish(0);
+}
+
 test "a request that the pool cannot take is refused at once" {
     var bench: Bench = undefined;
     try bench.start(&fixtures.config);

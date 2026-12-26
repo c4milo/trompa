@@ -34,6 +34,9 @@ pub const Options = struct {
     /// Each table whose changes `replicate` gives, as a type of `trompa.Replicated`. With one or more, the pool has one more
     /// connection, which opens only while the program replicates.
     replicated: []const type = &.{},
+    /// Whether `replicate` gives the changes of each table of the publication, which the program knows only at run time. The pool
+    /// then has the same connection, and no table in `replicated`.
+    replicates_any_table: bool = false,
     /// The entries of the log that wait for `take_log`. When they are full, new ones are dropped and counted. With zero,
     /// the pool has no log.
     log_entries: usize = 64,
@@ -53,7 +56,7 @@ pub fn check(comptime options: Options) void {
     if (options.request_bytes < limits.begin_bytes_max) @compileError("trompa: `request_bytes` must hold a BEGIN");
     if (options.message_bytes < connection.limits.error_field_bytes_max) @compileError("trompa: `message_bytes` must hold an error of the server");
     if (options.listener) check_listener(options);
-    if (options.replicated.len > 0) check_replicated(options);
+    if (replicates(options)) check_replicated(options);
     check_output(options);
 }
 
@@ -72,12 +75,18 @@ pub fn check_listener(comptime options: Options) void {
 }
 
 pub fn check_replicated(comptime options: Options) void {
-    if (options.replicated.len == 0) @compileError("trompa: `replicate` needs a pool with its tables in `.replicated`");
+    if (!replicates(options)) @compileError("trompa: a replication needs a pool with its tables in `.replicated`, or with `.replicates_any_table = true`");
+    if (options.replicates_any_table and options.replicated.len > 0) @compileError("trompa: a pool with `.replicates_any_table` has no table in `.replicated`");
     for (options.replicated, 0..) |Table, index| for (options.replicated[0..index]) |Other| {
         if (std.mem.eql(u8, Table.table.full_name, Other.table.full_name)) @compileError("trompa: `.replicated` has the table twice: " ++ Table.table.full_name);
     };
     const least = output_bytes_least(connection.limits.replication_command_bytes_max);
     if (options.output_bytes < least) @compileError(std.fmt.comptimePrint("trompa: `output_bytes` must be {d} for a replication", .{least}));
+}
+
+/// Whether the pool has a connection for a replication.
+pub fn replicates(comptime options: Options) bool {
+    return options.replicated.len > 0 or options.replicates_any_table;
 }
 
 /// The connections that take requests from the queues.
@@ -92,7 +101,7 @@ pub fn listener_index(comptime options: Options) ?u8 {
 
 /// The place of the connection that replicates, behind the one that listens.
 pub fn replicator_index(comptime options: Options) ?u8 {
-    return if (options.replicated.len > 0) queue_count(options) + @intFromBool(options.listener) else null;
+    return if (replicates(options)) queue_count(options) + @intFromBool(options.listener) else null;
 }
 
 /// The columns of all tables that the program can replicate.

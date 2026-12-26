@@ -52,7 +52,8 @@ fn follow() !void {
             // It comes at the start and after each reconnect. The server then sends again what the index has not saved.
             .replicating => index.start_again(),
             .change => |change| switch (change.kind) {
-                .begin => {},
+                // `.table` comes only to a client with `replicates_any_table`.
+                .begin, .table => {},
                 .insert => index.put(try change.new(Items)),
                 .update => index.replace(try change.key(Items), try change.new(Items)),
                 .delete => index.remove(try change.key(Items)),

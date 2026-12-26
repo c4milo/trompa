@@ -28,6 +28,8 @@ pub const Options = struct {
     confirms: bool = true,
     accepts_unlimited_log: bool = false,
     after: ?Position = null,
+    /// The program lists no table, and it learns them from the server.
+    takes_any_table: bool = false,
     /// The transactions that are in the log before the first session.
     early: usize = 2,
     /// The bytes of the server's stream that change on their way.
@@ -66,7 +68,8 @@ pub const Link = struct {
             .{ .table = tables[0], .columns = self.places[0..items_len] },
             .{ .table = tables[1], .columns = self.places[items_len..] },
         };
-        self.replication = .init(&.{ .slot = "search", .publication = "items", .after = options.after, .accepts_unlimited_log = options.accepts_unlimited_log, .links = &self.links });
+        self.replication = .init(&.{ .slot = "search", .publication = "items", .after = options.after, .accepts_unlimited_log = options.accepts_unlimited_log, .purpose = if (options.takes_any_table) .any_table else .{ .listed_tables = &self.links } });
+        if (options.takes_any_table) self.program.described = .{};
     }
 
     /// Runs sessions until the program has each transaction, and the server hears it. Stops when the replication ends.
@@ -94,7 +97,7 @@ pub const Link = struct {
             self.options.changed_at = null;
         }
         self.connection = .init(&.{ .input = &self.input, .output = &self.output, .statements = &.{}, .replication = &self.replication });
-        try self.connection.open(&.{ .security = .cleartext, .login = .trust, .user = "app", .replicates = true });
+        try self.connection.open(&.{ .security = .cleartext, .login = .trust, .user = "app", .replicates = true, .needed_settings = self.replication.needed_settings() });
     }
 
     /// True says that the program has all, and false that the session has ended.
