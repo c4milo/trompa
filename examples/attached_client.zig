@@ -21,7 +21,7 @@ const beat_ns = 10 * std.time.ns_per_ms;
 /// The time that the client gets beside other work that waits, in shares.
 const client_shares = 100;
 
-/// Room for the client, and for the timer.
+/// Space for the client, and for the timer.
 const reactor_options: Reactor.Options = .{ .loop = .{ .operations = Client.loop_operations + 1 } };
 /// The alignment is on the variable, because Zig 0.16 can drop that of a field.
 var reactor_memory: [Reactor.memory_bytes(&reactor_options)]u8 align(rotor.memory_alignment) = undefined;

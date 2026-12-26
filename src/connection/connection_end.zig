@@ -24,7 +24,7 @@ pub fn pop(self: *Connection, end: *const progress.End) Ended {
         .outcome = if (lacks_commit) .not_committed else end.outcome,
         .rows = end.rows,
         // The error that follows wrong types is the server's answer to a refused COPY.
-        .server = if (has_error_of_oldest(self) and end.cause != .type_mismatch) self.server_error.lend() else null,
+        .server = if (has_error_of_oldest(self) and end.cause != .type_mismatch) self.server_error.store_view() else null,
         .warning = take_warning(self),
     };
     self.queue_count -= 1;
@@ -35,7 +35,7 @@ pub fn pop(self: *Connection, end: *const progress.End) Ended {
 
 pub fn take_warning(self: *Connection) ?*const ServerError {
     defer self.has_warning = false;
-    return if (self.has_warning) self.warning.lend() else null;
+    return if (self.has_warning) self.warning.store_view() else null;
 }
 
 /// Whether the request is a commit that commits nothing: it rolls back, or the server has no transaction.
@@ -44,8 +44,8 @@ fn is_void(self: *const Connection, pending: *const Pending) bool {
 }
 
 fn has_error_of_oldest(self: *const Connection) bool {
-    const is_told = self.phase != .closing or self.has_ended_by_close;
-    return self.queue[0].progress.unusual.has_error or (self.is_error_of_close and !is_told);
+    const is_reported = self.phase != .closing or self.has_ended_by_close;
+    return self.queue[0].progress.unusual.has_error or (self.is_error_of_close and !is_reported);
 }
 
 /// The end of the oldest request, or of the connection once no request is left.
@@ -54,7 +54,7 @@ pub fn next_end(self: *Connection) *const Event {
         self.phase = .closed;
         return self.give(.{ .closed = .{
             .cause = self.close_cause,
-            .server = if (self.is_error_of_close) self.server_error.lend() else null,
+            .server = if (self.is_error_of_close) self.server_error.store_view() else null,
             .tls = self.tls_failure,
         } });
     }
@@ -63,7 +63,7 @@ pub fn next_end(self: *Connection) *const Event {
         .is_commit_whole = is_commit_given(self),
     });
     const event = self.give(.{ .ended = pop(self, &end) });
-    // A request that reads the position has no program that hears the cause.
+    // A request that reads the position has no program that learns the cause.
     self.has_ended_by_close = self.has_ended_by_close or !event.ended.request.reads_position;
     return event;
 }

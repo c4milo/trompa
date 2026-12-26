@@ -266,15 +266,15 @@ fn change_place(place: *Place) void {
     }
 }
 
-pub fn proof_a_server_hears_only_what_the_program_stored() void {
-    var place: Place = .{ .is_first = sapo.any(bool), .confirmed = any_position(), .given = any_position(), .seen = any_position(), .said = any_position() };
+pub fn proof_a_server_receives_only_what_the_program_stored() void {
+    var place: Place = .{ .is_first = sapo.any(bool), .confirmed = any_position(), .given = any_position(), .seen = any_position(), .reported = any_position() };
     sapo.assume(is_valid_place(&place));
     const stored = place.confirmed;
     change_place(&place);
     sapo.assert(is_valid_place(&place), "the place stays valid");
     sapo.assert(place.confirmed.includes(stored), "a program never takes back what it stored");
-    const said = place.say();
-    sapo.assert(said.includes(place.confirmed), "the server hears of each commit that the program stored");
-    sapo.assert(place.confirmed.includes(place.given) or said == place.confirmed, "a commit that is not stored holds the slot");
-    sapo.assert(place.said.includes(said), "the client knows what it said");
+    const reported = place.say();
+    sapo.assert(reported.includes(place.confirmed), "the server learns of each commit that the program stored");
+    sapo.assert(place.confirmed.includes(place.given) or reported == place.confirmed, "a commit that is not stored holds the slot");
+    sapo.assert(place.reported.includes(reported), "the client knows what it reported");
 }

@@ -38,7 +38,7 @@ pub const Faults = struct {
     /// in so many times, or never for zero.
     connect: usize = 0,
     crash: usize = 0,
-    silence: usize = 0,
+    stall: usize = 0,
     /// Whether an operation takes a random time, and a stream moves in random pieces.
     is_random: bool = false,
     /// The longest time before a server acts on a cancel.
@@ -48,7 +48,7 @@ pub const Faults = struct {
 /// One connection of the pool, as the network sees it.
 const Socket = struct {
     session: ?usize = null,
-    /// Nothing arrives any more, in each direction, and nobody hears of it.
+    /// Nothing arrives any more, in each direction, and nobody learns of it.
     is_silent: bool = false,
     /// The socket takes no more bytes, so a send does not end.
     is_full: bool = false,
@@ -113,10 +113,10 @@ pub const Network = struct {
     /// Whether the pool has nothing to do until something ends, the time comes, or the program asks for more.
     is_quiet: bool = false,
     /// The sessions that the pool ended with a message.
-    goodbyes: usize = 0,
+    terminate_count: usize = 0,
     /// The cancels that hit a statement or a commit.
     cancels: usize = 0,
-    /// What hears of each cancel that hits.
+    /// What learns of each cancel that hits.
     watcher: ?struct { context: *anyopaque, on_cancel: *const fn (*anyopaque, *const sim.Server, u64) anyerror!void } = null,
 
     pub fn init(self: *Network, client: Client, script: []const sim.Answer) void {
@@ -270,7 +270,7 @@ pub const Network = struct {
         }
         if (session.server.phase != .ended or session.cancel_at_ns != never) return;
         session.is_used = false;
-        self.goodbyes += @intFromBool(session.server.has_terminate);
+        self.terminate_count += @intFromBool(session.server.has_terminate);
     }
 
     fn complete(self: *Network, index: usize, kind: @FieldType(pool_module.OperationId, "kind"), result: Result) void {
@@ -346,7 +346,7 @@ pub const Network = struct {
 
     /// The bytes come to the server, unless the stream goes silent now.
     fn arrive(self: *Network, socket: *Socket, session: *Session, bytes: []const u8) !void {
-        if (self.happens(self.faults.silence)) {
+        if (self.happens(self.faults.stall)) {
             socket.is_silent = true;
             socket.is_full = self.draw.flip();
         }
@@ -384,7 +384,7 @@ pub const Network = struct {
         self.complete(index, .receive, if (count == 0 and session.is_reset) .failed else .{ .received = count });
     }
 
-    /// The server hears of the end after it has read what arrived.
+    /// The server learns of the end after it has read what arrived.
     fn run_close(self: *Network, index: usize) void {
         const socket = &self.sockets[index];
         if (socket.close_at_ns > self.now_ns) return;

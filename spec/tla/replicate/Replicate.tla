@@ -36,8 +36,8 @@ VARIABLES
     has_failed, (* the replication has ended with an error *)
     confirmed,  (* the last position that the program has confirmed *)
     given,      (* the last commit that came from the server *)
-    seen,       (* the last position that the server said, with nothing to tell *)
-    said,       (* the last position that the slot can have from this client, or from the program before it *)
+    seen,       (* the last position that the server reported, with nothing to tell *)
+    reported,   (* the last position that the slot can have from this client, or from the program before it *)
     event,      (* the event that waits for the program *)
     (* The program. *)
     open,       (* the transaction that it has begun, or 0 *)
@@ -49,7 +49,7 @@ VARIABLES
 
 server == <<log, slot, is_new, shared, gone>>
 session == <<alive, sent, begun>>
-client == <<linked, is_first, has_failed, confirmed, given, seen, said, event>>
+client == <<linked, is_first, has_failed, confirmed, given, seen, reported, event>>
 program == <<open, taken, stored, position>>
 vars == <<server, session, to_server, to_client, client, program, losses, restarts>>
 
@@ -62,7 +62,7 @@ Event(kind, change, at) == [kind |-> kind, change |-> change, position |-> at]
 Init ==
     /\ log = <<>> /\ slot = 0 /\ is_new = FALSE /\ shared = Whole /\ gone = {}
     /\ alive = FALSE /\ sent = 0 /\ begun = FALSE /\ to_server = <<>> /\ to_client = <<>>
-    /\ linked = FALSE /\ is_first = TRUE /\ has_failed = FALSE /\ confirmed = 0 /\ given = 0 /\ seen = 0 /\ said = 0 /\ event = Nothing
+    /\ linked = FALSE /\ is_first = TRUE /\ has_failed = FALSE /\ confirmed = 0 /\ given = 0 /\ seen = 0 /\ reported = 0 /\ event = Nothing
     /\ open = 0 /\ taken = <<>> /\ stored = {} /\ position = 0
     /\ losses = 0 /\ restarts = 0
 
@@ -74,7 +74,7 @@ IsApart == given > shared
 
 (* The position that the client tells the server. A position that the server said with nothing to tell counts    *)
 (* once the program has confirmed each commit that came.                                                        *)
-Told == IF given <= confirmed THEN Later(confirmed, seen) ELSE confirmed
+FlushPosition == IF given <= confirmed THEN Later(confirmed, seen) ELSE confirmed
 
 (* After a failover, what the old primary said with nothing to tell counts up to the place where the logs part. *)
 SeenHere == Earlier(seen, shared)
@@ -84,12 +84,12 @@ StartsAt == IF given <= confirmed THEN Later(confirmed, SeenHere) ELSE confirmed
 
 (* The slot is there, and since the last session nobody else has confirmed a position that this client has not.  *)
 (* The first session of a program can not know: the last run may have told the server more than the program has. *)
-(* So the client compares the slot with what it said, and not with what it would say now: a commit can have come *)
+(* So the client compares the slot with what it reported, and not with what it would say now: a commit can have come *)
 (* since then.                                                                                                  *)
-IsTheSameSlot == slot >= 0 /\ (is_first \/ slot <= said)
+IsTheSameSlot == slot >= 0 /\ (is_first \/ slot <= reported)
 
 (* The program that ran before can have told the server more than this one knows. *)
-SaidBefore == IF is_first THEN Later(said, slot) ELSE said
+ReportedBefore == IF is_first THEN Later(reported, slot) ELSE reported
 
 (* The log of the server has each commit that came. The client asks a new primary where its log took another way. *)
 HasWhatCame == given <= Len(log) /\ (is_first \/ given <= shared)
@@ -204,10 +204,10 @@ Connect ==
               /\ to_server' = <<>> /\ to_client' = <<>>
               /\ event' = IF TellsOfTheSession THEN Event("replicating", 0, 0) ELSE Nothing
               /\ seen' = SeenHere
-              /\ said' = SaidBefore
+              /\ reported' = ReportedBefore
               /\ UNCHANGED has_failed
          ELSE /\ has_failed' = TRUE
-              /\ UNCHANGED <<linked, session, to_server, to_client, event, seen, said>>
+              /\ UNCHANGED <<linked, session, to_server, to_client, event, seen, reported>>
     /\ shared' = Whole
     /\ UNCHANGED <<log, slot, is_new, gone, confirmed, given, program, losses, restarts>>
 
@@ -215,7 +215,7 @@ Connect ==
 SeeLoss ==
     /\ linked /\ ~alive /\ Probes
     /\ linked' = FALSE
-    /\ UNCHANGED <<server, session, to_server, to_client, is_first, has_failed, confirmed, given, seen, said, event, program, losses, restarts>>
+    /\ UNCHANGED <<server, session, to_server, to_client, is_first, has_failed, confirmed, given, seen, reported, event, program, losses, restarts>>
 
 Receive ==
     /\ linked /\ to_client /= <<>> /\ event = Nothing
@@ -226,12 +226,12 @@ Receive ==
             ELSE /\ event' = message
                  /\ given' = Later(given, message.position)
                  /\ UNCHANGED seen
-    /\ UNCHANGED <<server, session, to_server, linked, is_first, has_failed, confirmed, said, program, losses, restarts>>
+    /\ UNCHANGED <<server, session, to_server, linked, is_first, has_failed, confirmed, reported, program, losses, restarts>>
 
 (* It does so every few seconds, and does not wait for the program. *)
 SendStatus ==
     /\ linked /\ alive /\ to_server = <<>>
-    /\ to_server' = <<Told>> /\ said' = Later(said, Told)
+    /\ to_server' = <<FlushPosition>> /\ reported' = Later(reported, FlushPosition)
     /\ UNCHANGED <<server, session, to_client, linked, is_first, has_failed, confirmed, given, seen, event, program, losses, restarts>>
 
 -----------------------------------------------------------------------------
@@ -245,7 +245,7 @@ Take ==
     /\ CASE event.kind = "commit" -> taken' = Append(taken, event)
          [] event.kind = "replicating" -> taken' \in {taken, <<>>}
          [] OTHER -> UNCHANGED taken
-    /\ UNCHANGED <<server, session, to_server, to_client, linked, is_first, has_failed, confirmed, given, seen, said, stored, position, losses, restarts>>
+    /\ UNCHANGED <<server, session, to_server, to_client, linked, is_first, has_failed, confirmed, given, seen, reported, stored, position, losses, restarts>>
 
 (* It stores a transaction and its position in one step, and it can do so late. *)
 Store ==
@@ -260,7 +260,7 @@ Confirm ==
         /\ CanConfirm(at) /\ at > confirmed
         /\ ~(IsApart \/ has_failed) => log[at] /= 0
         /\ confirmed' = at
-        /\ UNCHANGED <<server, session, to_server, to_client, linked, is_first, has_failed, given, seen, said, event, program, losses, restarts>>
+        /\ UNCHANGED <<server, session, to_server, to_client, linked, is_first, has_failed, given, seen, reported, event, program, losses, restarts>>
 
 (* The program ends, and what the client knew is gone. It starts again after the position that it stored. A       *)
 (* person who made the slot again has the program copy its tables first.                                        *)
@@ -273,7 +273,7 @@ Restart ==
           /\ position' = IF copies THEN slot ELSE position
     /\ is_new' = FALSE
     /\ linked' = FALSE /\ is_first' = TRUE /\ has_failed' = FALSE /\ event' = Nothing
-    /\ confirmed' = position' /\ given' = position' /\ seen' = 0 /\ said' = 0
+    /\ confirmed' = position' /\ given' = position' /\ seen' = 0 /\ reported' = 0
     /\ open' = 0 /\ taken' = <<>>
     /\ UNCHANGED <<log, slot, shared, gone, losses>>
 
@@ -296,7 +296,7 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 
 TypeOK ==
     /\ slot \in -1..Len(log) /\ sent \in 0..Len(log)
-    /\ {confirmed, given, seen, said, position} \subseteq 0..Whole - 1
+    /\ {confirmed, given, seen, reported, position} \subseteq 0..Whole - 1
     /\ stored \subseteq Entries \cup gone /\ open \in 0..Transactions
 
 (* The program has each transaction up to the position that it stored, or it knows that it can not. *)

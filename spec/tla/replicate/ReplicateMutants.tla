@@ -23,7 +23,7 @@ CountsWhatTheOldPrimarySaid == seen
 ConfirmsAny(at) == TRUE
 
 (* A commit can come after the client said how far it is, and then it would say less. *)
-ComparesWithWhatItWouldSay == slot >= 0 /\ (is_first \/ slot <= Told)
+ComparesWithWhatItWouldSay == slot >= 0 /\ (is_first \/ slot <= FlushPosition)
 
-ForgetsTheSlotOfTheStart == said
+ForgetsTheSlotOfTheStart == reported
 =============================================================================

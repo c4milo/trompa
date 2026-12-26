@@ -29,7 +29,7 @@ fn texts(comptime format: []const u8) [depths][]const u8 {
     return list;
 }
 
-/// Reserves the slot of a transaction inside another one. The server hears of it with its first statement.
+/// Reserves the slot of a transaction inside another one. The server learns of it with its first statement.
 pub fn begin(state: *State, around: event.Transaction, now_ns: u64) event.SubmitError!event.Transaction {
     const slot = try submit.claim(state, now_ns);
     const parent = try submit.find_innermost(state, around);
@@ -74,7 +74,7 @@ pub fn share_loss(state: *const State, slot: *RequestSlot, transaction: *const R
     unreachable;
 }
 
-/// Ends the transactions inside that the program has not ended. It hears nothing of them.
+/// Ends the transactions inside that the program has not ended. It learns nothing of them.
 pub fn drop_open(state: *State, slot: *RequestSlot) void {
     var next = slot.transaction.child;
     slot.transaction.child = null;
@@ -119,7 +119,7 @@ pub fn end(state: *State, slot: *RequestSlot, kind: submit.TransactionEnd) void 
     }
     if (share_loss(state, slot, parent)) |cause| return state.end_request(index, if (kind == .commit) cause else null, .not_committed);
     if (!slot.transaction.is_begun and !has_waiting(state, root, slot)) {
-        end_unheard(state, slot);
+        end_unsent(state, slot);
         return stop.settle(state, root);
     }
     state.deadline_ns = @min(state.deadline_ns, slot.deadline_ns);
@@ -135,8 +135,8 @@ fn has_waiting(state: *const State, root: *const RequestSlot, slot: *RequestSlot
     return is_inside(state, state.memory.requests[last].level, slot);
 }
 
-/// Ends a transaction that the server never heard of, or whose savepoint it does not have.
-fn end_unheard(state: *State, slot: *RequestSlot) void {
+/// Ends a transaction that the server never learned of, or whose savepoint it does not have.
+fn end_unsent(state: *State, slot: *RequestSlot) void {
     const is_kept = slot.transaction.is_kept and !slot.transaction.is_spoiled;
     state.end_request(RequestSlot.index_of(slot.id), cause_of_end(slot), if (is_kept) .in_transaction else .not_committed);
 }
@@ -147,7 +147,7 @@ fn cause_of_end(slot: *const RequestSlot) ?core.Cause {
     return slot.stop orelse .transaction_aborted;
 }
 
-/// A statement of the transaction failed or never ran, so the server goes back to the savepoint, or the program hears that
+/// A statement of the transaction failed or never ran, so the server goes back to the savepoint, or the program learns that
 /// it never came there. The transactions around it go on.
 pub fn spoil(state: *State, slot: *RequestSlot) void {
     assert(slot.is_nested() and slot.transaction.is_spoiled);
@@ -156,7 +156,7 @@ pub fn spoil(state: *State, slot: *RequestSlot) void {
     turn_back(slot);
     if (slot.transaction.is_begun) return;
     stop.leave_queue(state, slot);
-    end_unheard(state, slot);
+    end_unsent(state, slot);
 }
 
 fn turn_back(slot: *RequestSlot) void {

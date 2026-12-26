@@ -17,7 +17,7 @@ const InsertSlow = fixtures.InsertSlow;
 const InsertStandby = fixtures.InsertStandby;
 const InsertTwice = fixtures.InsertTwice;
 
-test "a deadline ends a request that waits, and the server never hears of it" {
+test "a deadline ends a request that waits, and the server never learns of it" {
     var bench: Bench = undefined;
     try bench.start(&fixtures.config);
     const began_ns = bench.network.now_ns;

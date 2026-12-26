@@ -338,16 +338,16 @@ gives you that of the server. [load_items.zig](examples/load_items.zig) does bot
 
 A program often waits for a change that another program makes, such as a new job in a table. It can ask the server
 again and again, or it can let the server tell it. PostgreSQL has two commands for this. `LISTEN` says which channel a
-session wants to hear, and `NOTIFY` sends a short text to all who hear that channel.
+session wants to receive, and `NOTIFY` sends a short text to all who listen to that channel.
 
 Turn on `.listener`, and add `trompa.Notify` when the program also sends:
 
 ```zig
-/// `listener` gives the client one connection more, which hears the notifications.
+/// `listener` gives the client one connection more, which receives the notifications.
 const Client = trompa_rotor.Client(.{ .statements = &.{ AddJob, TakeJob, trompa.Notify }, .connections = 2, .requests = 8, .listener = true });
 ```
 
-Send the notification in the same batch as the change. The two then commit together, so whoever hears it finds the
+Send the notification in the same batch as the change. The two then commit together, so whoever receives it finds the
 row:
 
 ```zig

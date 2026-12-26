@@ -1,4 +1,4 @@
-//! What a program hears of the channels that it listens to (docs/design.md §4, "LISTEN and NOTIFY").
+//! What a program learns of the channels that it listens to (docs/design.md §4, "LISTEN and NOTIFY").
 const std = @import("std");
 const testing = std.testing;
 const pool_module = @import("pool");
@@ -24,20 +24,20 @@ fn start(bench: *Bench, config: *const pool_module.Config) !Handle {
     try bench.start(config);
     const handle = try listen(bench, 0);
     try bench.run_for(0);
-    try bench.record.expect_news(&.{.{ .handle = handle }});
+    try bench.record.expect_listen_events(&.{.{ .handle = handle }});
     return handle;
 }
 
-/// The program stops it, and hears that alone.
+/// The program stops it, and learns that alone.
 fn expect_stops(bench: *Bench, handle: Handle) !void {
     try testing.expect(bench.pool.cancel(handle, bench.network.now_ns));
     try bench.run_for(0);
-    try bench.record.expect_news(&.{});
+    try bench.record.expect_listen_events(&.{});
     try bench.expect_finals(&.{.{ .handle = handle, .cause = .canceled, .outcome = .not_committed }});
     try testing.expect(!bench.pool.cancel(handle, bench.network.now_ns));
 }
 
-test "a program hears its channels, and no other one" {
+test "a program receives its channels, and no other one" {
     var bench: Bench = undefined;
     try bench.init(&fixtures.config);
     const first = try listen(&bench, 0);
@@ -45,17 +45,17 @@ test "a program hears its channels, and no other one" {
     try testing.expect(!bench.pool.status().is_listener_ready);
     try bench.run_for(0);
     try testing.expect(bench.pool.status().is_listener_ready);
-    try bench.record.expect_news(&.{ .{ .handle = first }, .{ .handle = second } });
+    try bench.record.expect_listen_events(&.{ .{ .handle = first }, .{ .handle = second } });
     try testing.expect(bench.pool.more(first));
     for ([_]usize{ 1, 2, 0 }) |channel| notify(&bench, channel);
     try bench.run_for(0);
-    try bench.record.expect_news(&.{ .{ .handle = second, .notice = 0 }, .{ .handle = first, .notice = 2 } });
+    try bench.record.expect_listen_events(&.{ .{ .handle = second, .notice = 0 }, .{ .handle = first, .notice = 2 } });
     try testing.expectEqual(0, bench.record.finals_count);
     try bench.finish(0);
     try bench.expect_finals(&.{ .{ .handle = first, .cause = .closed, .outcome = .not_committed }, .{ .handle = second, .cause = .closed, .outcome = .not_committed } });
 }
 
-test "the pool says that it hears once its session has started" {
+test "the pool says that it receives once its session has started" {
     var bench: Bench = undefined;
     try bench.init(&fixtures.config);
     bench.network.is_quiet = false;
@@ -71,14 +71,14 @@ test "the pool says that it hears once its session has started" {
 test "each other request goes on while the pool listens" {
     var bench: Bench = undefined;
     const handle = try start(&bench, &fixtures.config);
-    // A session of the program's own requests can listen too, and nobody hears it.
+    // A session of the program's own requests can listen too, and nobody receives it.
     const script = try bench.pool.submit_script("LISTEN \"" ++ fixtures.channels[0] ++ "\"", &bench.within(second_ns), bench.network.now_ns);
     try bench.run_for(0);
     try bench.expect_finals(&.{.{ .handle = script, .outcome = .committed }});
     const write = try bench.submit(fixtures.Insert, .{ .id = 1 }, second_ns);
     notify(&bench, 0);
     try bench.run_for(0);
-    try bench.record.expect_news(&.{.{ .handle = handle, .notice = 0 }});
+    try bench.record.expect_listen_events(&.{.{ .handle = handle, .notice = 0 }});
     try bench.expect_finals(&.{.{ .handle = write, .outcome = .committed }});
     try testing.expectEqual(1, bench.pool.status().idle);
     try bench.finish(0);
@@ -93,23 +93,23 @@ test "the server waits while the program does not take a notification" {
     try testing.expectEqualStrings(fixtures.payloads[0], event.kind.notification.payload);
     try testing.expect(bench.pool.internal.connections[listener].stash != null);
     try bench.run_for(0);
-    try bench.record.expect_news(&.{ .{ .handle = handle, .notice = 1 }, .{ .handle = handle, .notice = 2 } });
+    try bench.record.expect_listen_events(&.{ .{ .handle = handle, .notice = 1 }, .{ .handle = handle, .notice = 2 } });
     try bench.finish(0);
 }
 
-test "a new session listens again, and the program hears so" {
+test "a new session listens again, and the program learns it" {
     var bench: Bench = undefined;
     const first = try start(&bench, &fixtures.config);
     const second = try listen(&bench, 1);
     try bench.run_for(0);
-    try bench.record.expect_news(&.{.{ .handle = second }});
+    try bench.record.expect_listen_events(&.{.{ .handle = second }});
     bench.network.crash();
     notify(&bench, 0);
     try bench.run_for(second_ns);
-    try bench.record.expect_news(&.{ .{ .handle = first }, .{ .handle = second } });
+    try bench.record.expect_listen_events(&.{ .{ .handle = first }, .{ .handle = second } });
     notify(&bench, 0);
     try bench.run_for(0);
-    try bench.record.expect_news(&.{.{ .handle = first, .notice = 1 }});
+    try bench.record.expect_listen_events(&.{.{ .handle = first, .notice = 1 }});
     try bench.finish(0);
 }
 
@@ -118,14 +118,14 @@ test "a session that says nothing more is lost, and the next one listens" {
     const handle = try start(&bench, &fixtures.config);
     bench.network.sockets[listener].is_silent = true;
     try bench.run_for(fixtures.config.idle_probe_ns - 1);
-    try bench.record.expect_news(&.{});
+    try bench.record.expect_listen_events(&.{});
     try bench.run_for(fixtures.config.probe_wait_ns + second_ns);
-    try bench.record.expect_news(&.{.{ .handle = handle }});
+    try bench.record.expect_listen_events(&.{.{ .handle = handle }});
     // The LISTEN itself gets no answer.
     bench.network.sockets[listener].is_silent = true;
     const other = try listen(&bench, 1);
     try bench.run_for(fixtures.config.probe_wait_ns + second_ns);
-    try bench.record.expect_news(&.{ .{ .handle = handle }, .{ .handle = other } });
+    try bench.record.expect_listen_events(&.{ .{ .handle = handle }, .{ .handle = other } });
     try bench.finish(0);
 }
 
@@ -135,7 +135,7 @@ test "the session that listens has no age" {
     try testing.expectEqual(2, bench.sessions_started());
     try bench.run_for(2 * fixtures.config.connection_age_ns);
     try testing.expect(bench.sessions_started() > 2);
-    try bench.record.expect_news(&.{});
+    try bench.record.expect_listen_events(&.{});
     try bench.finish(0);
 }
 
@@ -144,16 +144,16 @@ test "a program stops one channel, and can listen to it again" {
     const first = try start(&bench, &fixtures.config);
     const second = try listen(&bench, 1);
     try bench.run_for(0);
-    try bench.record.expect_news(&.{.{ .handle = second }});
+    try bench.record.expect_listen_events(&.{.{ .handle = second }});
     try expect_stops(&bench, first);
     for ([_]usize{ 0, 1 }) |channel| notify(&bench, channel);
     try bench.run_for(0);
-    try bench.record.expect_news(&.{.{ .handle = second, .notice = 1 }});
+    try bench.record.expect_listen_events(&.{.{ .handle = second, .notice = 1 }});
     const again = try listen(&bench, 0);
     try bench.run_for(0);
     notify(&bench, 0);
     try bench.run_for(0);
-    try bench.record.expect_news(&.{ .{ .handle = again }, .{ .handle = again, .notice = 2 } });
+    try bench.record.expect_listen_events(&.{ .{ .handle = again }, .{ .handle = again, .notice = 2 } });
     try testing.expect(bench.pool.cancel(again, bench.network.now_ns));
     try bench.run_untaken(0);
     try testing.expectEqual(again, bench.pool.take().?.handle);
@@ -161,7 +161,7 @@ test "a program stops one channel, and can listen to it again" {
     try bench.finish(0);
 }
 
-test "a program stops a channel before it hears it" {
+test "a program stops a channel before it receives it" {
     var bench: Bench = undefined;
     try bench.init(&fixtures.config);
     try expect_stops(&bench, try listen(&bench, 0));
@@ -175,7 +175,7 @@ test "a program stops a channel before it hears it" {
     try expect_stops(&bench, untaken);
     const last = try listen(&bench, 0);
     try bench.run_for(0);
-    try bench.record.expect_news(&.{.{ .handle = last }});
+    try bench.record.expect_listen_events(&.{.{ .handle = last }});
     notify(&bench, 0);
     try bench.run_untaken(0);
     try expect_stops(&bench, last);
@@ -200,7 +200,7 @@ test "a channel that waits for its UNLISTEN ends when the session is lost" {
     try bench.expect_finals(&.{.{ .handle = first, .cause = .canceled, .outcome = .not_committed }});
     bench.network.hosts[0].kind = .up;
     try bench.run_for(second_ns);
-    try bench.record.expect_news(&.{.{ .handle = second }});
+    try bench.record.expect_listen_events(&.{.{ .handle = second }});
     try bench.finish(0);
 }
 
@@ -217,7 +217,7 @@ test "a channel that the program stopped ends when the session is lost" {
         if (is_crash) bench.network.crash();
         try bench.run_for(fixtures.config.probe_wait_ns);
         try bench.expect_finals(&.{.{ .handle = handle, .cause = .canceled, .outcome = .not_committed }});
-        try bench.record.expect_news(&.{});
+        try bench.record.expect_listen_events(&.{});
         try bench.finish(0);
     }
 }
@@ -231,7 +231,7 @@ test "a channel that no session can have is refused" {
     try testing.expectError(error.AlreadyListening, listen(&bench, 0));
     const longest = try bench.pool.listen("\"" ** 63, &.{}, bench.network.now_ns);
     try bench.run_for(0);
-    try bench.record.expect_news(&.{.{ .handle = longest }});
+    try bench.record.expect_listen_events(&.{.{ .handle = longest }});
     for (0..fixtures.listening.requests) |_| {
         _ = bench.submit(fixtures.InsertSlow, .{ .id = 1 }, second_ns) catch break;
     }
@@ -242,7 +242,7 @@ test "a channel that no session can have is refused" {
     try bench.finish(0);
 }
 
-test "a standby refuses a LISTEN, and the program hears why" {
+test "a standby refuses a LISTEN, and the program learns why" {
     var bench: Bench = undefined;
     var config = fixtures.config;
     config.require = .any;
@@ -266,6 +266,6 @@ test "a primary that became a standby is lost, and the next session listens" {
     bench.network.sessions[session].server.options.is_standby = true;
     const second = try listen(&bench, 1);
     try bench.run_for(second_ns);
-    try bench.record.expect_news(&.{ .{ .handle = second }, .{ .handle = first } });
+    try bench.record.expect_listen_events(&.{ .{ .handle = second }, .{ .handle = first } });
     try bench.finish(0);
 }

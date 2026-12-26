@@ -7,7 +7,7 @@ const limits = @import("limits.zig");
 const Program = @import("random_program.zig").Program;
 pub const Trusted = @import("trusted.zig").Trusted;
 
-/// Fails when a program hears something false, or when it waits for ever. It must also hear the same when each turn of the
+/// Fails when a program learns something false, or when it waits for ever. It must also learn the same when each turn of the
 /// pool looks at each connection. If not, the pool did not see that a connection changed.
 pub fn run_seed(seed: u64, trusted: *Trusted) !void {
     errdefer std.debug.print("the seed is {d}\n", .{seed});
@@ -43,7 +43,7 @@ fn run_program(seed: u64, is_thorough: bool, trusted: *Trusted) !u64 {
 const seeds: u64 = 1_000;
 const repeated_seeds: u64 = 20;
 
-test "no program hears something false, and each request ends" {
+test "no program learns something false, and each request ends" {
     var trusted: Trusted = undefined;
     try trusted.load(.good);
     for (0..seeds) |seed| try run_seed(seed, &trusted);

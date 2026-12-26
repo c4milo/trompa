@@ -20,7 +20,7 @@ fn at(monotonic_ns: u64) trompa.Now {
     return .{ .monotonic_ns = monotonic_ns, .unix_seconds = 0 };
 }
 
-test "an operation waits in the driver while the loop has no room" {
+test "an operation waits in the driver while the loop has no space" {
     try require_backend();
     var loop: rotor.Loop = undefined;
     try loop.init(&loop_memory, &loop_options);

@@ -10,7 +10,7 @@ most.
 
 ## What to expect
 
-One maintainer runs this project. You get an answer within 7 days. Within 30 days you hear whether the report is
+One maintainer runs this project. You get an answer within 7 days. Within 30 days you learn whether the report is
 confirmed, is not a vulnerability, or needs more information. The date of a fix follows from that. Advisories credit
 the reporter, unless you decline.
 

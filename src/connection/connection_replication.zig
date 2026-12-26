@@ -118,6 +118,6 @@ pub fn note_warning(self: *Connection, replication: *Replication, report: *const
 pub fn write_last_status(self: *const Connection, replication: *Replication, writer: *core.Writer) core.Writer.Error!void {
     // A command waits only for bytes before it, and those keep the last words away.
     assert(replication.due.command == .none);
-    replication.tell(false);
+    replication.request_status(false);
     try replication.write_due(writer, self.clock_us);
 }

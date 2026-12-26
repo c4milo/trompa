@@ -52,7 +52,7 @@ const lint_rule_files = [_][]const u8{
     ".github/pull_request_template.md",
 } ++ source_files;
 
-/// Each tool whose own tests `zig build test` runs, so a rule cannot lose its test in silence.
+/// Each tool whose own tests `zig build test` runs, so a rule cannot lose its test silently.
 const tool_test_roots = [_][]const u8{
     "tools/lint/main.zig",
     "tools/cognitive_complexity.zig",

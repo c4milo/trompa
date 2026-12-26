@@ -56,7 +56,7 @@ test "a connection that closed starts again while its cancel still waits" {
     try testing.expect(bench.pool.internal.connections[1].phase == .open);
     // The end of the cancel changes nothing for the new session.
     try bench.run_for(2 * second_ns);
-    try testing.expect(bench.sessions_started() == 3 and bench.network.goodbyes == 0);
+    try testing.expect(bench.sessions_started() == 3 and bench.network.terminate_count == 0);
     try bench.finish(0);
 }
 
@@ -75,7 +75,7 @@ test "a connection whose cancel can still act runs nothing more" {
     try bench.expect_finals(&.{ .{ .handle = handle, .outcome = .committed }, .{ .handle = behind, .outcome = .committed } });
     // The first session, the one with the cancel, and the one that ran the next request.
     try testing.expectEqual(3, bench.sessions_started());
-    try testing.expectEqual(1, bench.network.goodbyes);
+    try testing.expectEqual(1, bench.network.terminate_count);
     try bench.finish(0);
 }
 
@@ -107,7 +107,7 @@ test "an old connection leaves in time when the socket takes no bytes" {
     for (0..constants.many) |_| {
         if (bench.sessions_started() > 1) break;
         _ = try bench.network.step(began_ns + 2 * config.connection_age_ns);
-        // The time to say goodbye starts with the goodbye.
+        // The time to close starts with the Terminate.
         if (socket.send != null) try testing.expectEqual(.closing, bench.pool.internal.connections[0].phase);
     }
     try testing.expect(bench.network.now_ns - began_ns <= config.connection_age_ns + 2 * second_ns);
@@ -172,7 +172,7 @@ test "a pool closes in time when the socket takes no bytes" {
     // The server cannot run a statement that it only prepares.
     try bench.expect_finals(&.{.{ .handle = handle, .cause = .closed, .outcome = .not_committed }});
     try testing.expect(bench.pool.closed());
-    // An idle connection says goodbye, and does not wait for ever.
+    // An idle connection sends Terminate, and does not wait for ever.
     try bench.start(&fixtures.config);
     socket.is_silent = true;
     socket.is_full = true;

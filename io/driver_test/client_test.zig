@@ -168,7 +168,7 @@ test "a load and a COPY take the options of the program" {
     try program.deinit(clients);
 }
 
-test "a client hears a channel, and again after it lost the server" {
+test "a client receives a channel, and again after it lost the server" {
     try program.init();
     try client.init(program.client_options());
     const clients = .{&client};

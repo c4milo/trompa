@@ -29,7 +29,7 @@ pub const RequestSlot = struct {
         open,
         /// The program asked for the end of the transaction, and no connection has the request for it.
         ending,
-        /// The program hears its channel.
+        /// The program receives its channel.
         listening,
         /// It is the replication of the pool, with a session or without one.
         replicating,

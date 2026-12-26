@@ -331,7 +331,7 @@ test "a URL names a certificate and its key, or none of them" {
     try testing.expect(url.config(&.{}).auth == .certificate);
     const with_password = try ConnectionUrl.parse("postgres://app:a@db.test?sslcert=a&sslkey=b", &buffer);
     try testing.expect(with_password.config(&.{}).auth == .scram);
-    // A program that does not read the files hears of it, also when it has a password.
+    // A program that does not read the files learns of it, also when it has a password.
     for ([_]*const ConnectionUrl{ &url, &with_password }) |known| {
         try testing.expectError(error.MissingClientCertificate, known.config(&.{}).check());
     }

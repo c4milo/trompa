@@ -204,7 +204,7 @@ pub fn proof_each_value_of_a_row_reads_again() void {
     sapo.assert(columns.reader.rest().len == 0, "the values are the whole body");
 }
 
-/// The bytes of a column after its name, and room for a name of three bytes with its end.
+/// The bytes of a column after its name, and space for a name of three bytes with its end.
 const column_bytes = 18 + 4;
 
 pub const proof_a_column_of_a_description_reads_again_options: sapo.Options = .{ .unwind = column_bytes + 1 };
@@ -379,7 +379,7 @@ pub fn proof_a_message_counts_its_length() void {
     sapo.assume(writer.index <= buffer.len);
     const start = writer.index;
     const message = wire.client.Open.begin(&writer, .query) catch {
-        return sapo.assert(writer.index == start, "a message with no room writes nothing");
+        return sapo.assert(writer.index == start, "a message with no space writes nothing");
     };
     const body_bytes = sapo.any(usize);
     _ = writer.reserve(body_bytes) catch {

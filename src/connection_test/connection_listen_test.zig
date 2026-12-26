@@ -31,12 +31,12 @@ const scenario: Scenario = .{
     },
     .expected = &.{},
 };
-const heard: usize = 3;
+const received_count: usize = 3;
 
-test "a session hears each NOTIFY that commits while it listens" {
+test "a session receives each NOTIFY that commits while it listens" {
     var link: Link = undefined;
     try link.run(&scenario, &.{ .hears_notifications = true });
-    try testing.expectEqual(heard, link.notifications);
+    try testing.expectEqual(received_count, link.notifications);
     try testing.expectEqual(scenario.requests.len, link.ended);
     for (link.results[0..link.ended]) |*result| try testing.expectEqual(null, result.cause);
     try link.run(&scenario, &.{});
@@ -57,11 +57,11 @@ test "a stream with notifications is cut and ended at each byte" {
         ended.to_client.end_at = at;
         try link.run(&scenario, &ended);
         try link.check_claims();
-        try testing.expect(link.notifications <= heard);
+        try testing.expect(link.notifications <= received_count);
     }
 }
 
-test "a connection that runs nothing hears another session at once" {
+test "a connection that runs nothing receives from another session at once" {
     const only: Scenario = .{ .name = "a session that listens", .requests = &.{listen}, .expected = &.{} };
     var link: Link = undefined;
     try link.run_requests(&only, &.{ .hears_notifications = true });
@@ -79,7 +79,7 @@ test "a connection that runs nothing hears another session at once" {
     }
 }
 
-test "a session hears nothing before it starts" {
+test "a session learns nothing before it starts" {
     const only: Scenario = .{ .name = "a server that notifies between its messages", .requests = &.{listen}, .expected = &.{} };
     const notification = &fixtures.notification;
     var buffer: [limits.output_bytes_max]u8 = undefined;

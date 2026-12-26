@@ -77,7 +77,7 @@ pub fn free_handshake(state: *State, slot: *ConnectionSlot) void {
     client_identity.release(state, slot);
 }
 
-/// Whether the slot is the one connection that hears notifications.
+/// Whether the slot is the one connection that receives notifications.
 fn is_listener(state: *const State, slot: *const ConnectionSlot) bool {
     const index = state.memory.listener orelse return false;
     return slot == state.connections.get(index);
@@ -309,7 +309,7 @@ pub fn on_closed(state: *State, index: u8, closed: *const connection.Closed) voi
     slot.has_session = false;
     slot.stop_at_ns = never;
     slot.own = .none;
-    slot.owes_rollback = false;
+    slot.needs_rollback = false;
     slot.is_cancel_over = !slot.connection.has_asked or (closed.cause == .ended and !slot.has_failed);
     assert(slot.cancel != .wanted);
     // A cancel names one session, so it can not hit the next one. This slot does not wait for it.

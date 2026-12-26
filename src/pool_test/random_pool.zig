@@ -203,7 +203,7 @@ pub const RandomPool = union(enum) {
     }
 };
 
-/// The same pool, but each turn looks at each connection. What a program hears must not depend on that.
+/// The same pool, but each turn looks at each connection. What a program receives must not depend on that.
 pub const ThoroughPool = struct {
     pool: *RandomPool,
 

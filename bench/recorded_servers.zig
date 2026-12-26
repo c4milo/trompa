@@ -61,7 +61,7 @@ pub const Servers = struct {
         if (self.mode != .replay) self.sessions[connection].receive(bytes, now_ns) catch unreachable;
     }
 
-    /// What the server of a connection sends next, `room` bytes at most, or null.
+    /// What the server of a connection sends next, `space` bytes at most, or null.
     pub fn next_bytes(self: *Servers, connection: usize, size: usize) ?[]const u8 {
         if (self.mode == .replay) return self.next_recorded(connection);
         const session = &self.sessions[connection];

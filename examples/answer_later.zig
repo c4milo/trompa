@@ -53,7 +53,7 @@ fn on_request(call: *Call, user_id: trompa.Uuid) void {
         .token = call.token(),
         .timeout = .fromSeconds(2),
     }) catch {
-        // Every request slot is in use: the caller hears so at once, and nothing queues.
+        // Every request slot is in use: the caller learns it at once, and nothing queues.
         return respond(call, 503, "");
     };
 }

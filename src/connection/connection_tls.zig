@@ -79,13 +79,13 @@ pub fn open_record(self: *Connection) bool {
     return opened.taken > 0;
 }
 
-/// Ends the session, and gives what the server should still hear. Nothing can follow bytes that the socket
+/// Ends the session, and gives what the server should still receive. Nothing can follow bytes that the socket
 /// has not taken: a part of them may be on its way, and the rest of a request must not reach the server.
-pub fn end(self: *Connection, says_terminate: bool) []const u8 {
+pub fn end(self: *Connection, sends_terminate: bool) []const u8 {
     self.output.drop_waiting();
     const is_clear = self.output.is_empty();
     if (self.close_cause == .tls) self.tls_failure = self.session.?.failure();
-    if (is_clear and says_terminate) write_terminate(self);
+    if (is_clear and sends_terminate) write_terminate(self);
     const last = if (self.session) |session| session.end() else "";
     if (!is_clear) return "";
     const space = self.output.record_space();

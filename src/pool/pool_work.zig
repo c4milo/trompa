@@ -39,13 +39,13 @@ pub fn dispatch(state: *State) void {
 fn serve(state: *State, index: u8) void {
     if (!state.connections.get(index).can_work()) return;
     const slot = state.connections.change(index);
-    if (slot.owes_rollback or slot.transaction != null or slot.own != .none or state.is_listener(index)) return serve_other(state, index, slot);
+    if (slot.needs_rollback or slot.transaction != null or slot.own != .none or state.is_listener(index)) return serve_other(state, index, slot);
     if (slot.is_unused()) give_work(state, index, slot);
 }
 
-/// A connection that has a transaction or a request of the pool, or that hears notifications.
+/// A connection that has a transaction or a request of the pool, or that receives notifications.
 noinline fn serve_other(state: *State, index: u8, slot: *ConnectionSlot) void {
-    if (slot.owes_rollback) {
+    if (slot.needs_rollback) {
         if (slot.connection.is_idle()) submit_own(state, slot, .rollback, &rollback, state.config.cancel_wait_ns);
     } else if (slot.transaction) |owner| {
         serve_transaction(state, index, slot, owner);
@@ -328,7 +328,7 @@ noinline fn end_other(state: *State, index: u8, slot: *ConnectionSlot, ended: *c
     switch (own) {
         .none => unreachable,
         .probe => {},
-        .rollback => slot.owes_rollback = false,
+        .rollback => slot.needs_rollback = false,
         .command => listen.on_ended(state, slot, ended),
         // It has no end but that of its session.
         .replication => unreachable,
@@ -346,7 +346,7 @@ fn end_running(state: *State, index: u8, slot: *ConnectionSlot, ended: *const co
     slot.running_count = 0;
     retire_standby(state, slot, ended);
     if (slot.is_behind and position.ask_primary(state, slot, request, ended)) return;
-    hear_end(state, slot, &state.memory.requests[request], ended);
+    report_end(state, slot, &state.memory.requests[request], ended);
     give_last(state, index, slot, request, ended);
 }
 
@@ -359,7 +359,7 @@ noinline fn end_statements(state: *State, index: u8, slot: *ConnectionSlot, ende
     slot.running_count = 0;
     slot.ended_count = 0;
     retire_standby(state, slot, ended);
-    if (failed < running.len) hear_end(state, slot, &state.memory.requests[running[failed]], ended);
+    if (failed < running.len) report_end(state, slot, &state.memory.requests[running[failed]], ended);
     const others = if (ended.cause != null) nested.retry_end(state, slot, running) else running;
     if (failed < others.len) give_last(state, index, slot, others[failed], ended);
     // A COPY of a transaction is no bundle, but the statements behind it end with it too.
@@ -392,17 +392,17 @@ fn end_transaction(state: *State, index: u8, slot: *ConnectionSlot, ended: *cons
     end_whole(state, index, slot, owner, ended);
 }
 
-/// The end of a transaction, or of one inside another one. When the program abandoned it, nobody hears the end.
+/// The end of a transaction, or of one inside another one. When the program abandoned it, nobody learns the end.
 pub fn end_whole(state: *State, index: u8, slot: *ConnectionSlot, request: Index, ended: *const connection_module.Ended) void {
     const transaction = &state.memory.requests[request];
-    hear_end(state, slot, transaction, ended);
+    report_end(state, slot, transaction, ended);
     if (!transaction.transaction.is_silent) return give_last(state, index, slot, request, ended);
     transaction.phase = .ended;
     state.free(request);
 }
 
 /// The end is an answer of the server, unless the connection made it because it closed.
-fn hear_end(state: *State, slot: *const ConnectionSlot, request: *RequestSlot, ended: *const connection_module.Ended) void {
+fn report_end(state: *State, slot: *const ConnectionSlot, request: *RequestSlot, ended: *const connection_module.Ended) void {
     if (!slot.connection.is_closing() or ended.server != null) pool_log.on_answer(state, request);
 }
 

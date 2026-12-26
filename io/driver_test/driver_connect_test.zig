@@ -11,14 +11,14 @@ const testing = std.testing;
 /// It is large, and one test runs at a time.
 threadlocal var program: Program = undefined;
 
-test "a request over TLS gets its rows, and the pool says goodbye when it closes" {
+test "a request over TLS gets its rows, and the pool sends Terminate when it closes" {
     try program.init(.{ .is_secure = true });
     try program.expect_items(try program.submit(fixtures.Select, .{}));
     try program.wait_for_connections(3);
-    try program.close_with_goodbyes(3);
+    try program.close_with_terminates(3);
     try program.deinit();
     try testing.expectEqual(3, program.server.connections);
-    try testing.expectEqual(3, program.server.goodbyes);
+    try testing.expectEqual(3, program.server.terminate_count);
     try testing.expectEqual(0, program.name_server.questions);
 }
 
@@ -51,7 +51,7 @@ test "a server with a Unix socket takes the connections, and checks the password
     try program.init(.{ .socket_directory = path, .is_secure = true });
     try program.expect_items(try program.submit(fixtures.Select, .{}));
     try program.wait_for_connections(3);
-    try program.close_with_goodbyes(3);
+    try program.close_with_terminates(3);
     try program.deinit();
     try testing.expectEqual(3, program.server.connections);
 }

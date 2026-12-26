@@ -1,4 +1,4 @@
-//! Writes the fields of a message into a buffer that the caller owns. Each write checks the room
+//! Writes the fields of a message into a buffer that the caller owns. Each write checks the space
 //! first. A write that fails writes nothing.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -13,7 +13,7 @@ pub const Writer = struct {
     buffer: []u8,
     index: usize = 0,
 
-    /// The buffer has no room for the field.
+    /// The buffer has no space for the field.
     pub const Error = error{NoSpaceLeft};
     /// The same, or the text holds a zero byte. The protocol ends a string with one, so the server
     /// would read the rest of the text as the next field.
@@ -136,7 +136,7 @@ test "a writer writes a floating-point number of each size" {
     try testing.expectEqualStrings("\x3e\x00" ++ "\xbf\x80\x00\x00" ++ "\x3f\xf8\x00\x00\x00\x00\x00\x00", writer.written());
 }
 
-test "a write with no room fails and writes nothing" {
+test "a write with no space fails and writes nothing" {
     var buffer: [3]u8 = .{ 7, 7, 7 };
     var writer = Writer.init(&buffer);
     try testing.expectError(error.NoSpaceLeft, writer.int(u32, 1));
@@ -155,7 +155,7 @@ test "a text with a zero byte is refused" {
     try testing.expectEqual(@as(usize, 0), writer.written().len);
 }
 
-test "a value has its length before it, and one with no room writes nothing" {
+test "a value has its length before it, and one with no space writes nothing" {
     const expected = "\x00\x00\x00\x02ab\xff\xff\xff\xff";
     var buffer: [expected.len]u8 = undefined;
     var writer = Writer.init(&buffer);

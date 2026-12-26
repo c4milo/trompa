@@ -72,12 +72,12 @@ pub const Link = struct {
         if (options.takes_any_table) self.program.described = .{};
     }
 
-    /// Runs sessions until the program has each transaction, and the server hears it. Stops when the replication ends.
+    /// Runs sessions until the program has each transaction, and the server receives it. Stops when the replication ends.
     pub fn run(self: *Link) !void {
         for (0..self.options.early) |_| self.commit_next();
         for (0..limits.sessions_max) |_| {
             try self.start_session();
-            if (try self.run_session()) return self.say_goodbye();
+            if (try self.run_session()) return self.send_terminate();
             self.server.end_session();
             if (self.replication.refusal != null) return;
             if (self.sessions == 1) if (self.options.between) |change| change(&self.database.log);
@@ -207,11 +207,11 @@ pub const Link = struct {
 
     /// Whether the program has each transaction, and the server knows that it can drop its whole log.
     fn has_all(self: *const Link) bool {
-        const is_told = self.database.log.slot.?.confirmed == self.database.log.end;
-        return self.program.stored_count == fixtures.transactions.len and (is_told or !self.options.confirms);
+        const is_reported = self.database.log.slot.?.confirmed == self.database.log.end;
+        return self.program.stored_count == fixtures.transactions.len and (is_reported or !self.options.confirms);
     }
 
-    pub fn say_goodbye(self: *Link) !void {
+    pub fn send_terminate(self: *Link) !void {
         self.connection.close(.closed);
         try testing.expectEqual(.closed, (self.connection.next() orelse return error.Stuck).closed.cause);
         const bytes = self.connection.send_buffer();

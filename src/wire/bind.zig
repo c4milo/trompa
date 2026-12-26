@@ -122,7 +122,7 @@ test "a bind of parameters that are in their form on the wire is the same, or it
     }
 }
 
-test "a bind with no room writes nothing" {
+test "a bind with no space writes nothing" {
     var buffer: [written_bind.len]u8 = undefined;
     for (0..written_bind.len) |size| {
         var writer = Writer.init(buffer[0..size]);

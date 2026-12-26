@@ -80,7 +80,7 @@ test "the time of the end of an inner transaction is over, so it is undone and t
     }
 }
 
-test "a program cancels the end of an inner transaction that the server never heard of" {
+test "a program cancels the end of an inner transaction that the server never learned of" {
     var bench: Bench = undefined;
     try bench.start(&fixtures.config);
     const outer = try bench.begin(minute_ns);
@@ -253,7 +253,7 @@ test "a cancel that can still act ends the outer transaction too" {
         .{ .handle = behind, .cause = .connection, .outcome = .not_committed },
         .{ .handle = end, .cause = .connection, .outcome = .not_committed },
     });
-    try testing.expectEqual(1, bench.network.goodbyes);
+    try testing.expectEqual(1, bench.network.terminate_count);
     try bench.expect_committed(&.{0});
     try bench.finish(0);
 }

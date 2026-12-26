@@ -71,7 +71,7 @@ pub const Credential = struct {
         return self.is_usable and now_ns < self.valid_until_ns;
     }
 
-    /// A connection waits for the credential. The program hears of it once.
+    /// A connection waits for the credential. The program learns of it once.
     pub fn want(self: *Credential) void {
         assert(self.can_ask);
         if (self.ask == .none) self.ask = .due;

@@ -52,7 +52,7 @@ test "a connection ends at its age, and not while it works" {
     try bench.run_for(fixtures.slow_ns);
     try bench.expect_finals(&.{.{ .handle = handle, .outcome = .committed }});
     try testing.expectEqual(2, bench.sessions_started());
-    try testing.expectEqual(1, bench.network.goodbyes);
+    try testing.expectEqual(1, bench.network.terminate_count);
     try bench.finish(0);
 }
 
@@ -241,14 +241,14 @@ test "after a failure one connection tries at a time" {
     try bench.finish(0);
 }
 
-test "each session says goodbye before its socket closes" {
+test "each session sends Terminate before its socket closes" {
     for (0..constants.few * constants.few) |seed| {
         var bench: pool_bench.Bench(fixtures.random) = undefined;
         try bench.start(&fixtures.config);
         bench.network.draw = .init(seed);
         bench.network.faults.is_random = true;
         try bench.finish(0);
-        try testing.expectEqual(fixtures.random.connections + 1, bench.network.goodbyes);
+        try testing.expectEqual(fixtures.random.connections + 1, bench.network.terminate_count);
     }
 }
 
@@ -384,7 +384,7 @@ test "a cancel that never asked leaves the connection to the next request" {
     try bench.expect_finals(&.{.{ .handle = handle, .outcome = .committed }});
     try testing.expectEqual(3, bench.pool.status().idle);
     try testing.expectEqual(4, bench.sessions_started());
-    try testing.expectEqual(0, bench.network.goodbyes);
+    try testing.expectEqual(0, bench.network.terminate_count);
     try bench.finish(0);
 }
 

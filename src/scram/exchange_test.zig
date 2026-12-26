@@ -129,7 +129,7 @@ test "the login is bound when both sides can, and says so when the server does n
     }
 }
 
-test "the longest message of the client has room" {
+test "the longest message of the client has space" {
     var cache: KeyCache = .{};
     var options = options_of(over_tls, &cache);
     options.iterations_min = 1;

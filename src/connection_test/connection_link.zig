@@ -50,7 +50,7 @@ pub const Options = struct {
     spoils_before: ?usize = null,
     /// Null for what each kind of session needs.
     output_bytes: ?usize = null,
-    /// Whether the connection hears that its bytes are out only after the server has answered them.
+    /// Whether the connection learns that its bytes are out only after the server has answered them.
     is_sent_late: bool = false,
     /// Whether the stream stays open after the server has ended its session.
     is_held_open: bool = false,
@@ -129,7 +129,7 @@ pub const Link = struct {
     /// come to its end.
     pub fn run(self: *Link, scenario: *const Scenario, options: *const Options) !void {
         try self.run_requests(scenario, options);
-        try self.say_goodbye();
+        try self.send_terminate();
         self.end_server();
     }
 
@@ -408,9 +408,9 @@ pub const Link = struct {
         return true;
     }
 
-    /// The program closes the connection, unless it closed by itself. The server hears that when the stream still
+    /// The program closes the connection, unless it closed by itself. The server learns that when the stream still
     /// goes there.
-    fn say_goodbye(self: *Link) !void {
+    fn send_terminate(self: *Link) !void {
         if (self.closed == null) {
             self.connection.close(.closed);
             const event = self.connection.next() orelse return error.Stuck;

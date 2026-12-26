@@ -85,7 +85,7 @@ pub const Server = struct {
     stream: server_replication.Stream = .{},
     statement_timeout_ns: ?u64 = null,
     is_client_gone: bool = false,
-    /// Whether the client has not heard that the standby became a primary.
+    /// Whether the client has not received that the standby became a primary.
     is_promotion_due: bool = false,
     /// Whether the client said that it goes.
     has_terminate: bool = false,
@@ -124,7 +124,7 @@ pub const Server = struct {
     pub fn deadline(self: *const Server) ?u64 {
         if (self.work.wait) |*wait| return wait.until_ns;
         if (self.stream.new_slot != null) return self.database.log.slot_ready_ns;
-        return if (server_listen.has_news(self) or server_replication.has_news(self)) 0 else null;
+        return if (server_listen.has_pending(self) or server_replication.has_pending(self)) 0 else null;
     }
 
     /// Another connection asked to cancel what this session runs. A session that runs nothing drops it.
@@ -179,7 +179,7 @@ pub const Server = struct {
         const len = client_message.whole_len(input, tag_bytes) catch return self.violate("a length is too short");
         const message = input[0 .. len orelse {
             if (self.is_client_gone) self.end_session();
-            return server_listen.tell_at_once(self) or server_replication.go_on(self, now_ns);
+            return server_listen.send_at_once(self) or server_replication.go_on(self, now_ns);
         }];
         if (self.phase != .copying) self.work.request = .extended;
         self.handle(message, now_ns);
@@ -383,7 +383,7 @@ pub const Server = struct {
             self.is_promotion_due = false;
             self.send(server_message.parameter_status, .{ "in_hot_standby", "off" });
         }
-        if (self.work.status() == .idle) server_listen.tell(self);
+        if (self.work.status() == .idle) server_listen.send_notifications(self);
         self.send(server_message.ready_for_query, .{self.work.status()});
     }
 

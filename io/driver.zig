@@ -44,8 +44,8 @@ pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
         /// For trompa alone.
         internal: Internal,
 
-        /// The most operations that the driver has in the loop. `Loop.Options.operations` has room for them, and
-        /// for those of the resolver and of the program. In a loop with less room, an operation waits.
+        /// The most operations that the driver has in the loop. `Loop.Options.operations` has space for them, and
+        /// for those of the resolver and of the program. In a loop with less space, an operation waits.
         pub const loop_operations: u32 = Pool.operations_max;
 
         const Internal = struct {
@@ -84,7 +84,7 @@ pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
         }
 
         /// The resolver runs on the same loop, and it serves this driver alone. The program still starts and ends
-        /// it. It needs room for two questions for each connection.
+        /// it. It needs space for two questions for each connection.
         pub fn init_with_resolver(self: *Self, pool: *Pool, loop: driver_reactor.InitLoop(options.reactor), resolver: *Resolver) Started {
             comptime if (Resolver == void) @compileError("trompa: `DriverOptions.Resolver` names the type of the resolver");
             return start_alone(self, pool, loop, resolver);
@@ -369,7 +369,7 @@ fn submit(self: anytype, operation: rotor.Operation) void {
     self.waiting_count += 1;
 }
 
-/// Gives the loop what waits. It takes fewer when it has no room, and the rest goes with a later `drive`.
+/// Gives the loop what waits. It takes fewer when it has no space, and the rest goes with a later `drive`.
 fn submit_waiting(self: anytype) void {
     var taken: usize = 0;
     while (taken < self.waiting_count) {

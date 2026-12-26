@@ -30,7 +30,7 @@ const Random = std.Random.DefaultCsprng;
 pub const InitOptions = struct {
     /// The clock, the random bytes and the files `/etc/hosts` and `/etc/resolv.conf` come from here.
     io: std.Io,
-    /// It has room for `Client.loop_operations`, and it outlives the client.
+    /// It has space for `Client.loop_operations`, and it outlives the client.
     loop: *rotor.Loop,
     config: trompa.Config,
     /// What finds the address of a name. When there is none here, the client reads `/etc/resolv.conf`.
@@ -152,7 +152,7 @@ pub fn ClientWithTag(comptime options: ClientOptions, comptime tag: u16) type {
             return self.internal.pool.submit_copy(sql, &copy.at(now_ns), now_ns);
         }
 
-        /// Listens to a channel until `cancel` or `close`. A `listening` event says when the client hears it, and again
+        /// Listens to a channel until `cancel` or `close`. A `listening` event says when the client receives it, and again
         /// after each reconnect. A `notification` event is a NOTIFY. The client needs the option `listener`.
         pub fn listen(self: *Self, channel: []const u8, listen_options: trompa.ListenOptions) trompa.ListenError!trompa.Handle {
             return self.internal.pool.listen(channel, &listen_options, time_of_call(&self.internal));

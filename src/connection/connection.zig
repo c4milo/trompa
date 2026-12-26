@@ -110,8 +110,8 @@ pub const Connection = struct {
     long_row_left: usize = 0,
 
     output: Output,
-    /// What the server should still hear after the close.
-    farewell: []const u8 = "",
+    /// What the server should still receive after the close.
+    last_bytes: []const u8 = "",
     /// Null in cleartext.
     session: ?*tls.Session = null,
     tls_failure: ?tls.Failure = null,
@@ -250,7 +250,7 @@ pub const Connection = struct {
     /// `asks_for_reply` is true, the server answers at once.
     pub fn send_status(self: *Connection, asks_for_reply: bool) void {
         const replication = self.replication.?;
-        replication.tell(asks_for_reply);
+        replication.request_status(asks_for_reply);
         connection_replication.fill(self, replication);
     }
 
@@ -270,20 +270,20 @@ pub const Connection = struct {
         return self.key.view();
     }
 
-    /// The bytes that wait for the socket. The caller sends them, and calls `sent`. After the close, they say
-    /// goodbye to the server: the caller can send them once more, and waits for no answer.
+    /// The bytes that wait for the socket. The caller sends them, and calls `sent`. After the close, they
+    /// end the session: the caller can send them once more, and waits for no answer.
     pub fn send_buffer(self: *Connection) []const u8 {
-        if (self.is_closing()) return self.farewell;
+        if (self.is_closing()) return self.last_bytes;
         if (self.phase == .starting and !self.start.is_startup_due) self.has_asked = true;
         return self.output.give() catch {
             self.close(.tls);
-            return self.farewell;
+            return self.last_bytes;
         };
     }
 
     pub fn sent(self: *Connection, count: usize) void {
         if (self.is_closing()) {
-            self.farewell = self.farewell[@min(count, self.farewell.len)..];
+            self.last_bytes = self.last_bytes[@min(count, self.last_bytes.len)..];
             return;
         }
         self.output.sent(count);
@@ -301,7 +301,7 @@ pub const Connection = struct {
         // The bytes can come after the connection closed for another cause.
         if (self.is_closing()) return;
         self.input.received(count);
-        if (self.replication) |replication| replication.is_heard = true;
+        if (self.replication) |replication| replication.has_received = true;
     }
 
     /// The stream ended or failed. The messages that arrived before still count.
@@ -321,12 +321,12 @@ pub const Connection = struct {
     /// Ends the connection. `next` then gives the end of each request.
     pub fn close(self: *Connection, cause: CloseCause) void {
         if (self.is_closing()) return;
-        const says_terminate = self.is_idle() and cause.is_of_client();
+        const sends_terminate = self.is_idle() and cause.is_of_client();
         self.phase = .closing;
         self.close_cause = cause;
         self.copy_writer.internal.end();
         self.start.forget_login();
-        self.farewell = connection_tls.end(self, says_terminate);
+        self.last_bytes = connection_tls.end(self, sends_terminate);
     }
 
     /// Takes the writer back from the program, and sends what it wrote. When `waits` is true, the program gets the

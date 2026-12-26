@@ -76,7 +76,7 @@ pub const Ledger = struct {
     transactions: [limits.program_transactions_max]Transaction = undefined,
     transactions_count: usize = 0,
     write_owners: [fixtures.changes_count]?usize = @splat(null),
-    /// The last place in the log that the program heard of.
+    /// The last place in the log that the program learned of.
     position: ?pool_module.Position = null,
     /// Changes with each event, so two runs of one seed can be compared.
     trace: u64 = 0,
@@ -347,7 +347,7 @@ pub const Ledger = struct {
         if (self.transactions[transaction].parent == null) try self.check_together(transaction, database);
     }
 
-    /// What the program heard of the end of the transaction. One that it dropped is not committed.
+    /// What the program learned of the end of the transaction. One that it dropped is not committed.
     fn check_end(self: *Ledger, transaction: usize) !core.Outcome {
         const outcome = self.outcome_of(transaction);
         const ended = &self.transactions[transaction];

@@ -4,7 +4,7 @@ const Conversation = @import("conversation.zig").Conversation;
 
 pub const conversations = [_]Conversation{
     .{
-        .name = "a session hears its own notification, behind the result",
+        .name = "a session receives its own notification, behind the result",
         .client = &.{
             "Q\x00\x00\x00\x15LISTEN \x22changes\x22\x00",
             "Q\x00\x00\x00\x1dNOTIFY changes, 'item 1'\x00",
@@ -65,7 +65,7 @@ pub const conversations = [_]Conversation{
         .has_row = false,
     },
     .{
-        .name = "a LISTEN in the transaction of the NOTIFY hears it",
+        .name = "a LISTEN in the transaction of the NOTIFY receives it",
         .client = &.{
             "Q\x00\x00\x00.LISTEN \x22changes\x22;NOTIFY changes, 'item 1'\x00",
         },
@@ -74,7 +74,7 @@ pub const conversations = [_]Conversation{
         .has_row = false,
     },
     .{
-        .name = "a LISTEN that rolls back hears nothing",
+        .name = "a LISTEN that rolls back learns nothing",
         .client = &.{
             "Q\x00\x00\x00$BEGIN;LISTEN \x22changes\x22;ROLLBACK\x00",
             "Q\x00\x00\x00\x1dNOTIFY changes, 'item 1'\x00",
@@ -84,7 +84,7 @@ pub const conversations = [_]Conversation{
         .has_row = false,
     },
     .{
-        .name = "a session hears nothing after its UNLISTEN",
+        .name = "a session learns nothing after its UNLISTEN",
         .client = &.{
             "Q\x00\x00\x00\x15LISTEN \x22changes\x22\x00",
             "Q\x00\x00\x00\x17UNLISTEN \x22changes\x22\x00",
@@ -107,7 +107,7 @@ pub const conversations = [_]Conversation{
         .has_row = false,
     },
     .{
-        .name = "a session that waits hears the notification of another",
+        .name = "a session that waits receives the notification of another",
         .wait = .notified,
         .client = &.{
             "Q\x00\x00\x00\x15LISTEN \x22changes\x22\x00",
@@ -119,7 +119,7 @@ pub const conversations = [_]Conversation{
         .has_row = true,
     },
     .{
-        .name = "a transaction hears the notification of another session at its end",
+        .name = "a transaction receives the notification of another session at its end",
         .wait = .notified,
         .client = &.{
             "Q\x00\x00\x00\x15LISTEN \x22changes\x22\x00Q\x00\x00\x00\x0aBEGIN\x00",

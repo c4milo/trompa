@@ -50,7 +50,7 @@ pub const Slot = struct {
     /// The process that uses it. No other session can use it then.
     owner: ?u32 = null,
     /// The clock of the client in its last status: microseconds since 2000.
-    told_at_us: ?i64 = null,
+    status_at_us: ?i64 = null,
 };
 
 pub const Log = struct {

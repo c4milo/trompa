@@ -32,7 +32,7 @@ pub const nested_transactions_max: usize = connection_limits.savepoints_max;
 pub const operations_per_connection_max: usize = 3;
 
 /// How long the last words of a connection can wait for the socket.
-pub const farewell_ns_max: u64 = 1_000_000_000;
+pub const terminate_ns_max: u64 = 1_000_000_000;
 
 /// The requests that a connection has at one time: the statements of a transaction, its end, and then one that asks for the
 /// server's position. A request that is a transaction of its own can have one of those before it too.
@@ -44,7 +44,7 @@ pub const backoff_doublings_max: u32 = 32;
 /// What a connection that carries a cancel receives and sends: its handshake, one short message, and an error.
 pub const cancel_message_bytes_max: usize = 1024;
 
-/// The sockets of the largest pool: its connections, the one that hears notifications, the one of a replication, and those
+/// The sockets of the largest pool: its connections, the one that receives notifications, the one of a replication, and those
 /// that carry a cancel.
 pub const sockets_max: usize = connections_max + 2 + cancels_max;
 
