@@ -15,11 +15,18 @@ pub const Keys = struct {
     client: Digest,
     server: Digest,
 
+    /// The keys of a password that went through its iterations (RFC 5802 §3, SaltedPassword).
+    pub fn from_salted(crypto: Context, salted: *const Digest) Keys {
+        var key = HmacKey.init(crypto, salted);
+        defer hmac.wipe(&key);
+        return .{ .client = key.sign(&.{constants.client_key_text}), .server = key.sign(&.{constants.server_key_text}) };
+    }
+
     /// The client's proof: its key, hidden by a signature that the server can make too.
     pub fn proof(self: *const Keys, crypto: Context, signed: []const []const u8) Digest {
         var stored: Digest = undefined;
         defer hmac.wipe(&stored);
-        stdx.crypto.scram.sha256(&stored, &self.client);
+        hmac.sha256(crypto, &stored, &self.client);
         const key = HmacKey.init(crypto, &stored);
         var proof_of_client = key.sign(signed);
         for (&proof_of_client, self.client) |*byte, secret| byte.* ^= secret;
@@ -63,8 +70,7 @@ pub const Derivation = struct {
         defer hmac.wipe(self);
         var salted: Digest = self.sum;
         defer hmac.wipe(&salted);
-        const key = HmacKey.init(self.crypto, &salted);
-        return .{ .client = key.sign(&.{constants.client_key_text}), .server = key.sign(&.{constants.server_key_text}) };
+        return .from_salted(self.crypto, &salted);
     }
 };
 
@@ -124,7 +130,7 @@ test "the steps give the key that stdx gives in one call" {
     for (cases) |case| {
         var expected: Digest = undefined;
         const text = password[0..case.password_bytes];
-        try stdx.crypto.scram.pbkdf2_hmac_sha256(&expected, &.{ .password = text, .salt = case.salt, .iteration_count = case.iterations });
+        try test_support.context().scram.pbkdf2_hmac_sha256(&expected, &.{ .password = text, .salt = case.salt, .iteration_count = case.iterations });
         var steps: usize = undefined;
         try testing.expectEqualSlices(u8, &expected, &derive(text, case.salt, case.iterations, &steps));
         try testing.expectEqual(case.steps, steps);

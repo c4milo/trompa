@@ -45,9 +45,19 @@ pub const Error = error{
 
 pub const Login = struct {
     options: Options,
+    crypto: stdx.crypto.Context,
     header: []const u8 = "",
     first: Text = .{},
     server_first: Text = .{},
+
+    pub fn init(options: *const Options) Login {
+        // Nothing here draws a random byte: `Options` has the server's part of the nonce.
+        return .{ .options = options.*, .crypto = stdx.crypto.init(stdx.platform.CpuFeatures.detect(), .{ .ptr = undefined, .fillFn = refuse_to_fill }) };
+    }
+
+    fn refuse_to_fill(_: *anyopaque, _: []u8) void {
+        unreachable;
+    }
 
     /// Takes the client's first message, and gives the server's.
     pub fn answer_first(self: *Login, mechanism: []const u8, message: []const u8) Error![]const u8 {
@@ -85,16 +95,16 @@ pub const Login = struct {
         var signed: Text = .{};
         signed.set(&.{ self.first.view(), ",", self.server_first.view(), ",", message[0..at] });
         const salted = self.salted_password();
-        const client_key = hmac(&salted, "Client Key");
+        const client_key = self.hmac(&salted, "Client Key");
         var stored_key: Digest = undefined;
-        scram.sha256(&stored_key, &client_key);
-        var proof = hmac(&stored_key, signed.view());
+        self.crypto.hash.sha256(&stored_key, &client_key) catch unreachable;
+        var proof = self.hmac(&stored_key, signed.view());
         for (&proof, client_key) |*byte, key| byte.* ^= key;
         var proof_text: [scram.base64_len(scram.sha256_len)]u8 = undefined;
         _ = scram.base64_encode(&proof_text, &proof) catch unreachable;
         const is_right = std.mem.eql(u8, message[at + ",p=".len ..], &proof_text);
         if (!is_right and self.options.fault != .knows_nothing) return error.Password;
-        const signature = hmac(&hmac(&salted, "Server Key"), signed.view());
+        const signature = self.hmac(&self.hmac(&salted, "Server Key"), signed.view());
         var signature_text: [scram.base64_len(scram.sha256_len)]u8 = undefined;
         _ = scram.base64_encode(&signature_text, &signature) catch unreachable;
         if (self.options.fault == .gives_reason) output.set(&.{"e=other-error"}) else output.set(&.{ "v=", &signature_text });
@@ -117,20 +127,20 @@ pub const Login = struct {
         var salt: [limits.login_text_bytes_max]u8 = undefined;
         const password = if (self.options.fault == .knows_nothing) "" else self.options.password;
         var salted: Digest = undefined;
-        scram.pbkdf2_hmac_sha256(&salted, &.{
+        self.crypto.scram.pbkdf2_hmac_sha256(&salted, &.{
             .password = password,
             .salt = scram.base64_decode(&salt, self.options.salt) catch unreachable,
             .iteration_count = self.options.iterations,
         }) catch unreachable;
         return salted;
     }
-};
 
-fn hmac(key: []const u8, message: []const u8) Digest {
-    var digest: Digest = undefined;
-    scram.hmac_sha256(&digest, &.{ .key = key, .message = message });
-    return digest;
-}
+    fn hmac(self: *const Login, key: []const u8, message: []const u8) Digest {
+        var digest: Digest = undefined;
+        self.crypto.hash.hmac(&digest, &.{ .algorithm = .sha256, .key = key, .message = message }) catch unreachable;
+        return digest;
+    }
+};
 
 /// A text that the server keeps or builds.
 pub const Text = struct {

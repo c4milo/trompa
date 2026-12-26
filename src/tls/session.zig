@@ -10,7 +10,7 @@ const stdx = @import("stdx");
 const tls = stdx.crypto.tls;
 
 /// A client takes no list of revoked certificates.
-const Client = tls.Client(.{ .chain_max = limits.client_certificates_max, .anchors_max = limits.anchors_max, .crls_max = 0 });
+const Client = tls.Client(.{ .chain_max = limits.client_certificates_max, .crls_max = 0 });
 
 /// The SHA-256 of a public key, as its certificate holds it (SubjectPublicKeyInfo).
 pub const Pin = tls.SpkiPin;
@@ -76,6 +76,8 @@ pub const Error = error{Failed};
 
 pub const Session = struct {
     client: Client,
+    /// The hash of the certificate, on the instructions of this CPU.
+    scram: stdx.crypto.scram,
     start: Start,
     unix_seconds: u64,
     has_identity: bool,
@@ -87,11 +89,13 @@ pub const Session = struct {
     /// Starts a session. It does not move after this. An error says that the caller's options are wrong: no
     /// anchor and no pin, or a name that is no DNS name.
     pub fn init(self: *Session, options: *const Options) error{Invalid}!void {
-        self.* = .{ .client = undefined, .start = options.start, .unix_seconds = options.unix_seconds, .has_identity = options.identity != null };
+        self.* = .{ .client = undefined, .scram = options.crypto.scram, .start = options.start, .unix_seconds = options.unix_seconds, .has_identity = options.identity != null };
+        // `Client.init` copies it. The session keeps the entries, which are the caller's.
+        const anchors: tls.Anchors = .{ .entries = if (options.trust == .verify) options.trust.verify.anchors else &.{} };
         var values: tls.ClientOptions = .{
             .trust = switch (options.trust) {
                 .verify => |*verify| .{ .web_pki = .{
-                    .anchors = verify.anchors,
+                    .anchors = &anchors,
                     .server_name = verify.server_name,
                     .clock = .{ .now_seconds = now_seconds, .clock_io = self },
                     .pins = verify.pins,
@@ -155,7 +159,7 @@ pub const Session = struct {
         }
         const certificate = self.client.peer_certificate(0) orelse return;
         // RFC 5929 defines no hash for some certificates. A login is then not bound.
-        const hash = stdx.crypto.scram.tls_server_end_point(&self.end_point, certificate) catch return;
+        const hash = self.scram.tls_server_end_point(&self.end_point, certificate) catch return;
         self.end_point_bytes = hash.len;
     }
 

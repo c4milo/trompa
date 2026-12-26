@@ -8,6 +8,11 @@ const Sha256 = stdx.crypto.hash.Sha256;
 
 pub const Digest = [constants.digest_bytes]u8;
 
+pub fn sha256(crypto: Context, digest: *Digest, bytes: []const u8) void {
+    // The one failure is a description of another CPU, and `Context` holds that of this one.
+    crypto.hash.sha256(digest, bytes) catch unreachable;
+}
+
 pub const HmacKey = struct {
     /// SHA-256 after the key's block with `inner_pad`, and with `outer_pad`.
     inner: Sha256,
@@ -17,7 +22,7 @@ pub const HmacKey = struct {
         var block: [constants.block_bytes]u8 = @splat(0);
         defer wipe(&block);
         if (key.len > block.len) {
-            stdx.crypto.scram.sha256(block[0..constants.digest_bytes], key);
+            sha256(crypto, block[0..constants.digest_bytes], key);
         } else {
             @memcpy(block[0..key.len], key);
         }
@@ -28,7 +33,7 @@ pub const HmacKey = struct {
         var padded: [constants.block_bytes]u8 = undefined;
         defer wipe(&padded);
         for (&padded, block) |*to, from| to.* = from ^ pad;
-        // The one failure is a description of another CPU, and `Context` holds that of this one.
+        // As in `sha256`.
         var hash = Sha256.init(crypto) catch unreachable;
         hash.update(&padded);
         return hash;
@@ -64,7 +69,7 @@ test "a signature is that of stdx, for a key of any length and a message in any 
     for (0..key_bytes.len) |length| {
         const key = key_bytes[0..length];
         var expected: Digest = undefined;
-        stdx.crypto.scram.hmac_sha256(&expected, &.{ .key = key, .message = text });
+        try crypto.hash.hmac(&expected, &.{ .algorithm = .sha256, .key = key, .message = text });
         const at = length % text.len;
         const signed = HmacKey.init(crypto, key).sign(&.{ text[0..at], "", text[at..] });
         try testing.expectEqualSlices(u8, &expected, &signed);
