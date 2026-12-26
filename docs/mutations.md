@@ -136,6 +136,7 @@ W57 to W88 on 2026-12-24. Each one was caught.
 | W86 | `frame.zig` | `whole_len` takes a body one byte over the limit | "a message that is whole has its length, and each other start of a stream has none" |
 | W87 | `client.zig` | the Sync goes out before the Execute | "the messages of a statement" |
 | W88 | `row.zig` | `whole_rows_len` counts what is behind the last whole row | "the rows that are whole end before a part of one, and before another message" |
+| W89 | `change.zig` | a column has no modifier of its type | "a column of a table has the length that its type names" |
 
 ## value
 

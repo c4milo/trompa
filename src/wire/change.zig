@@ -151,10 +151,9 @@ fn take_table_column(reader: *core.Reader) Error!TableColumn {
     const flags = try reader.int(u8);
     const name = try reader.string();
     const type_id = try reader.int(u32);
-    // The type modifier, such as the length of a varchar.
-    _ = try reader.take(@sizeOf(i32));
+    const type_modifier: i32 = @bitCast(try reader.int(u32));
     if (flags > key_flag) return error.Malformed;
-    return .{ .name = name, .type_id = type_id, .is_key = flags == key_flag };
+    return .{ .name = name, .type_id = type_id, .type_modifier = type_modifier, .is_key = flags == key_flag };
 }
 
 const key_flag: u8 = 1;
@@ -162,6 +161,9 @@ const key_flag: u8 = 1;
 pub const TableColumn = struct {
     name: []const u8,
     type_id: u32,
+    /// What the type says of its values, such as the length of a varchar: `atttypmod` of PostgreSQL's catalog `pg_attribute`. -1 when
+    /// it says nothing.
+    type_modifier: i32,
     /// It is one of those that say which row a change is about.
     is_key: bool,
 };
@@ -354,8 +356,8 @@ test "a table has a name and its columns" {
     try testing.expectEqual(.primary_key, table.identity);
     try testing.expectEqual(4, table.column_count);
     var columns = table.columns();
-    try testing.expectEqualDeep(TableColumn{ .name = "id", .type_id = 20, .is_key = true }, columns.take());
-    try testing.expectEqualDeep(TableColumn{ .name = "name", .type_id = 25, .is_key = false }, columns.take());
+    try testing.expectEqualDeep(TableColumn{ .name = "id", .type_id = 20, .type_modifier = -1, .is_key = true }, columns.take());
+    try testing.expectEqualDeep(TableColumn{ .name = "name", .type_id = 25, .type_modifier = -1, .is_key = false }, columns.take());
     try testing.expectEqual(.whole_row, (try parse_recorded(recorded.table_without_a_key)).table.identity);
     try testing.expectEqual(.type_name, try parse_recorded(recorded.type_name));
 }
@@ -388,6 +390,13 @@ test "a change has the row as it is, and what is left of the row as it was" {
 test "a value can come as text" {
     const insert = (try Change.parse("I\x00\x00\x40\x07N\x00\x02t\x00\x00\x00\x0212t\x00\x00\x00\x00")).insert;
     try expect_values(&.{ .{ .text = "12" }, .{ .text = "" } }, &insert.new);
+}
+
+test "a column of a table has the length that its type names" {
+    // A `varchar(10)`: its number in the catalog, and the length with the four bytes of the header of a value.
+    var reader = core.Reader.init("\x00code\x00" ++ "\x00\x00\x04\x13" ++ "\x00\x00\x00\x0e");
+    const column = try take_table_column(&reader);
+    try testing.expectEqualDeep(TableColumn{ .name = "code", .type_id = 1043, .type_modifier = 14, .is_key = false }, column);
 }
 
 test "a truncate names each table" {
