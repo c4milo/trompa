@@ -7,6 +7,8 @@
 //! 2. gives `limit` to the loop's `wait_until`, and ticks,
 //! 3. gives each event to `apply`, which returns false for an event of another part,
 //! 4. takes the events of the pool.
+//!
+//! On a loop that other libraries share, the option `loop` is `.shared`. The program then has a task, which calls `run`.
 const std = @import("std");
 const assert = std.debug.assert;
 const rotor = @import("rotor");
@@ -17,6 +19,7 @@ const limits = @import("limits.zig");
 const names_module = @import("names.zig");
 const send_now = @import("send_now.zig").send_now;
 const shared_buffers = @import("shared_buffers.zig");
+const shared_loop = @import("shared_loop.zig");
 const Kind = @FieldType(trompa.OperationId, "kind");
 
 pub const DriverOptions = struct {
@@ -25,15 +28,18 @@ pub const DriverOptions = struct {
     Resolver: type = void,
     /// The high half of the `user_data` of each operation. No other part of the program uses it on the same loop.
     tag: u32 = constants.tag_default,
+    /// Whose loop it is: the program's own, or a reactor that other libraries use too.
+    loop: shared_loop.Kind = .plain,
 };
 
-/// What runs a pool of the type `Pool`. It does not move after `init`. It needs no end: the loop holds nothing of
-/// it once the pool has `closed`.
+/// What runs a pool of the type `Pool`. It does not move after `init`. The loop holds nothing of
+/// it once the pool has `closed`, and on a shared loop once it has called `leave` too.
 pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
     comptime assert(Pool.addresses_max == limits.family_addresses_max);
     return struct {
         const Self = @This();
         const Resolver = options.Resolver;
+        const Started = shared_loop.Started(options.loop);
 
         /// For trompa alone.
         internal: Internal,
@@ -45,9 +51,12 @@ pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
         const Internal = struct {
             const Resolver = options.Resolver;
             const tag = options.tag;
+            const kind = options.loop;
 
             pool: *Pool,
-            loop: *rotor.Loop,
+            loop: *shared_loop.Loop(options.loop),
+            /// What the driver has on a shared loop. It is empty on a plain one.
+            part: shared_loop.Part(options.loop, Pool.sockets_max),
             resolver: ?*options.Resolver,
             /// The names that need no resolver.
             known: ?*const KnownNames,
@@ -58,36 +67,49 @@ pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
             waiting: [Pool.operations_max]rotor.Operation = undefined,
             waiting_count: usize = 0,
             shared: shared_buffers.SharedBuffers = .{},
+            poller: if (options.loop == .shared) rotor.Poller else void = undefined,
             /// The time of the last `drive`, on the program's clock and on the loop's.
             seen_ns: u64 = 0,
             seen_loop_ns: u64 = 0,
+
+            fn on_poll(self: *@This()) rotor.WaitLimit {
+                return poll(self);
+            }
         };
 
         /// Fails when an endpoint is a name.
-        pub fn init(self: *Self, pool: *Pool, loop: *rotor.Loop) error{NameNeedsResolver}!void {
+        pub fn init(self: *Self, pool: *Pool, loop: shared_loop.Place(options.loop)) (error{NameNeedsResolver} || shared_loop.StartError(options.loop))!void {
             if (pool.has_names()) return error.NameNeedsResolver;
-            self.start(pool, loop, null, null);
+            return start_alone(self, pool, loop, null);
         }
 
         /// The resolver runs on the same loop, and it serves this driver alone. The program still starts and ends
         /// it. It needs room for two questions for each connection.
-        pub fn init_with_resolver(self: *Self, pool: *Pool, loop: *rotor.Loop, resolver: *Resolver) void {
+        pub fn init_with_resolver(self: *Self, pool: *Pool, loop: shared_loop.Place(options.loop), resolver: *Resolver) Started {
             comptime if (Resolver == void) @compileError("trompa: `DriverOptions.Resolver` names the type of the resolver");
-            self.start(pool, loop, resolver, null);
+            return start_alone(self, pool, loop, resolver);
         }
 
-        /// For the client, which knows some names itself. Without a resolver, it knows each name of the endpoints.
-        pub fn start(self: *Self, pool: *Pool, loop: *rotor.Loop, resolver: ?*Resolver, known: ?*const KnownNames) void {
-            self.internal = .{ .pool = pool, .loop = loop, .resolver = resolver, .known = known };
+        /// For the client, which knows some names itself. Without a resolver, it knows each name of the endpoints. On a shared loop,
+        /// the client then calls `wake`, and the first run opens the connections. `undo_start` takes a start back before that.
+        pub fn start(self: *Self, pool: *Pool, loop: shared_loop.Place(options.loop), resolver: ?*Resolver, known: ?*const KnownNames) Started {
+            self.internal = .{ .pool = pool, .loop = if (options.loop == .plain) loop else loop.loop, .part = undefined, .resolver = resolver, .known = known };
+            return join(&self.internal, loop);
+        }
+
+        pub fn undo_start(self: *Self) void {
+            self.internal.part.leave();
         }
 
         /// Starts what the pool needs now.
         pub fn drive(self: *Self, now: trompa.Now) void {
+            comptime shared_loop.require(options.loop, .plain, "drive");
             run_turn(&self.internal, now);
         }
 
         /// Takes one event of the loop. False when it belongs to another part of the program.
         pub fn apply(self: *Self, event: rotor.Event, now: trompa.Now) bool {
+            comptime shared_loop.require(options.loop, .plain, "apply");
             const id = id_of(options.tag, event) orelse return apply_to_resolver(&self.internal, event, now);
             end_operation(&self.internal, id, event, now);
             return true;
@@ -95,9 +117,43 @@ pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
 
         /// How long the loop can wait, when nothing ends before.
         pub fn limit(self: *const Self) rotor.WaitLimit {
+            comptime shared_loop.require(options.loop, .plain, "limit");
             return limit_of(&self.internal);
         }
+
+        /// The work of the program's task on a shared loop: some events of the driver, and what the pool needs then. It makes
+        /// the task run again when more events wait, and when the pool has something to do at a later time.
+        pub fn run(self: *Self, now: trompa.Now) void {
+            comptime shared_loop.require(options.loop, .shared, "run");
+            run_shared(&self.internal, now);
+        }
+
+        /// Makes the program's task run on a shared loop. The program calls it after each other call to the pool.
+        pub fn wake(self: *Self) void {
+            self.internal.part.wake();
+        }
+
+        /// Takes the driver off a shared loop, once the pool has `closed`. The program calls it in its task, after `run`. The task
+        /// can run once more, for the resolver, and a second call does nothing.
+        pub fn leave(self: *Self) void {
+            comptime shared_loop.require(options.loop, .shared, "leave");
+            assert(self.internal.pool.closed());
+            self.internal.part.leave();
+        }
     };
+}
+
+/// The start of a driver that has no client.
+fn start_alone(driver: anytype, pool: anytype, loop: anytype, resolver: anytype) shared_loop.Started(@TypeOf(driver.internal).kind) {
+    if (@TypeOf(driver.internal).kind == .plain) return driver.start(pool, loop, resolver, null);
+    try driver.start(pool, loop, resolver, null);
+    driver.wake();
+}
+
+fn join(self: anytype, place: anytype) shared_loop.Started(@TypeOf(self.*).kind) {
+    if (@TypeOf(self.*).kind == .plain) return;
+    self.poller = .init(@TypeOf(self.*), "poller", @TypeOf(self.*).on_poll);
+    return self.part.join(place, &self.poller);
 }
 
 /// The socket of one connection.
@@ -135,7 +191,8 @@ fn apply_to_resolver(self: anytype, event: rotor.Event, now: trompa.Now) bool {
 }
 
 fn limit_of(self: anytype) rotor.WaitLimit {
-    const deadline_ns = self.pool.deadline() orelse return .none;
+    // The task of a shared loop has told the program of each event that waits.
+    const deadline_ns = (if (@TypeOf(self.*).kind == .plain) self.pool.deadline() else self.pool.turn_deadline()) orelse return .none;
     if (deadline_ns <= self.seen_ns) return .now;
     // The loop can run on another clock, so only the time that is left counts.
     return .at(self.seen_loop_ns +| (deadline_ns - self.seen_ns));
@@ -147,6 +204,31 @@ fn run_turn(self: anytype, now: trompa.Now) void {
     const count = self.pool.turn(now, &self.operations);
     for (self.operations[0..count]) |*operation| start_operation(self, operation, now);
     submit_waiting(self);
+}
+
+fn run_shared(self: anytype, now: trompa.Now) void {
+    const Internal = @TypeOf(self.*);
+    var taken: u16 = 0;
+    while (taken < limits.shared_events_per_run_max) : (taken += 1) {
+        const event = self.part.take() orelse break;
+        end_operation(self, id_of(Internal.tag, event).?, event, now);
+    }
+    if (Internal.Resolver != void and self.resolver != null) take_names(self, now);
+    run_turn(self, now);
+    if (self.part.count > 0) self.part.wake();
+    // The task itself costs one unit, which pays for the first event.
+    self.loop.charge_task(taken -| 1);
+}
+
+/// rotor calls it in each tick, before the wait. So it sees what a `take` of the program freed, and the place of an operation
+/// that ended.
+fn poll(self: anytype) rotor.WaitLimit {
+    submit_waiting(self);
+    const limit = limit_of(self);
+    if (@intFromEnum(limit) > self.loop.now_ns()) return limit;
+    // The task is in the queue now, so the tick does not wait.
+    self.part.wake();
+    return .none;
 }
 
 fn start_operation(self: anytype, operation: *const trompa.Operation, now: trompa.Now) void {
@@ -203,7 +285,7 @@ fn start_receive(self: anytype, id: trompa.OperationId) void {
     const socket = &self.sockets[id.connection];
     const receiving = &socket.receiving;
     const user_data = user_data_of(@TypeOf(self.*).tag, id);
-    if (receiving.has_short_answers() and self.shared.start(self.loop, receiving, user_data, socket.descriptor.?)) return;
+    if (receiving.has_short_answers() and self.shared.start(self.loop, &self.part, receiving, user_data, socket.descriptor.?)) return;
     submit(self, .receive(user_data, socket.descriptor.?, receiving.wanted.?));
 }
 
@@ -276,7 +358,7 @@ fn open(family: rotor.Address.Family) !rotor.Descriptor {
 
 fn submit(self: anytype, operation: rotor.Operation) void {
     // The pool has one operation of each kind for a connection at most, so each has a place.
-    self.waiting[self.waiting_count] = operation;
+    self.waiting[self.waiting_count] = self.part.mark(operation);
     self.waiting_count += 1;
 }
 

@@ -37,7 +37,7 @@ test "an operation waits in the driver while the loop has no room" {
     try driver.init(&pool, &loop);
     try run(&loop, &driver, &pool.connected);
     pool.operations = &closes;
-    try run(&loop, &driver, &pool.closed);
+    try run(&loop, &driver, &pool.closed_count);
     rotor.sync.close_now(listener);
     loop.deinit();
 }
@@ -101,7 +101,7 @@ const Pair = struct {
 
     fn deinit(self: *Pair) !void {
         try self.run(.close, .close);
-        try testing.expectEqual(1, self.pool.closed);
+        try testing.expectEqual(1, self.pool.closed_count);
         self.loop.deinit();
     }
 };

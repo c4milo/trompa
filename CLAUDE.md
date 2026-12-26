@@ -87,8 +87,9 @@ consumer alone.
 - `src/<module>/` is one module of §3. `build/modules.zig` declares it with its imports, so the build
   enforces the direction of each import. A file imports another module by its name and never by a path.
 - `io/trompa_rotor.zig` is the root of what runs on rotor: `io/client.zig` is what a program uses, and `io/driver.zig`
-  runs a pool's operations. `io/loopback/` is the simulated server on real sockets, and `io/driver_test/` is the
-  tests of both. Only the tests import those two.
+  runs a pool's operations. `io/shared_loop.zig` is what both need on a reactor that other libraries use too.
+  `io/loopback/` is the simulated server on real sockets, and `io/driver_test/` is the tests of both. Only the tests
+  import those two.
 - A field that is for trompa alone is in the field `internal` of its struct, so a program sees only what it can use.
 - `examples/` holds whole programs. Each one uses the library as any program does. `examples/consumer/` is a project
   of its own that follows the README's steps to install trompa.

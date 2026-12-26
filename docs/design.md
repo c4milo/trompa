@@ -73,8 +73,8 @@ Each was read at its main branch on 2026-12-22, and stdx at the commit that coli
 | Library | Read at | What trompa uses | What is missing |
 | --- | --- | --- | --- |
 | stdx | `942d4fc`, 0.13.0, and since 0.3.0 `e3729a1` | `stdx.crypto.tls.Client`, `stdx.crypto.scram`, `stdx.crypto.hash`, `stdx.unicode.utf8` | Unicode normalization (NFKC), which SCRAM needs for a password outside ASCII |
-| rotor | `e37c751`, and since 0.2.0 `8079d23`, the first with Unix sockets | `rotor.Loop`: connect, receive, send, close and the stored limit | an option for TCP keepalive |
-| cocuyo | `1695d41`, 0.10.0 | `cocuyo_rotor`'s `Resolver` and `resolv_conf`, in the rotor layer alone | `/etc/hosts`, which the client reads itself (§4) |
+| rotor | `e37c751`, and since 0.2.0 `8079d23`, the first with Unix sockets, and `6433b38` for a shared loop | `rotor.Loop`: connect, receive, send, close and the stored limit. `rotor.SharedLoop`: records, tasks and pollers | an option for TCP keepalive |
+| cocuyo | `1695d41`, 0.10.0, and `f1a0982` for a shared loop | `cocuyo_rotor`'s `Resolver` and `resolv_conf`, in the rotor layer alone | `/etc/hosts`, which the client reads itself (§4) |
 | colibri | `2b7a9ec`, 0.30.0 | its rules and its layout | its TLS client does not give the server's certificate to the program |
 | pepegrillo | `6421376` | lint, the complexity score at 15, the commit linter, and the TLA+ and coverage tools | nothing |
 | sapo | `485599b` | `add_proofs`, for the proofs of §13. A tool alone, never linked | it does not model inline assembly |
@@ -253,6 +253,37 @@ pub const RequestOptions = struct {
 8. A file of name servers can name one on IPv6 when the machine has no IPv6. The client leaves out the servers
    that the machine has no socket for.
 9. The random bytes come from a ChaCha generator. The system seeds it once, at `init`, so no later draw can fail.
+
+#### A client on a shared loop
+
+`SharedClient(options)` is a client on a rotor reactor, which other libraries use too. It has the same calls, but for the
+four that run a plain loop: `wait`, `finish`, `drive` and `apply`.
+
+```zig
+pub const SharedPlace = struct {
+    loop: *rotor.SharedLoop,       // what `Reactor.shared()` gives
+    group: rotor.SchedulingGroup,  // where the client works, with its shares of the time
+    task: *rotor.Task,             // the program's own, which calls `take` until it gives null
+};
+```
+
+1. `SharedInitOptions` has a `place` where `InitOptions` has a `loop`. The reactor has ticked once before `init`, because
+   its clock is 0 until then, and the client reads that clock alone. Before the tick, `init` gives `ReactorHasNotTicked`.
+2. Each operation has a record of rotor's, so rotor gives its event to the client, and the program's `tick` gives none.
+   The event waits in the client until the client's own task runs, in the group.
+3. One run of the task takes 8 events at most, `shared_events_per_run_max`. It pays one unit of the group's budget for
+   each. More events wait for its next run, after the other parts had their turn.
+4. Each call of the program that changes something makes the client's task run, and so does the time of a deadline. A poller
+   looks at the deadline in each tick. When nothing happens, no task runs. An operation for which the reactor has no place
+   waits in the client, and the poller tries it again in each tick.
+5. The client makes the program's task run when an event is there. The task can keep the event for some time, and calls
+   `take` again when it is done with it. Until then, no task runs for it. An entry of the log makes no task run.
+6. After `close`, the program's task runs once more when the client has nothing left to do. `closed` is true from then on,
+   and the memory is the program's. After an `init` that failed with `SocketFailed` or `ReceiveFailed`, the program ends the
+   reactor before it uses the memory again, as it ends a plain loop. After another failure, the reactor holds nothing.
+7. Two shared clients need no tags.
+8. A reactor has 32 pollers and 16 buffer groups at most (rotor's `pollers_max` and `buffer_groups_max`), and it takes
+   no group back. A client uses one poller and one group, and its resolver uses two groups more once a name needs one.
 
 A program gets the client from one package:
 
@@ -992,6 +1023,8 @@ The pool asks for I/O with values, so another loop, or a test, can run it:
 pub fn turn(pool, now: Now, operations: []Operation) usize; // what the pool needs done now
 pub fn complete(pool, id: OperationId, result: *const Result, now: Now) void;
 pub fn deadline(pool) ?u64;                                 // when `take` or `turn` has something next
+pub fn turn_deadline(pool) ?u64;                            // the same for `turn` alone
+pub fn has_event(pool) bool;                                // whether `take` has an event
 pub fn has_names(pool) bool;                                // whether an endpoint is a name to resolve
 pub const operations_max, sockets_max, addresses_max: usize; // what one `turn` asks for, and one name gives
 
@@ -1041,6 +1074,7 @@ pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
 pub const DriverOptions = struct {
     Resolver: type = void, // such as `cocuyo_rotor.Resolver(...)`
     tag: u32 = 0x7067,     // the high half of each `user_data`
+    loop: LoopKind = .plain, // or `.shared`
 };
 ```
 
@@ -1061,6 +1095,11 @@ pub const DriverOptions = struct {
    - When the loop has no buffers for the driver, or the others have all of them, a connection receives by itself.
 8. The driver sends with a call of its own, which never waits. The socket takes most sends whole and at once. The loop gets
    a send only when the socket has no space or the stream broke. It then waits for the space, or says what happened.
+
+9. A driver of the kind `.shared` runs on a reactor. `init` takes a `SharedPlace`, whose task calls `run(now)` in place of
+   `drive`, `apply` and `limit`. The program calls `wake` after each other call to the pool, and `leave` in the task once
+   the pool has `closed`. The task can run once more after that, for the resolver, and a second `leave` does nothing. The
+   pool has `turn_deadline`, which counts no event that waits for `take`, and `has_event`.
 
 ## 5. Three example programs
 
@@ -2157,7 +2196,7 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
 11. **Verified TLS or a written `cleartext`.** libpq's `prefer` falls back to cleartext in silence.
 12. **Ask for protocol 3.2, and accept 3.0.** libpq still asks for 3.0 by default, for old middleware.
     3.2 has the longer cancel key, and the server lowers the version when it must.
-13. **A plain rotor loop first.** rotor's reactor has records and pollers for libraries that share a
+13. **A plain rotor loop first.** Decision 69 adds the reactor. rotor's reactor has records and pollers for libraries that share a
     loop. `turn`, `complete` and `deadline` are the shape that rotor's guide gives for both. So a second
     driver can follow without a change to the core.
 14. **A place for replication from the start.** The decoder knew its messages. It needed a new kind of event and a
@@ -2297,6 +2336,16 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
     can still run. The pool also does not know which refusal is for good. A cause of its own in place of `deadline` would
     say less: the request did pass its deadline. A copy of the reason in each request, made at the deadline, needs 4 KB for
     each. So the pool has one copy, which it makes when the program takes the event.
+
+69. **A shared loop is a kind of the driver, and not a second driver.** The owner ruled on 2026-12-26 that the libraries
+    share one loop in the same way, as colibri's decision 205 has it. What it beat:
+    - Each program gives each event to its owner. That is the plain loop, which stays. But each program then writes the same
+      code, and one library's work can hold up the others.
+    - A driver of its own for the reactor. It would be the plain one again, but for where an event comes from.
+    - The event at once in the record's call. It needs no queue. But TLS would then decrypt outside each group, and rotor
+      could not share the time.
+    - The whole work in a poller, in each tick. It needs no task. But TLS would then decrypt in each tick outside a group.
+    - A callback for each event. A task is what rotor has for work that is ready, and decision 1 holds.
 
 ## 16. The owner's rulings
 

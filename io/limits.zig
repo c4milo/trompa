@@ -31,6 +31,10 @@ pub const shared_buffer_bytes_max: u32 = 2048;
 /// The short answers in a row after which a connection leaves its receive in the loop. A login has fewer.
 pub const short_answers_min: u8 = 4;
 
+/// The events that one run of a driver on a shared loop takes. One of them can decrypt a TLS record of 16 KiB, so a run
+/// has 128 KiB at most, and the other parts of the program then have their turn. It is chosen and not measured.
+pub const shared_events_per_run_max: u16 = 8;
+
 /// The events of the loop that `wait` takes in one tick. More wait for the next one.
 pub const events_per_tick_max: usize = 64;
 

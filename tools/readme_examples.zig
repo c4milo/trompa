@@ -20,6 +20,7 @@ const examples = [_][]const u8{
     @embedFile("examples/nearest_shops.zig"),
     @embedFile("examples/one_query.zig"),
     @embedFile("examples/order_with_coupon.zig"),
+    @embedFile("examples/shared_loop.zig"),
     @embedFile("examples/read_from_replica.zig"),
     @embedFile("examples/run_migrations.zig"),
     @embedFile("examples/token_login.zig"),

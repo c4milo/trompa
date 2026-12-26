@@ -156,7 +156,7 @@ pub const Link = struct {
     pub fn deinit(self: *Link) !void {
         self.ask(.close, .close);
         for (0..limits.ticks_max) |_| {
-            if (self.pool.closed == 1 and self.loop.in_flight() == 0) break;
+            if (self.pool.closed_count == 1 and self.loop.in_flight() == 0) break;
             try self.tick();
         } else return error.Stuck;
         try self.end();

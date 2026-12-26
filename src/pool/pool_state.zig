@@ -298,8 +298,13 @@ pub const State = struct {
 
     /// When `take` or `turn` has something next, or null. The time has passed when one of them has it now.
     pub fn deadline(self: *const State) ?u64 {
+        return if (self.has_event()) self.now.monotonic_ns else self.turn_deadline();
+    }
+
+    /// The same for `turn` alone.
+    pub fn turn_deadline(self: *const State) ?u64 {
         // The next turn looks at what changed since the last one.
-        if (self.has_event() or !self.connections.changed.is_empty() or !self.connections.deriving.is_empty()) return self.now.monotonic_ns;
+        if (!self.connections.changed.is_empty() or !self.connections.deriving.is_empty()) return self.now.monotonic_ns;
         var least = @min(self.deadline_ns, self.connections.first_due_ns);
         if (!self.is_closing and self.has_free_session()) least = @min(least, self.next_start());
         return if (least == never) null else least;
@@ -319,7 +324,7 @@ pub const State = struct {
     }
 
     /// Whether an event waits that the program does not have.
-    fn has_event(self: *const State) bool {
+    pub fn has_event(self: *const State) bool {
         return !self.ended.is_empty() or self.credential.ask == .due or self.connections.stashed.count > 0;
     }
 
