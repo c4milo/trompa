@@ -19,7 +19,7 @@
         },
         // The resolver of `trompa_rotor`, for an endpoint that is a name.
         .cocuyo = .{
-            .url = "git+https://github.com/c4milo/cocuyo#7a36ef14cb81f22844a359e0dd0513e06ea96020",
+            .url = "git+https://github.com/c4milo/cocuyo#02b67d0553244081b8caaadfbf3f81a026ddcf95",
             .hash = "cocuyo-0.10.0-WcaY4VGXMgAImauSd2l9EZCeNpgIQbYuWajh8t7zgMzW",
             .lazy = true,
         },
