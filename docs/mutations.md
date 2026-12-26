@@ -1404,6 +1404,7 @@ a machine: its server takes only AES.
 | D159 | `client.zig` | a client whose resolver did not start stays on the reactor | "the program ends the reactor after an attached client whose resolver could not start" |
 | D160 | `shared_buffers.zig` | a receive into shared buffers has no record | "an attached client finds its server by its name, and gives the program no event of the loop" |
 | D161 | `client.zig` | an attached client reads the clock of the system | "an attached client goes on when a `take` that gives nothing frees the last event" |
+| D162 | `driver.zig` | `start_operations` makes the task run | "an attached driver starts operations before a tick, with no run of the task" |
 
 ## Real servers
 

@@ -114,10 +114,15 @@ const Program = struct {
     }
 
     fn ask_connect(self: *Program, to_port: u16) void {
+        self.name_connects(to_port);
+        self.ask(sockets_max);
+    }
+
+    /// Writes one connect for each socket.
+    fn name_connects(self: *Program, to_port: u16) void {
         for (self.operations[0..sockets_max], 0..) |*operation, index| {
             operation.* = .{ .id = .{ .connection = @intCast(index), .kind = .connect }, .kind = .{ .connect = .{ .address = constants.loopback_ipv4, .port = to_port } } };
         }
-        self.ask(sockets_max);
     }
 
     /// Makes the pool ask for the first `count` operations.
@@ -169,6 +174,22 @@ test "one run of an attached driver takes a bounded count of events, and the nex
     try testing.expectEqual(constants.attached_events_per_run, program.taken_most);
     try testing.expect(program.runs > runs_before + 1);
     try testing.expect(!program.has_wrong_charge);
+    try program.deinit();
+}
+
+test "an attached driver starts operations before a tick, with no run of the task" {
+    try program.init(&roomy_memory, &roomy_options);
+    try program.tick();
+    const runs_before = program.runs;
+    program.name_connects(try program.port());
+    program.pool.operations = program.operations[0..sockets_max];
+    program.driver.start_operations(.{ .monotonic_ns = program.monotonic_ns, .unix_seconds = 0 });
+    try testing.expectEqual(0, program.pool.operations.len);
+    try testing.expectEqual(sockets_max, program.reactor.in_flight());
+    try testing.expect(!program.reactor.is_scheduled(&program.task));
+    try testing.expectEqual(runs_before, program.runs);
+    try program.run_until(&program.pool.connected);
+    try program.close();
     try program.deinit();
 }
 

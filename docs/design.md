@@ -1102,7 +1102,8 @@ pub const DriverOptions = struct {
    a send only when the socket has no space or the stream broke. It then waits for the space, or says what happened.
 
 9. A driver of the kind `.attached` runs on a reactor. `init` takes `AttachedOptions`, whose task calls `run(now)` in place of
-   `drive`, `apply` and `limit`. The program calls `wake` after each other call to the pool, and `leave` in the task once
+   `drive`, `apply` and `limit`. The program calls `wake` after each other call to the pool, or
+   `start_operations(now)` before its next tick, which saves the tick that the task needs. It calls `leave` in the task once
    the pool has `closed`. The task can run once more after that, for the resolver, and a second `leave` does nothing. The
    pool has `turn_deadline`, which counts no event that waits for `take`, and `has_event`.
 
