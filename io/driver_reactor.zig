@@ -24,12 +24,12 @@ pub fn Loop(comptime kind: Kind) type {
 }
 
 /// What `init` takes for a loop.
-pub fn Place(comptime kind: Kind) type {
-    return if (kind == .hosted) *rotor.Loop else AttachedPlace;
+pub fn InitLoop(comptime kind: Kind) type {
+    return if (kind == .hosted) *rotor.Loop else AttachedOptions;
 }
 
-/// The place of a client or a driver on a reactor.
-pub const AttachedPlace = struct {
+/// What a driver takes to join a reactor.
+pub const AttachedOptions = struct {
     /// What `Reactor.shared()` gives. The reactor has ticked once.
     loop: *rotor.SharedLoop,
     /// The scheduling group that the work and `task` run in.
@@ -81,7 +81,7 @@ fn Attached(comptime sockets: u32) type {
         /// Each event that waits is the end of an operation, or it has a shared buffer.
         const waiting_max: u32 = records_count + limits.shared_buffers_max;
 
-        place: AttachedPlace,
+        options: AttachedOptions,
         /// Whether the driver is on the reactor: from `join` to `leave`.
         is_joined: bool,
         poller: *rotor.Poller,
@@ -96,16 +96,16 @@ fn Attached(comptime sockets: u32) type {
         }
 
         /// `poller` says when the driver has work, if nothing ends before.
-        pub fn join(self: *Self, place: AttachedPlace, poller: *rotor.Poller) StartError(.attached)!void {
-            if (place.loop.now_ns() == 0) return error.ReactorHasNotTicked;
-            self.place = place;
+        pub fn join(self: *Self, options: AttachedOptions, poller: *rotor.Poller) StartError(.attached)!void {
+            if (options.loop.now_ns() == 0) return error.ReactorHasNotTicked;
+            self.options = options;
             self.poller = poller;
             self.first = 0;
             self.count = 0;
             for (&self.records) |*record| {
                 record.* = .{ .completion = .init(Record(Self), "completion", Record(Self).on_event), .part = self, .user_data = 0 };
             }
-            try place.loop.add_poller(poller);
+            try options.loop.add_poller(poller);
             self.is_joined = true;
         }
 
@@ -113,7 +113,7 @@ fn Attached(comptime sockets: u32) type {
         pub fn leave(self: *Self) void {
             assert(self.count == 0);
             if (!self.is_joined) return;
-            self.place.loop.remove_poller(self.poller);
+            self.options.loop.remove_poller(self.poller);
             self.is_joined = false;
         }
 
@@ -126,7 +126,7 @@ fn Attached(comptime sockets: u32) type {
 
         /// Makes the owner's task run, unless it is in the queue already. A driver that left has no more work.
         pub fn wake(self: *Self) void {
-            if (self.is_joined) schedule(&self.place, self.place.task);
+            if (self.is_joined) schedule(&self.options, self.options.task);
         }
 
         /// The event that waited longest.
@@ -172,9 +172,9 @@ fn record_of(user_data: u64) usize {
     return (id >> constants.connection_shift) * kinds_count + kind;
 }
 
-/// Puts a task in the group of `place`, unless it is in the queue already.
-pub fn schedule(place: *const AttachedPlace, task: *rotor.Task) void {
-    if (place.loop.is_scheduled(task)) return;
+/// Puts a task in the group of `options`, unless it is in the queue already.
+pub fn schedule(options: *const AttachedOptions, task: *rotor.Task) void {
+    if (options.loop.is_scheduled(task)) return;
     // rotor's bound is 65,536 tasks for each group, and a client has two.
-    place.loop.schedule_in(place.group, task) catch @panic("trompa: the scheduling group of an attached client has no place for its task");
+    options.loop.schedule_in(options.group, task) catch @panic("trompa: the scheduling group of an attached client has no place for its task");
 }

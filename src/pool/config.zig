@@ -130,7 +130,8 @@ pub const Config = struct {
     connection_age_ns: u64 = constants.connection_age_ns_default,
     /// How long the server of a replication can say nothing. Then its connection closes, and the pool opens another one. When
     /// a server needs longer for one transaction, the replication does not get past that transaction.
-    replication_silence_ns: u64 = constants.replication_silence_ns_default,
+    /// PostgreSQL has the same option for a standby: `wal_receiver_timeout`.
+    replication_timeout_ns: u64 = constants.replication_timeout_ns_default,
     backoff_ns_min: u64 = constants.backoff_ns_min_default,
     backoff_ns_max: u64 = constants.backoff_ns_max_default,
 
@@ -196,7 +197,7 @@ pub const Config = struct {
 
     fn check_waits(self: *const Config) InitError!void {
         if (self.backoff_ns_min == 0 or self.backoff_ns_min > self.backoff_ns_max) return error.InvalidLimit;
-        for ([_]u64{ self.connect_ns, self.startup_ns, self.cancel_wait_ns, self.idle_probe_ns, self.probe_wait_ns, self.connection_age_ns, self.replication_silence_ns }) |wait_ns| {
+        for ([_]u64{ self.connect_ns, self.startup_ns, self.cancel_wait_ns, self.idle_probe_ns, self.probe_wait_ns, self.connection_age_ns, self.replication_timeout_ns }) |wait_ns| {
             if (wait_ns == 0) return error.InvalidLimit;
         }
     }

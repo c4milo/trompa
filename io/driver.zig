@@ -78,21 +78,21 @@ pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
         };
 
         /// Fails when an endpoint is a name.
-        pub fn init(self: *Self, pool: *Pool, loop: driver_reactor.Place(options.reactor)) (error{NameNeedsResolver} || driver_reactor.StartError(options.reactor))!void {
+        pub fn init(self: *Self, pool: *Pool, loop: driver_reactor.InitLoop(options.reactor)) (error{NameNeedsResolver} || driver_reactor.StartError(options.reactor))!void {
             if (pool.has_names()) return error.NameNeedsResolver;
             return start_alone(self, pool, loop, null);
         }
 
         /// The resolver runs on the same loop, and it serves this driver alone. The program still starts and ends
         /// it. It needs room for two questions for each connection.
-        pub fn init_with_resolver(self: *Self, pool: *Pool, loop: driver_reactor.Place(options.reactor), resolver: *Resolver) Started {
+        pub fn init_with_resolver(self: *Self, pool: *Pool, loop: driver_reactor.InitLoop(options.reactor), resolver: *Resolver) Started {
             comptime if (Resolver == void) @compileError("trompa: `DriverOptions.Resolver` names the type of the resolver");
             return start_alone(self, pool, loop, resolver);
         }
 
         /// For the client, which knows some names itself. Without a resolver, it knows each name of the endpoints. On a reactor,
         /// the client then calls `wake`, and the first run opens the connections. `undo_start` takes a start back before that.
-        pub fn start(self: *Self, pool: *Pool, loop: driver_reactor.Place(options.reactor), resolver: ?*Resolver, known: ?*const KnownNames) Started {
+        pub fn start(self: *Self, pool: *Pool, loop: driver_reactor.InitLoop(options.reactor), resolver: ?*Resolver, known: ?*const KnownNames) Started {
             self.internal = .{ .pool = pool, .loop = if (options.reactor == .hosted) loop else loop.loop, .part = undefined, .resolver = resolver, .known = known };
             return join(&self.internal, loop);
         }
@@ -150,10 +150,10 @@ fn start_alone(driver: anytype, pool: anytype, loop: anytype, resolver: anytype)
     driver.wake();
 }
 
-fn join(self: anytype, place: anytype) driver_reactor.Started(@TypeOf(self.*).kind) {
+fn join(self: anytype, loop: anytype) driver_reactor.Started(@TypeOf(self.*).kind) {
     if (@TypeOf(self.*).kind == .hosted) return;
     self.poller = .init(@TypeOf(self.*), "poller", @TypeOf(self.*).on_poll);
-    return self.part.join(place, &self.poller);
+    return self.part.join(loop, &self.poller);
 }
 
 /// The socket of one connection.

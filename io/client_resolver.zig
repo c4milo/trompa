@@ -14,8 +14,8 @@ pub fn start(self: anytype, name_servers: anytype, seed: u64, now_ns: u64) Start
     var config = if (name_servers.len > 0) keep_name_servers(self, name_servers) else try read_name_servers(self);
     config.servers = try keep_reachable(self.name_servers.servers[0..config.servers.len], has_family(.ipv4), has_family(.ipv6));
     // The next connection asks again, so a server that moved is found. Thus the resolver has no cache.
-    const place = if (@TypeOf(self.*).kind == .hosted) self.loop else resolver_place(self);
-    self.resolver.init(place, &config, null, seed, now_ns) catch |err| {
+    const loop = if (@TypeOf(self.*).kind == .hosted) self.loop else resolver_options(self);
+    self.resolver.init(loop, &config, null, seed, now_ns) catch |err| {
         // On a reactor, the resolver takes its events itself. Without an end, it would receive again after each one.
         if (@TypeOf(self.*).kind == .attached and err != error.UdpPayloadTooLarge) self.resolver.deinit();
         return err;
@@ -24,8 +24,8 @@ pub fn start(self: anytype, name_servers: anytype, seed: u64, now_ns: u64) Start
 }
 
 /// The resolver makes the client's own task run when it has an address.
-fn resolver_place(self: anytype) cocuyo_rotor.AttachedPlace {
-    return .{ .loop = self.place.loop, .group = self.place.group, .results = &self.task };
+fn resolver_options(self: anytype) cocuyo_rotor.AttachedOptions {
+    return .{ .loop = self.attached.loop, .group = self.attached.group, .results = &self.task };
 }
 
 fn keep_name_servers(self: anytype, name_servers: anytype) cocuyo.Config {

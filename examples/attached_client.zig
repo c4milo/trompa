@@ -90,11 +90,9 @@ pub fn main(init: std.process.Init) !void {
     try program.settings.read(init);
     try program.client.init(.{
         .io = init.io,
-        .place = .{
-            .loop = program.reactor.shared(),
-            .group = try program.reactor.reserve_scheduling_group(client_shares),
-            .task = &program.events,
-        },
+        .loop = program.reactor.shared(),
+        .group = try program.reactor.reserve_scheduling_group(client_shares),
+        .task = &program.events,
         .config = program.settings.config,
     });
 

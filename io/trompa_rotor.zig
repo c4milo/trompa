@@ -41,7 +41,7 @@ pub const Driver = driver.Driver;
 pub const DriverOptions = driver.DriverOptions;
 
 // Where an attached client or a driver of the kind `.attached` runs.
-pub const AttachedPlace = driver_reactor.AttachedPlace;
+pub const AttachedOptions = driver_reactor.AttachedOptions;
 
 comptime {
     // This runs the comptime block of `trompa`, which the C of stdx needs.
@@ -49,7 +49,7 @@ comptime {
 }
 
 test "the root exports each name of docs/design.md §4, and nothing else" {
-    const expected = [_][]const u8{ "Client", "ClientWithTag", "ClientOptions", "InitOptions", "AttachedInitOptions", "NameServer", "RequestOptions", "BeginOptions", "CopyOptions", "MakeSlotOptions", "TokenOptions", "InitError", "WaitError", "PolledQueries", "PolledError", "PolledEvent", "Page", "SchemaVersions", "SchemaVersionsOptions", "SchemaGoal", "SchemaResult", "SchemaError", "SchemaRunError", "Driver", "DriverOptions", "AttachedPlace" };
+    const expected = [_][]const u8{ "Client", "ClientWithTag", "ClientOptions", "InitOptions", "AttachedInitOptions", "NameServer", "RequestOptions", "BeginOptions", "CopyOptions", "MakeSlotOptions", "TokenOptions", "InitError", "WaitError", "PolledQueries", "PolledError", "PolledEvent", "Page", "SchemaVersions", "SchemaVersionsOptions", "SchemaGoal", "SchemaResult", "SchemaError", "SchemaRunError", "Driver", "DriverOptions", "AttachedOptions" };
     const declarations = @typeInfo(@This()).@"struct".decls;
     try std.testing.expectEqual(expected.len, declarations.len);
     inline for (declarations, expected) |declaration, name| try std.testing.expectEqualStrings(name, declaration.name);

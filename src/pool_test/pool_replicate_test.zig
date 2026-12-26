@@ -387,7 +387,7 @@ test "a server that says nothing for too long is lost, and one with a slow progr
     const held = bench.pool.take().?.kind.change;
     const stream = &bench.network.sessions[bench.network.sockets[replicator].session.?].server.stream;
     const statuses = stream.statuses;
-    const rounds = 2 * fixtures.config.replication_silence_ns / status_ns;
+    const rounds = 2 * fixtures.config.replication_timeout_ns / status_ns;
     for (0..rounds) |_| try bench.run_untaken(status_ns);
     try testing.expectEqual(rounds, stream.statuses - statuses);
     try testing.expectEqual(null, try bench.record.program.take(held));
@@ -396,7 +396,7 @@ test "a server that says nothing for too long is lost, and one with a slow progr
     try expect_stored(&bench, 2);
     bench.network.sockets[replicator].is_silent = true;
     commit(&bench, 1);
-    try bench.run_for(fixtures.config.replication_silence_ns - status_ns);
+    try bench.run_for(fixtures.config.replication_timeout_ns - status_ns);
     try testing.expectEqual(1, bench.record.replicating_count);
     bench.log.count = 0;
     try bench.run_for(3 * status_ns);

@@ -40,8 +40,14 @@ pub const InitOptions = struct {
 /// The same for an attached client.
 pub const AttachedInitOptions = struct {
     io: std.Io,
-    /// The reactor has room for `loop_operations` of the client, and it outlives the client.
-    place: driver_reactor.AttachedPlace,
+    /// What `Reactor.shared()` gives. The reactor has ticked once, it takes `loop_operations` more operations for the client,
+    /// and it outlives the client.
+    loop: *rotor.SharedLoop,
+    /// The scheduling group that the client's work and `task` run in.
+    group: rotor.SchedulingGroup,
+    /// A task of the program, which calls `take` until it gives null. It runs when an event is there, and it does not move
+    /// until the client has `closed`.
+    task: *rotor.Task,
     config: trompa.Config,
     name_servers: []const NameServer = &.{},
 };
@@ -315,8 +321,8 @@ fn Internal(comptime Pool: type, comptime Resolver: type, comptime PoolDriver: t
 
         io: std.Io,
         loop: *driver_reactor.Loop(kind),
-        /// On a reactor, where the program put the client, and the client's own task.
-        place: if (kind == .attached) driver_reactor.AttachedPlace else void,
+        /// On a reactor, what the program gave to join it, and the client's own task.
+        attached: if (kind == .attached) driver_reactor.AttachedOptions else void,
         task: if (kind == .attached) rotor.Task else void,
         random: Random,
         pool: Pool,
@@ -343,9 +349,9 @@ fn start(self: anytype, options: anytype) (InitError || driver_reactor.StartErro
     const kind = @TypeOf(self.*).kind;
     if (options.name_servers.len > self.name_servers.servers.len) return error.TooManyNameServers;
     self.io = options.io;
-    self.loop = if (kind == .hosted) options.loop else options.place.loop;
+    self.loop = options.loop;
     if (kind == .attached) {
-        self.place = options.place;
+        self.attached = .{ .loop = options.loop, .group = options.group, .task = options.task };
         self.task = .init(@TypeOf(self.*), "task", @TypeOf(self.*).on_task);
     }
     self.resolver_phase = .none;
@@ -375,13 +381,13 @@ fn start(self: anytype, options: anytype) (InitError || driver_reactor.StartErro
 }
 
 fn start_driver(self: anytype, has_resolver: bool) driver_reactor.StartError(@TypeOf(self.*).kind)!void {
-    const place = if (@TypeOf(self.*).kind == .hosted) self.loop else own_task(self);
-    return self.driver.start(&self.pool, place, if (has_resolver) &self.resolver else null, &self.known);
+    const loop = if (@TypeOf(self.*).kind == .hosted) self.loop else driver_options(self);
+    return self.driver.start(&self.pool, loop, if (has_resolver) &self.resolver else null, &self.known);
 }
 
 /// The driver works in the client's own task.
-fn own_task(self: anytype) driver_reactor.AttachedPlace {
-    return .{ .loop = self.place.loop, .group = self.place.group, .task = &self.task };
+fn driver_options(self: anytype) driver_reactor.AttachedOptions {
+    return .{ .loop = self.attached.loop, .group = self.attached.group, .task = &self.task };
 }
 
 /// The time for a call of the program. On a reactor, the client then does what the call asks for in its next run. A call that
@@ -427,7 +433,7 @@ fn has_closed(self: anytype) bool {
 }
 
 fn has_left(self: anytype) bool {
-    return !self.loop.is_scheduled(&self.task) and !self.loop.is_scheduled(self.place.task);
+    return !self.loop.is_scheduled(&self.task) and !self.loop.is_scheduled(self.attached.task);
 }
 
 /// The work of the client's own task on a reactor.
@@ -439,7 +445,7 @@ fn run_attached(self: anytype) void {
     const is_over = has_closed(self);
     if (is_over) self.driver.leave();
     // At the end, the program can see that the client has closed.
-    if (is_over or self.pool.has_event()) driver_reactor.schedule(&self.place, self.place.task);
+    if (is_over or self.pool.has_event()) driver_reactor.schedule(&self.attached, self.attached.task);
 }
 
 fn tick(self: anytype) WaitError!void {
