@@ -24,7 +24,7 @@ const constants = @import("constants.zig");
 const Driver = @import("driver.zig").Driver;
 const known_names = @import("known_names.zig");
 const limits = @import("limits.zig");
-const attached_loop = @import("attached_loop.zig");
+const driver_reactor = @import("driver_reactor.zig");
 const Random = std.Random.DefaultCsprng;
 
 pub const InitOptions = struct {
@@ -41,7 +41,7 @@ pub const InitOptions = struct {
 pub const AttachedInitOptions = struct {
     io: std.Io,
     /// The reactor has room for `loop_operations` of the client, and it outlives the client.
-    place: attached_loop.AttachedPlace,
+    place: driver_reactor.AttachedPlace,
     config: trompa.Config,
     name_servers: []const NameServer = &.{},
 };
@@ -103,7 +103,7 @@ pub fn ClientWithTag(comptime options: ClientOptions, comptime tag: u16) type {
         /// arm64, it sets the thread's data-independent timing (PSTATE.DIT) and leaves it on, because TLS needs it for
         /// AES. When this fails, the client needs no end. After `SocketFailed` and `ReceiveFailed`, the loop can still
         /// hold a part of it, so the program ends the loop or the reactor before it uses the client's memory again.
-        pub fn init(self: *Self, init_options: if (kind == .hosted) InitOptions else AttachedInitOptions) (InitError || attached_loop.StartError(kind))!void {
+        pub fn init(self: *Self, init_options: if (kind == .hosted) InitOptions else AttachedInitOptions) (InitError || driver_reactor.StartError(kind))!void {
             return start(&self.internal, &init_options);
         }
 
@@ -241,7 +241,7 @@ pub fn ClientWithTag(comptime options: ClientOptions, comptime tag: u16) type {
         /// request that goes on. The slices of the last event are not valid after this call. It is for a program that has
         /// nothing else in its loop.
         pub fn wait(self: *Self) WaitError!?trompa.Event {
-            comptime attached_loop.require(kind, .hosted, "wait");
+            comptime driver_reactor.require(kind, .hosted, "wait");
             var event = self.take();
             while (event == null and self.internal.pool.has_requests()) : (event = self.take()) try tick(&self.internal);
             return event;
@@ -250,7 +250,7 @@ pub fn ClientWithTag(comptime options: ClientOptions, comptime tag: u16) type {
         /// Closes the client, and runs the loop until its last socket is gone. An event that the program did not take
         /// is lost. It is for a loop that has nothing else.
         pub fn finish(self: *Self) WaitError!void {
-            comptime attached_loop.require(kind, .hosted, "finish");
+            comptime driver_reactor.require(kind, .hosted, "finish");
             self.close();
             while (!self.closed()) try tick(&self.internal);
         }
@@ -258,13 +258,13 @@ pub fn ClientWithTag(comptime options: ClientOptions, comptime tag: u16) type {
         /// Starts what the client needs now, and says how long the loop can wait. The program calls it after its last
         /// other call to the client.
         pub fn drive(self: *Self) rotor.WaitLimit {
-            comptime attached_loop.require(kind, .hosted, "drive");
+            comptime driver_reactor.require(kind, .hosted, "drive");
             return run_driver(&self.internal);
         }
 
         /// Takes one event of the loop. False when it belongs to another part of the program.
         pub fn apply(self: *Self, event: rotor.Event) bool {
-            comptime attached_loop.require(kind, .hosted, "apply");
+            comptime driver_reactor.require(kind, .hosted, "apply");
             return apply_event(&self.internal, event);
         }
 
@@ -274,7 +274,7 @@ pub fn ClientWithTag(comptime options: ClientOptions, comptime tag: u16) type {
             self.internal.pool.close(time_of_call(&self.internal));
         }
 
-        /// Whether the last socket is gone. The loop then holds nothing of the client. A shared one has no task of it either.
+        /// Whether the last socket is gone. The loop then holds nothing of the client. A reactor then has no task of it either.
         pub fn closed(self: *const Self) bool {
             return has_closed(&self.internal) and (kind == .hosted or has_left(&self.internal));
         }
@@ -307,16 +307,16 @@ pub fn ClientWithTag(comptime options: ClientOptions, comptime tag: u16) type {
     };
 }
 
-fn Internal(comptime Pool: type, comptime Resolver: type, comptime PoolDriver: type, comptime loop_kind: attached_loop.Kind) type {
+fn Internal(comptime Pool: type, comptime Resolver: type, comptime PoolDriver: type, comptime reactor: driver_reactor.Kind) type {
     comptime assert(Pool.endpoints_max == limits.endpoints_max);
     return struct {
         const Self = @This();
-        pub const kind = loop_kind;
+        pub const kind = reactor;
 
         io: std.Io,
-        loop: *attached_loop.Loop(kind),
+        loop: *driver_reactor.Loop(kind),
         /// On a reactor, where the program put the client, and the client's own task.
-        place: if (kind == .attached) attached_loop.AttachedPlace else void,
+        place: if (kind == .attached) driver_reactor.AttachedPlace else void,
         task: if (kind == .attached) rotor.Task else void,
         random: Random,
         pool: Pool,
@@ -339,7 +339,7 @@ fn Internal(comptime Pool: type, comptime Resolver: type, comptime PoolDriver: t
     };
 }
 
-fn start(self: anytype, options: anytype) (InitError || attached_loop.StartError(@TypeOf(self.*).kind))!void {
+fn start(self: anytype, options: anytype) (InitError || driver_reactor.StartError(@TypeOf(self.*).kind))!void {
     const kind = @TypeOf(self.*).kind;
     if (options.name_servers.len > self.name_servers.servers.len) return error.TooManyNameServers;
     self.io = options.io;
@@ -374,13 +374,13 @@ fn start(self: anytype, options: anytype) (InitError || attached_loop.StartError
     self.driver.wake();
 }
 
-fn start_driver(self: anytype, has_resolver: bool) attached_loop.StartError(@TypeOf(self.*).kind)!void {
+fn start_driver(self: anytype, has_resolver: bool) driver_reactor.StartError(@TypeOf(self.*).kind)!void {
     const place = if (@TypeOf(self.*).kind == .hosted) self.loop else own_task(self);
     return self.driver.start(&self.pool, place, if (has_resolver) &self.resolver else null, &self.known);
 }
 
 /// The driver works in the client's own task.
-fn own_task(self: anytype) attached_loop.AttachedPlace {
+fn own_task(self: anytype) driver_reactor.AttachedPlace {
     return .{ .loop = self.place.loop, .group = self.place.group, .task = &self.task };
 }
 
@@ -393,7 +393,7 @@ fn time_of_call(self: anytype) u64 {
 
 fn read_clock(self: anytype) u64 {
     self.seen_loop_ns = self.loop.now_ns();
-    // The resolver on a reactor has the reactor's clock too. A plain loop can have no time before its first tick.
+    // The resolver on a reactor has the reactor's clock too. A loop of the program can have no time before its first tick.
     self.now.monotonic_ns = if (@TypeOf(self.*).kind == .attached) self.seen_loop_ns else @intCast(std.Io.Clock.awake.now(self.io).nanoseconds);
     return self.now.monotonic_ns;
 }
@@ -439,7 +439,7 @@ fn run_attached(self: anytype) void {
     const is_over = has_closed(self);
     if (is_over) self.driver.leave();
     // At the end, the program can see that the client has closed.
-    if (is_over or self.pool.has_event()) attached_loop.schedule(&self.place, self.place.task);
+    if (is_over or self.pool.has_event()) driver_reactor.schedule(&self.place, self.place.task);
 }
 
 fn tick(self: anytype) WaitError!void {

@@ -74,7 +74,7 @@ Each was read at its main branch on 2026-12-22, and stdx at the commit that coli
 | --- | --- | --- | --- |
 | stdx | `942d4fc`, 0.13.0, and since 0.3.0 `e3729a1` | `stdx.crypto.tls.Client`, `stdx.crypto.scram`, `stdx.crypto.hash`, `stdx.unicode.utf8` | Unicode normalization (NFKC), which SCRAM needs for a password outside ASCII |
 | rotor | `e37c751`, and since 0.2.0 `8079d23`, the first with Unix sockets, and `6433b38` for a reactor | `rotor.Loop`: connect, receive, send, close and the stored limit. `rotor.SharedLoop`: records, tasks and pollers | an option for TCP keepalive |
-| cocuyo | `1695d41`, 0.10.0, and `118ca28` for a reactor | `cocuyo_rotor`'s `Resolver` and `resolv_conf`, in the rotor layer alone | `/etc/hosts`, which the client reads itself (§4) |
+| cocuyo | `1695d41`, 0.10.0, and `7a36ef1` for a reactor | `cocuyo_rotor`'s `Resolver` and `resolv_conf`, in the rotor layer alone | `/etc/hosts`, which the client reads itself (§4) |
 | colibri | `2b7a9ec`, 0.30.0 | its rules and its layout | its TLS client does not give the server's certificate to the program |
 | pepegrillo | `6421376` | lint, the complexity score at 15, the commit linter, and the TLA+ and coverage tools | nothing |
 | sapo | `485599b` | `add_proofs`, for the proofs of §13. A tool alone, never linked | it does not model inline assembly |
@@ -1075,7 +1075,7 @@ pub fn Driver(comptime Pool: type, comptime options: DriverOptions) type {
 pub const DriverOptions = struct {
     Resolver: type = void, // such as `cocuyo_rotor.Resolver(...)`
     tag: u32 = 0x7067,     // the high half of each `user_data`
-    reactor: ReactorKind = .hosted, // or `.attached`
+    reactor: enum { hosted, attached } = .hosted,
 };
 ```
 
@@ -2340,7 +2340,7 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
 
 69. **A client or a driver can join a rotor reactor of the program, with the option `reactor`.** The owner ruled on
     2026-12-26 that the libraries share one loop in the same way, as colibri's decision 205 has it, and that the option
-    has the names of colibri's decision 207, which say who owns the reactor. What it beat:
+    has the names of colibri's decision 207, which say how the client gets its events. What it beat:
     - The name `.shared`, and a type `SharedClient`. It sounds like threads that share a client.
     - Each program gives each event to its owner. That is the plain loop, which stays. But each program then writes the same
       code, and one library's work can hold up the others.

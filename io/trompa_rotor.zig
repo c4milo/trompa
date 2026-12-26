@@ -8,7 +8,7 @@ const client = @import("client.zig");
 const driver = @import("driver.zig");
 const polled_queries = @import("polled_queries.zig");
 const schema_versions = @import("schema_versions.zig");
-const attached_loop = @import("attached_loop.zig");
+const driver_reactor = @import("driver_reactor.zig");
 
 pub const Client = client.Client;
 pub const ClientWithTag = client.ClientWithTag;
@@ -41,8 +41,7 @@ pub const Driver = driver.Driver;
 pub const DriverOptions = driver.DriverOptions;
 
 // Where an attached client or a driver of the kind `.attached` runs.
-pub const ReactorKind = attached_loop.Kind;
-pub const AttachedPlace = attached_loop.AttachedPlace;
+pub const AttachedPlace = driver_reactor.AttachedPlace;
 
 comptime {
     // This runs the comptime block of `trompa`, which the C of stdx needs.
@@ -50,7 +49,7 @@ comptime {
 }
 
 test "the root exports each name of docs/design.md §4, and nothing else" {
-    const expected = [_][]const u8{ "Client", "ClientWithTag", "ClientOptions", "InitOptions", "AttachedInitOptions", "NameServer", "RequestOptions", "BeginOptions", "CopyOptions", "MakeSlotOptions", "TokenOptions", "InitError", "WaitError", "PolledQueries", "PolledError", "PolledEvent", "Page", "SchemaVersions", "SchemaVersionsOptions", "SchemaGoal", "SchemaResult", "SchemaError", "SchemaRunError", "Driver", "DriverOptions", "ReactorKind", "AttachedPlace" };
+    const expected = [_][]const u8{ "Client", "ClientWithTag", "ClientOptions", "InitOptions", "AttachedInitOptions", "NameServer", "RequestOptions", "BeginOptions", "CopyOptions", "MakeSlotOptions", "TokenOptions", "InitError", "WaitError", "PolledQueries", "PolledError", "PolledEvent", "Page", "SchemaVersions", "SchemaVersionsOptions", "SchemaGoal", "SchemaResult", "SchemaError", "SchemaRunError", "Driver", "DriverOptions", "AttachedPlace" };
     const declarations = @typeInfo(@This()).@"struct".decls;
     try std.testing.expectEqual(expected.len, declarations.len);
     inline for (declarations, expected) |declaration, name| try std.testing.expectEqualStrings(name, declaration.name);
