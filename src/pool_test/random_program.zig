@@ -88,7 +88,7 @@ pub const Program = struct {
         if (self.draw.flip()) return;
         faults.connect = self.draw.below(constants.some);
         faults.crash = self.draw.below(constants.many);
-        faults.silence = self.draw.below(constants.many);
+        faults.stall = self.draw.below(constants.many);
     }
 
     fn draw_config(self: *Program) void {

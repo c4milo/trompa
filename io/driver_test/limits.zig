@@ -2,7 +2,7 @@
 const fixtures = @import("fixtures.zig");
 const loopback = @import("loopback");
 
-/// Each part of a test has room in the loop for all that it can have there.
+/// Each part of a test has space in the loop for all that it can have there.
 pub const operations_max: u32 = fixtures.Driver.loop_operations + fixtures.Resolver.loop_operations + loopback.limits.server_operations_max + loopback.limits.name_server_operations_max;
 
 pub const events_per_tick_max: usize = 64;

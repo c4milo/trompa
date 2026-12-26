@@ -62,9 +62,9 @@ pub const Event = union(enum) {
     copy_writable: *copy_writer.CopyWriter,
     /// The oldest request is a COPY to the client, and this is its data.
     copy_data: rows_module.CopyReader,
-    /// A NOTIFY on a channel that the session listens to. Only a connection that hears notifications has this event.
+    /// A NOTIFY on a channel that the session listens to. Only a connection that receives notifications has this event.
     notification: wire.session.Notification,
-    /// The server said something that is no error. Only a connection that hears notices has this event.
+    /// The server said something that is no error. Only a connection that receives notices has this event.
     notice: wire.report.Report,
     /// A statement of the oldest request ran, and its transaction goes on. Only a bundle has this event.
     part_ended: PartEnded,

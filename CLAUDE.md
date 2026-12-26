@@ -61,6 +61,9 @@ consumer alone.
   directory of that name.
 - A name spells its words out and says what the thing is. `_bytes` and `_len` count bytes. `_max`,
   `_min`, `_limit` and `_least` name a limit. A word of the protocol keeps the documentation's spelling.
+- Use the standard term. Before you name a thing, look up its term in PostgreSQL, an RFC or the operating system:
+  `idle_timeout_ns`, and not `silence_ns`. Make up a word only when no term exists. The lint rule `standard-terms`
+  refuses the words that it knows, and a review asks about each new name.
 - Prose is ASD-STE100 Simplified Technical English: short sentences with one idea each, active voice,
   simple tenses, one word for one meaning, and no metaphors. A descriptive sentence has 25 words or
   fewer.

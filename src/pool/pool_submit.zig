@@ -157,7 +157,7 @@ pub fn submit_error(err: value.WriteError) SubmitError {
     };
 }
 
-/// Reserves the slot of a transaction, which is also the one of its end. The server hears of it with the first
+/// Reserves the slot of a transaction, which is also the one of its end. The server learns of it with the first
 /// statement.
 pub fn begin(state: *State, options: *const event.BeginOptions, now_ns: u64) SubmitError!Transaction {
     const slot = try claim(state, now_ns);
@@ -205,8 +205,8 @@ fn end(state: *State, slot: *RequestSlot, kind: TransactionEnd, options: *const 
     const transaction = &slot.transaction;
     if (transaction.loss) |cause| {
         state.end_request(index, if (kind == .commit) cause else null, .not_committed);
-    } else if (is_unheard(slot)) {
-        end_unheard(state, slot);
+    } else if (is_unsent(slot)) {
+        end_unsent(state, slot);
     } else {
         state.deadline_ns = @min(state.deadline_ns, slot.deadline_ns);
         if (slot.connection) |connection| _ = state.connections.change(connection);
@@ -214,16 +214,16 @@ fn end(state: *State, slot: *RequestSlot, kind: TransactionEnd, options: *const 
     return handle;
 }
 
-/// Whether the server has heard nothing of a transaction, and will hear nothing. It can have a connection all the same: its
+/// Whether the server has received nothing of a transaction, and will learn nothing. It can have a connection all the same: its
 /// statements can end after a replica said its position, and before they go out.
-pub fn is_unheard(slot: *const RequestSlot) bool {
+pub fn is_unsent(slot: *const RequestSlot) bool {
     if (!slot.transaction.waiting.is_empty() or slot.transaction.is_begun) return false;
     // The end of a position that is on its way ends the transaction.
     return slot.connection == null or slot.after == null;
 }
 
-/// Ends a transaction that the server never heard of. Nothing can be wrong but a statement that did not run.
-pub fn end_unheard(state: *State, slot: *RequestSlot) void {
+/// Ends a transaction that the server never learned of. Nothing can be wrong but a statement that did not run.
+pub fn end_unsent(state: *State, slot: *RequestSlot) void {
     const index = RequestSlot.index_of(slot.id);
     if (slot.connection) |connection| state.connections.change(connection).transaction = null;
     slot.connection = null;
@@ -233,7 +233,7 @@ pub fn end_unheard(state: *State, slot: *RequestSlot) void {
     state.end_request(index, null, .committed);
 }
 
-/// A rollback whose end the program does not hear.
+/// A rollback whose end the program does not receive.
 pub fn abandon(state: *State, id: Transaction, now_ns: u64) void {
     state.see(now_ns);
     const slot = find_open(state, id) catch return;

@@ -33,7 +33,7 @@ pub const Output = struct {
         return if (self.session == null) self.end else self.end + tls.constants.header_bytes;
     }
 
-    /// Writes the next messages, for `keep` to take. Null when there is no room for any.
+    /// Writes the next messages, for `keep` to take. Null when there is no space for any.
     pub fn writer(self: *Output) ?core.Writer {
         const space = self.buffer.len - self.end;
         const start = self.messages_start();

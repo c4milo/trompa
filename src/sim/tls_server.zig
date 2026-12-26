@@ -23,7 +23,7 @@ pub const Options = struct {
     /// The groups of the server, or none for all that stdx has. PostgreSQL before 18 takes P-256 alone.
     groups: []const tls.Group = &.{},
     /// Whether the server says that its stream ends. A crash says nothing.
-    says_end: bool = true,
+    sends_end: bool = true,
     /// Whose certificates the server takes. Null for a server that asks for none.
     clients: ?Clients = null,
 };
@@ -143,7 +143,7 @@ pub const TlsServer = struct {
             self.output_len += sealed.records.len;
         }
         if (self.server.phase != .ended) return;
-        if (self.options.says_end) self.output_len += self.session.end(self.output[self.output_len..]) catch unreachable;
+        if (self.options.sends_end) self.output_len += self.session.end(self.output[self.output_len..]) catch unreachable;
         self.end();
     }
 

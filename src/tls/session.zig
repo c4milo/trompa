@@ -71,7 +71,7 @@ pub const Opened = struct {
     is_last: bool,
 };
 
-/// The session failed. `farewell` has what the server should still hear.
+/// The session failed. `last_bytes` has what the server should still receive.
 pub const Error = error{Failed};
 
 pub const Session = struct {
@@ -83,8 +83,8 @@ pub const Session = struct {
     has_identity: bool,
     end_point: [limits.end_point_bytes_max]u8 = undefined,
     end_point_bytes: usize = 0,
-    farewell_record: [constants.alert_bytes]u8 = undefined,
-    farewell_bytes: usize = 0,
+    closing_record: [constants.alert_bytes]u8 = undefined,
+    closing_record_len: usize = 0,
 
     /// Starts a session. It does not move after this. An error says that the caller's options are wrong: no
     /// anchor and no pin, or a name that is no DNS name.
@@ -147,14 +147,14 @@ pub const Session = struct {
 
     fn fail_handshake(self: *Session) Error {
         // stdx gives its alert here, and an error when the server ended the session with its own.
-        self.farewell_bytes = self.client.record_out(&self.farewell_record) catch 0;
+        self.closing_record_len = self.client.record_out(&self.closing_record) catch 0;
         return error.Failed;
     }
 
     /// What stdx leaves to its caller once both sides have proved who they are.
     fn check_connected(self: *Session) Error!void {
         if (refusal_of(self.start, self.client.alpn_selected(), self.client.peer_limit())) |alert| {
-            self.farewell_bytes = self.client.fail(alert, &self.farewell_record) catch unreachable;
+            self.closing_record_len = self.client.fail(alert, &self.closing_record) catch unreachable;
             return error.Failed;
         }
         const certificate = self.client.peer_certificate(0) orelse return;
@@ -172,8 +172,8 @@ pub const Session = struct {
 
     /// Opens the first record of `records` where it lies.
     pub fn open(self: *Session, records: []u8) Error!Opened {
-        const read = self.client.read(records, &self.farewell_record) catch {
-            self.farewell_bytes = self.client.reply_len();
+        const read = self.client.read(records, &self.closing_record) catch {
+            self.closing_record_len = self.client.reply_len();
             return error.Failed;
         };
         assert(read.consumed <= records.len and read.plaintext.len <= read.consumed);
@@ -197,17 +197,17 @@ pub const Session = struct {
     }
 
     fn fail_seal(self: *Session, side: []const u8) Error {
-        self.farewell_bytes = @min(self.client.side_len(), self.farewell_record.len);
-        @memcpy(self.farewell_record[0..self.farewell_bytes], side[0..self.farewell_bytes]);
+        self.closing_record_len = @min(self.client.side_len(), self.closing_record.len);
+        @memcpy(self.closing_record[0..self.closing_record_len], side[0..self.closing_record_len]);
         return error.Failed;
     }
 
     /// Ends the session, and leaves no key in it. It gives the record that says so to the server, which is
     /// empty when the server ended the session or never got a key.
     pub fn end(self: *Session) []const u8 {
-        if (self.is_connected()) self.farewell_bytes = self.client.end(&self.farewell_record) catch 0;
+        if (self.is_connected()) self.closing_record_len = self.client.end(&self.closing_record) catch 0;
         self.client.close();
-        return self.farewell_record[0..self.farewell_bytes];
+        return self.closing_record[0..self.closing_record_len];
     }
 
     /// Why the session failed, when a side said so.

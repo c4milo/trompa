@@ -210,7 +210,7 @@ const password = "pencil";
 /// PostgreSQL's own count, which is the least that trompa takes by default.
 const login_iterations = 4096;
 const tick_ns = 10 * std.time.ns_per_ms;
-/// The ticks in which the server hears the last word of the last program.
+/// The ticks in which the server receives the last word of the last program.
 const last_ticks_max: usize = 100;
 /// A program that needs longer is stuck.
 const program_limit_ms = 30_000;

@@ -95,9 +95,9 @@ pub fn check_span(kind: *const pool_module.Event.Kind, now_ns: u64) !void {
         .failed => |*failed| {
             // The server said nothing of a request that it never saw.
             if (span.sent_ns == null) try testing.expectEqual(.not_committed, failed.outcome);
-            // A server that refuses the login of a replication never heard of it.
-            const is_heard = span.sent_ns != null or !std.mem.eql(u8, span.sql, "START_REPLICATION");
-            if (failed.server != null and is_heard) try testing.expect(span.answered_ns != null);
+            // A server that refuses the login of a replication never learned of it.
+            const was_sent = span.sent_ns != null or !std.mem.eql(u8, span.sql, "START_REPLICATION");
+            if (failed.server != null and was_sent) try testing.expect(span.answered_ns != null);
             try testing.expectEqual(0, span.rows);
         },
         else => unreachable,

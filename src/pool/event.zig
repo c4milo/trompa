@@ -136,7 +136,7 @@ pub const Event = struct {
         copy_writable: *connection.CopyWriter,
         /// A COPY gives data of the server.
         copy_data: *connection.CopyReader,
-        /// The program hears its channel from now on. It comes again after each reconnect, and what happened before
+        /// The program receives its channel from now on. It comes again after each reconnect, and what happened before
         /// that has no event.
         listening,
         /// A NOTIFY on the channel.

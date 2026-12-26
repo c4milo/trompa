@@ -122,7 +122,7 @@ const insert_long = "INSERT f INTO a_table_with_a_longer_name";
 
 pub const answers = statement_answers ++ copy_fixtures.answers ++ named_fixtures.answers ++ savepoint_fixtures.answers;
 
-/// What a session that listens hears of `notify`. The simulated server gives this number to its first session.
+/// What a session that listens learns of `notify`. The simulated server gives this number to its first session.
 pub const notification: connection.Notification = .{ .process_id = (sim.server.Options{}).process_id, .channel = "changes", .payload = "item 1" };
 pub const notify = "NOTIFY changes, 'item 1'";
 

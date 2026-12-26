@@ -197,7 +197,7 @@ test "a statement behind a COPY goes out before the refusal, or after it" {
     try link.check_claims();
 }
 
-test "a connection that runs nothing hears the server while the stream is open" {
+test "a connection that runs nothing reads from the server while the stream is open" {
     const messages = [_]struct { bytes: []const u8, cause: ?connection.CloseCause }{
         .{ .bytes = wire.fixtures.notification_response, .cause = null },
         .{ .bytes = "E\x00\x00\x00\x20SFATAL\x00VFATAL\x00C57P01\x00Mgone\x00\x00", .cause = .server },

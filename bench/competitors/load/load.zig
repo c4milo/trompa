@@ -46,7 +46,7 @@ const Load = struct {
         }
         if (count == 0) return;
         const bytes = std.mem.sliceAsBytes(batch[0..count]);
-        // The socket has room for all that is on its way.
+        // The socket has space for all that is on its way.
         if (try checked(linux.write(load.descriptor, bytes.ptr, bytes.len)) != bytes.len) return error.ShortWrite;
         load.sent += @intCast(count);
     }

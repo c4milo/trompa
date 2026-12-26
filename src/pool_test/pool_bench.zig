@@ -45,8 +45,8 @@ pub const Record = struct {
     give: ?*const fn (*Record, *pool_module.CopyWriter) anyerror!void = null,
 
     /// What each `listen` said since the last check.
-    news: [limits.news_max]News = undefined,
-    news_count: usize = 0,
+    listen_events: [limits.listen_events_max]ListenEvent = undefined,
+    listen_event_count: usize = 0,
 
     /// What a program has of a replication, and the count of the `replicating` events. The program confirms each commit that
     /// it has stored, or none.
@@ -69,15 +69,15 @@ pub const Record = struct {
     asks: usize = 0,
     asked_at_ns: u64 = 0,
 
-    fn keep_news(self: *Record, event: *const Event, notice: ?usize) void {
-        self.news[self.news_count] = .{ .handle = event.handle, .notice = notice };
-        self.news_count += 1;
+    fn record_listen_event(self: *Record, event: *const Event, notice: ?usize) void {
+        self.listen_events[self.listen_event_count] = .{ .handle = event.handle, .notice = notice };
+        self.listen_event_count += 1;
     }
 
     /// These came in this order since the last call.
-    pub fn expect_news(self: *Record, expected: []const News) !void {
-        try testing.expectEqualSlices(News, expected, self.news[0..self.news_count]);
-        self.news_count = 0;
+    pub fn expect_listen_events(self: *Record, expected: []const ListenEvent) !void {
+        try testing.expectEqualSlices(ListenEvent, expected, self.listen_events[0..self.listen_event_count]);
+        self.listen_event_count = 0;
     }
 
     fn keep(self: *Record, event: *const Event, now_ns: u64) !void {
@@ -95,7 +95,7 @@ pub const Record = struct {
                 self.asked_at_ns = now_ns;
                 return;
             },
-            .listening => return self.keep_news(event, null),
+            .listening => return self.record_listen_event(event, null),
             .replicating => {
                 self.replicating_count += 1;
                 return self.program.start_session();
@@ -113,7 +113,7 @@ pub const Record = struct {
             },
             .notification => |notification| {
                 try testing.expectEqual(fixtures.other_session, notification.process_id);
-                return self.keep_news(event, try fixtures.place_of(notification.payload));
+                return self.record_listen_event(event, try fixtures.place_of(notification.payload));
             },
             .done => |*done| {
                 self.no_connection[self.finals_count] = null;
@@ -199,7 +199,7 @@ pub const Record = struct {
 };
 
 /// An event of a `listen`: its notice, or none for `listening`.
-pub const News = struct { handle: Handle, notice: ?usize = null };
+pub const ListenEvent = struct { handle: Handle, notice: ?usize = null };
 
 /// A pool with its network. The functions below do the work, whatever the options are.
 pub fn Bench(comptime options: pool_module.Options) type {

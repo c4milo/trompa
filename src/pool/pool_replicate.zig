@@ -28,7 +28,7 @@ pub const Replicator = struct {
     replication: Replication = undefined,
     reconnect: Reconnect,
     /// When the server said something last, or could not because the program had an event.
-    heard_ns: u64 = 0,
+    last_received_ns: u64 = 0,
     /// Whether the log has the entry for a late replication.
     is_late: bool = false,
 };
@@ -185,8 +185,8 @@ pub fn on_status_due(state: *State, index: u8) void {
     const now_ns = state.now.monotonic_ns;
     const replicator = &state.replicator;
     // While the program has an event, the connection reads nothing.
-    if (replicator.replication.take_heard() or slot.stash != null) replicator.heard_ns = now_ns;
-    if (now_ns -| replicator.heard_ns >= state.config.replication_timeout_ns) {
+    if (replicator.replication.take_received() or slot.stash != null) replicator.last_received_ns = now_ns;
+    if (now_ns -| replicator.last_received_ns >= state.config.replication_timeout_ns) {
         slot.is_probe_lost = true;
         slot.limit_ns = never;
         return slot.close(.deadline, now_ns);
@@ -227,7 +227,7 @@ pub fn on_closed(state: *State, index: u8, closed: *const connection_module.Clos
     const replication = &state.replicator.replication;
     replication.end_session(closed.cause.of_request(true));
     const refusal = replication.refusal orelse return;
-    // A server that refuses the login never heard of the replication.
+    // A server that refuses the login never learned of the replication.
     if (request.span.sent_ns != null) pool_log.on_answer(state, request);
     work.give_end(state, index, RequestSlot.index_of(request.id), .{ .failed = .{
         .cause = refusal.cause,
@@ -257,7 +257,7 @@ pub fn status(state: *const State) ?ReplicationStatus {
     const replication = &state.replicator.replication;
     return .{
         .is_replicating = slot.phase == .open and slot.is_ready and replication.purpose != .new_slot,
-        .confirmed = replication.place.said,
+        .confirmed = replication.place.reported,
         .kept_bytes = replication.kept_bytes(),
         .limit_bytes = replication.limit_bytes,
         .last_failure = state.last_failures.getPtrConst(.replication).view(),

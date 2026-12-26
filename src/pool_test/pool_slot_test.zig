@@ -104,7 +104,7 @@ test "a slot whose snapshot is lost is not made again" {
     try bench.finish(0);
 }
 
-test "a slot is asked for again while the server could not hear of it" {
+test "a slot is asked for again while the server could not learn of it" {
     var bench: Bench = undefined;
     try init(&bench);
     bench.network.hosts[0].kind = .down;

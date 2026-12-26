@@ -10,7 +10,7 @@ pub const cancel_key_bytes_min: usize = 4;
 pub const cancel_key_bytes_max: usize = 256;
 
 /// The most fields in an error or a notice. PostgreSQL 18 defines 18 kinds of field ("Error and Notice
-/// Message Fields"), and sends each once at most. The rest is room for new kinds.
+/// Message Fields"), and sends each once at most. The rest is space for new kinds.
 pub const report_fields_max: usize = 32;
 
 /// The most SASL mechanisms that a server can offer. PostgreSQL 18 has three.

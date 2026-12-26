@@ -395,7 +395,7 @@ test "typed-constants reports a constant of a limits file with no limit's name" 
         \\const nested = @import("trompa").core.limits;
         \\pub const chunk_bytes: usize = 2048;
         \\pub const window_bytes = chunk_bytes;
-        \\pub const room = core.limits.message_bytes_max;
+        \\pub const space = core.limits.message_bytes_max;
         \\pub const chunk_bytes_max: usize = 2048;
         \\pub const failure_seconds_least = core.limits.backoff_seconds_least;
         \\pub const fuzz_seed_count: usize = 4096;
@@ -406,7 +406,7 @@ test "typed-constants reports a constant of a limits file with no limit's name" 
         \\}
         \\
     , &.{
-        unnamed("chunk_bytes"),     unnamed("window_bytes"),   unnamed("room"),
+        unnamed("chunk_bytes"),     unnamed("window_bytes"),   unnamed("space"),
         unnamed("fuzz_seed_count"), unnamed("borrowed_bytes"),
     });
     try expect_findings("src/core/constants.zig",

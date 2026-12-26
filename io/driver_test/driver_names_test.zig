@@ -124,7 +124,7 @@ test "a name gives no more addresses than the pool takes" {
     bench.loop.deinit();
 }
 
-test "a name fails when neither family has an address, when it is no name, and when the resolver has no room" {
+test "a name fails when neither family has an address, when it is no name, and when the resolver has no space" {
     var bench: Bench = undefined;
     try bench.init(.{});
     bench.ask("db.test");
@@ -143,7 +143,7 @@ test "a name keeps no address of the one before" {
     try bench.init(.{ .ipv4 = &.{found(.ipv4, 4)} });
     bench.ask("db.test");
     try testing.expectEqual(1, bench.pool.address_count);
-    // The resolver has room for the IPv6 question alone, which finds nothing.
+    // The resolver has space for the IPv6 question alone, which finds nothing.
     bench.resolver.questions_count = ScriptedResolver.questions_max - 1;
     bench.ask("other.test");
     try testing.expectEqual(3, bench.resolver.asked);

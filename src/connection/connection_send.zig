@@ -11,7 +11,7 @@ const Connection = connection_module.Connection;
 const Pending = connection_module.Pending;
 const Request = @import("request.zig").Request;
 
-/// Takes a request behind those that the connection has, and writes what the output has room for.
+/// Takes a request behind those that the connection has, and writes what the output has space for.
 pub fn add(self: *Connection, request: *const Request) void {
     const index = self.queue_count;
     self.queue[index] = plan(self, request);
@@ -19,7 +19,7 @@ pub fn add(self: *Connection, request: *const Request) void {
     write(self, index);
 }
 
-/// Writes what the output has room for. A request waits here while the one before it is described.
+/// Writes what the output has space for. A request waits here while the one before it is described.
 pub fn fill(self: *Connection) void {
     if (self.phase == .ready and self.written_count == self.queue_count and self.copy_refusal == .none) {
         return if (self.replication) |replication| connection_replication.fill(self, replication);
@@ -30,7 +30,7 @@ pub fn fill(self: *Connection) void {
 /// The plan of the request at `planned` was made just now.
 fn write(self: *Connection, planned: ?usize) void {
     var writer = self.output.writer() orelse return;
-    // What has no room waits for `sent`. An empty output has room for each statement and for a login.
+    // What has no space waits for `sent`. An empty output has space for each statement and for a login.
     switch (self.phase) {
         .starting => self.start.write_due(&writer) catch assert(!self.output.is_empty()),
         .ready => write_all(self, &writer, planned) catch assert(!self.output.is_empty() or self.output.place(&writer) > self.output.written),

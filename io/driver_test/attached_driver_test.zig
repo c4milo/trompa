@@ -16,10 +16,10 @@ const sockets_max = ScriptedPool.sockets_max;
 /// The receive and the close of each connection.
 const ends_max: u32 = constants.ends_per_connection * sockets_max;
 
-const roomy_options: Reactor.Options = .{ .loop = .{ .operations = Driver.loop_operations } };
+const ample_options: Reactor.Options = .{ .loop = .{ .operations = Driver.loop_operations } };
 /// One operation at a time.
 const small_options: Reactor.Options = .{ .loop = .{ .operations = 1, .entries = constants.small_ring_entries } };
-threadlocal var roomy_memory: [Reactor.memory_bytes(&roomy_options)]u8 align(rotor.memory_alignment) = undefined;
+threadlocal var ample_memory: [Reactor.memory_bytes(&ample_options)]u8 align(rotor.memory_alignment) = undefined;
 threadlocal var small_memory: [Reactor.memory_bytes(&small_options)]u8 align(rotor.memory_alignment) = undefined;
 threadlocal var program: Program = undefined;
 
@@ -154,7 +154,7 @@ const Program = struct {
 };
 
 test "one run of an attached driver takes a bounded count of events, and the next run takes the rest" {
-    try program.init(&roomy_memory, &roomy_options);
+    try program.init(&ample_memory, &ample_options);
     try program.connect();
     for (program.operations[0..sockets_max], &program.bytes, 0..) |*operation, *bytes, index| {
         operation.* = .{ .id = .{ .connection = @intCast(index), .kind = .receive }, .kind = .{ .receive = bytes } };
@@ -178,7 +178,7 @@ test "one run of an attached driver takes a bounded count of events, and the nex
 }
 
 test "an attached driver starts operations before a tick, with no run of the task" {
-    try program.init(&roomy_memory, &roomy_options);
+    try program.init(&ample_memory, &ample_options);
     try program.tick();
     const runs_before = program.runs;
     program.name_connects(try program.port());
@@ -220,7 +220,7 @@ test "an attached driver does nothing while the reactor has no place for its ope
 }
 
 test "an attached driver runs again at the deadline of its pool, and not before" {
-    try program.init(&roomy_memory, &roomy_options);
+    try program.init(&ample_memory, &ample_options);
     // The start of the driver makes the task run.
     try testing.expect(program.reactor.is_scheduled(&program.task));
     program.pool.deadline_ns = std.time.ns_per_ms * 5;

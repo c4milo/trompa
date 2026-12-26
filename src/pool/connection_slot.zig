@@ -1,5 +1,5 @@
 //! One connection of the pool: its stream, its session and what it runs (docs/design.md §6 and §9). It asks for
-//! each operation with a value, and it hears of each end. It is used again once every operation has ended.
+//! each operation with a value, and it learns of each end. It is used again once every operation has ended.
 const std = @import("std");
 const assert = std.debug.assert;
 const connection = @import("connection");
@@ -158,7 +158,7 @@ pub const ConnectionSlot = struct {
     level_depth: u8 = 0,
     /// Whether the connection has the COMMIT or the ROLLBACK of its transaction.
     is_end_sent: bool = false,
-    owes_rollback: bool = false,
+    needs_rollback: bool = false,
     /// A request that is no program's.
     own: enum {
         none,
@@ -183,7 +183,7 @@ pub const ConnectionSlot = struct {
     // The position.
     /// The place in the log that the server told last, in answer to a request of the pool. Null: it did not say it.
     position: ?core.Position = null,
-    /// Whether the server did not show that it has what the running request must see. The program hears nothing of it.
+    /// Whether the server did not show that it has what the running request must see. The program learns nothing of it.
     is_behind: bool = false,
     held: ?Held = null,
 
@@ -279,7 +279,7 @@ pub const ConnectionSlot = struct {
     pub fn start_closing(self: *ConnectionSlot, now_ns: u64) void {
         if (self.phase == .closing or self.phase == .closed) return;
         self.phase = .closing;
-        self.limit_ns = now_ns +| limits.farewell_ns_max;
+        self.limit_ns = now_ns +| limits.terminate_ns_max;
         self.finish_closing();
     }
 
@@ -337,16 +337,16 @@ pub const ConnectionSlot = struct {
                     .socket_directory => |directory| .{ .connect_unix = .{ .directory = directory, .port = endpoint.port } },
                 } };
             },
-            .closing => return self.next_farewell(index, now_ns),
+            .closing => return self.next_closing_operation(index, now_ns),
         }
     }
 
     /// The last words of the session, and then the close.
-    fn next_farewell(self: *ConnectionSlot, index: u8, now_ns: u64) ?Operation {
+    fn next_closing_operation(self: *ConnectionSlot, index: u8, now_ns: u64) ?Operation {
         if (self.close_in_flight) return null;
         if (now_ns < self.limit_ns and self.has_socket) {
             if (self.next_send()) |bytes| return .{ .id = .{ .connection = index, .kind = .send }, .kind = .{ .send = bytes } };
-            if (self.is_saying_farewell()) return null;
+            if (self.is_sending_last_bytes()) return null;
         }
         self.close_in_flight = true;
         self.limit_ns = never;
@@ -361,7 +361,7 @@ pub const ConnectionSlot = struct {
     }
 
     /// Whether the last words are on their way. A send of a request that did not go out waits for nothing.
-    fn is_saying_farewell(self: *ConnectionSlot) bool {
+    fn is_sending_last_bytes(self: *ConnectionSlot) bool {
         return self.send_in_flight and self.connection.send_buffer().len > 0;
     }
 

@@ -552,7 +552,7 @@ One session of PostgreSQL can tell others that something happened. `NOTIFY` name
 the payload. Each session that ran `LISTEN` for that channel gets both. A queue of jobs uses it: a worker sleeps
 until a notification says that a new row is there.
 
-A pool with `.listener = true` has one connection more, which runs no other request. It hears all channels of the
+A pool with `.listener = true` has one connection more, which runs no other request. It receives all channels of the
 program:
 
 ```zig
@@ -565,7 +565,7 @@ pub const ListenOptions = struct { token: u64 = 0 };
 The handle has these events, and then its final one:
 
 ```zig
-listening,                   // the program hears the channel from now on
+listening,                   // the program receives the channel from now on
 notification: *Notification, // one NOTIFY
 
 pub const Notification = struct { channel: []const u8, payload: []const u8, process_id: u32 };
@@ -589,7 +589,7 @@ pub const Notification = struct { channel: []const u8, payload: []const u8, proc
 9. A LISTEN needs a primary and a session of its own. A standby refuses it. Behind a connection pooler it can be lost,
    and no error says so (§9, "Behind a connection pooler").
 
-To send one, a program runs a statement that trompa has ready. It can be in a transaction, and the others hear it
+To send one, a program runs a statement that trompa has ready. It can be in a transaction, and the others receive it
 only after the commit:
 
 ```zig
@@ -1340,7 +1340,7 @@ The rules that keep the claims true:
    only roll back.
 4. **An error in the SAVEPOINT command itself belongs to the transaction around it.** The server has no savepoint then, so
    the way back goes to the one before it.
-5. **The server never hears of a transaction that has no statement.** One that ended before its first statement went out ends
+5. **The server never learns of a transaction that has no statement.** One that ended before its first statement went out ends
    with no round trip.
 6. **When the outer transaction is undone, what still runs inside it counts as its own.** The program can already have the end
    of the inner one, and its slot can have a new request.
@@ -1409,7 +1409,7 @@ Rules:
   rollback, so neither can fail for want of a slot. A transaction joins the queue at its first statement. One
   with no statement ends without a round trip. A transaction can hold others (§7, "Nested transactions").
 - **Health.** The receive of §6 rule 1 sees a connection that the server ended. For a network that
-  drops packets in silence, an idle connection sends a Sync every `idle_probe_ns` and must get
+  drops packets silently, an idle connection sends a Sync every `idle_probe_ns` and must get
   `ReadyForQuery` in `probe_wait_ns`. A probe runs no SQL.
 - **Channels.** With `.listener = true`, the pool has one connection more. It runs each LISTEN and UNLISTEN, one at a
   time, and no other request. Its session can be lost at any time, so the next one gets a LISTEN for each channel
@@ -1437,7 +1437,7 @@ Rules:
 - **Session state.** The pool does not reset a session. A program uses `SET LOCAL` in a transaction,
   and not `SET`.
 - **The end.** `close` ends each request at once, with the cause `closed` and the outcome of §7. An idle
-  session says goodbye, for `farewell_ns_max` at most.
+  session sends Terminate, for `terminate_ns_max` at most.
 - **A deadlock that the pool cannot see.** A caller that holds a transaction and waits for a request
   outside it can wait for its own connection. The deadline ends it.
 
@@ -1891,11 +1891,11 @@ measured, unless the reason says otherwise.
 | `idle_probe_ns`, `probe_wait_ns` | 30 s and 5 s, options | |
 | `connection_age_ns` | 30 min, option | less up to a tenth, at random; the connection that listens has none |
 | `backoff_ns_min`, `_max` | 100 ms and 10 s, options | |
-| `replication_status_ns` | 10 s | how often the server of a replication hears how far the program is |
+| `replication_status_ns` | 10 s | how often the server of a replication receives how far the program is |
 | `replication_timeout_ns` | 60 s, option | the default of PostgreSQL's own `wal_receiver_timeout` |
 | `replication_command_bytes_max` | 1,024 | the longest command that starts a replication |
 | `name_bytes_max` | 63 | PostgreSQL's limit for the name of a slot, a publication, a schema or a table |
-| `farewell_ns_max` | 1 s | how long the last words of a connection wait for the socket |
+| `terminate_ns_max` | 1 s | how long the last words of a connection wait for the socket |
 | `backoff_doublings_max` | 32 | `backoff_ns_max` stops the wait earlier |
 | `operations_per_connection_max` | 3 | a receive, a send and a close |
 | `family_addresses_max` | 16 | the driver's, for each family of a name; the pool takes as many in all |
@@ -2199,7 +2199,7 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
    server would then meet many cancels and many new TLS handshakes at once.
 10. **A probe with Sync.** `SELECT 1` runs a transaction and appears in the server's statistics. TCP
     keepalive is not in rotor, and it cannot see a server process that hangs.
-11. **Verified TLS or a written `cleartext`.** libpq's `prefer` falls back to cleartext in silence.
+11. **Verified TLS or a written `cleartext`.** libpq's `prefer` falls back to cleartext silently.
 12. **Ask for protocol 3.2, and accept 3.0.** libpq still asks for 3.0 by default, for old middleware.
     3.2 has the longer cancel key, and the server lowers the version when it must.
 13. **A plain rotor loop first.** Decision 69 adds the reactor. rotor's reactor has records and pollers for libraries that share a
@@ -2238,7 +2238,7 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
     would say the direction of the COPY and not the transaction.
 25. **A connection of its own for the channels.** A LISTEN lasts as long as its session. On a connection of the
     queue, each notification would wait for the request that runs there, and the age of the connection would end the
-    LISTEN. One connection hears all channels, so a program with many channels needs no more.
+    LISTEN. One connection receives all channels, so a program with many channels needs no more.
 26. **`listening` after each reconnect, and no list of what was lost.** A session that is gone can not say what it
     missed. The other way is an error that ends the handle. But then each program writes the same loop that listens
     again, and one that forgets it goes deaf.
@@ -2335,7 +2335,7 @@ machine, with `cleartext` and `trust`. Steps 6, 7 and 10 must pass before any ot
 66. **An error while an inner transaction is open, and no statement in the outer one.** The other way sends the statement
     behind the savepoint of the inner one. A rollback of the inner one would then undo a statement of the outer one, and no
     event would say so.
-67. **The end of an inner transaction has an event.** It could end in silence, because nothing is committed yet. But the
+67. **The end of an inner transaction has an event.** It could end silently, because nothing is committed yet. But the
     program must know whether the inner part is kept before it can say so to its caller.
 68. **A request waits also when the server refuses the login, and its failure has the reason.** It could fail at the first
     refusal. But a program that comes back from a new password, a restart or a full server would then lose the requests that

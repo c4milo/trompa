@@ -139,7 +139,7 @@ pub const SessionStart = struct {
     login: Login = .trust,
     /// What the connection is for, when it is no session. The slice stays where it is.
     cancels: ?wire.session.CancelKey = null,
-    /// Whether the first message waits for room in the output.
+    /// Whether the first message waits for space in the output.
     is_startup_due: bool = false,
     /// A message of the login that waits too.
     due: ?Due = null,
@@ -178,7 +178,7 @@ pub const SessionStart = struct {
         return self;
     }
 
-    /// Writes the startup message. The caller gives texts with no zero byte, and an output with room.
+    /// Writes the startup message. The caller gives texts with no zero byte, and an output with space.
     pub fn write(self: *const SessionStart, writer: *core.Writer) core.Writer.StringError!void {
         if (self.cancels) |*key| return wire.client.cancel_request(writer, key);
         const options = &self.options;
@@ -229,7 +229,7 @@ pub const SessionStart = struct {
         }
     }
 
-    /// The texts were checked before, so only the room can be missing.
+    /// The texts were checked before, so only the space can be missing.
     fn no_space(err: core.Writer.StringError) core.Writer.Error {
         return switch (err) {
             error.NoSpaceLeft => error.NoSpaceLeft,

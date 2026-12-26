@@ -19,7 +19,7 @@ const std = @import("std");
 const rotor = @import("rotor");
 const trompa = @import("trompa");
 
-/// Room for the operations of the largest client of the examples.
+/// Space for the operations of the largest client of the examples.
 const loop_options: rotor.Loop.Options = .{ .operations = 256 };
 /// The longest file of certificates, and the most certificates in it.
 const certificate_bytes_max = 65_536;

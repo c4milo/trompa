@@ -47,7 +47,7 @@ pub const Server = struct {
     peers: [limits.peers_max]Peer,
     /// The connections that it took, and those that ended with a message of the client.
     connections: u32,
-    goodbyes: usize,
+    terminate_count: usize,
     is_stopping: bool,
     /// The operations in the loop.
     in_flight: usize,
@@ -62,7 +62,7 @@ pub const Server = struct {
         self.database = .{};
         for (&self.peers) |*peer| peer.descriptor = null;
         self.connections = 0;
-        self.goodbyes = 0;
+        self.terminate_count = 0;
         self.is_stopping = false;
         self.in_flight = 0;
         try self.submit(.accept_multishot(self.user_data(.accept, 0), self.listener));
@@ -85,7 +85,7 @@ pub const Server = struct {
         return self.is_stopping and self.in_flight == 0;
     }
 
-    /// Each session ends at once, and the client hears that the stream ended.
+    /// Each session ends at once, and the client learns that the stream ended.
     pub fn crash(self: *Server) !void {
         for (&self.peers, 0..) |*peer, index| {
             if (peer.descriptor == null or peer.is_closing) continue;
@@ -188,7 +188,7 @@ pub const Server = struct {
         const peer = &self.peers[index];
         assert(!peer.is_closing);
         peer.is_closing = true;
-        self.goodbyes += @intFromBool(peer.session.server.has_terminate);
+        self.terminate_count += @intFromBool(peer.session.server.has_terminate);
         try self.submit(.close(self.user_data(.close, index), peer.descriptor.?));
     }
 

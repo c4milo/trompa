@@ -47,7 +47,7 @@ pub const Input = struct {
         return self.buffer[self.records_start..self.records_end];
     }
 
-    /// The longest body of a message that is kept whole. With TLS, a record must have room behind the part of
+    /// The longest body of a message that is kept whole. With TLS, a record must have space behind the part of
     /// the message that has come.
     pub fn body_bytes_max(self: *const Input) usize {
         const record_bytes = if (self.channel == .cleartext) 0 else tls.limits.record_bytes_max;

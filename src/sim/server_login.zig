@@ -76,7 +76,7 @@ pub const Login = struct {
 
     /// What the client says of the binding, when the server can accept it.
     fn find_header(self: *const Login, message: []const u8) ?[]const u8 {
-        // A client that could bind the login, and heard no offer, was lied to when the server did offer.
+        // A client that could bind the login, and received no offer, was lied to when the server did offer.
         const other = if (self.options.end_point == null) constants.header_not_offered else constants.header_bound;
         for ([_][]const u8{ constants.header_unbound, other }) |header| {
             if (std.mem.startsWith(u8, message, header)) return header;
