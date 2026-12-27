@@ -7,8 +7,8 @@
         // UTF-8 for `value`. Later steps take its TLS, its SCRAM and its hashes too. Pinned at the commit
         // that colibri pins, so that a program with both links one stdx (docs/design.md §2).
         .stdx = .{
-            .url = "git+https://github.com/c4milo/stdx#8d604ac8a51e812fa8f936f6cbd8a65536e23035",
-            .hash = "stdx-0.14.0-BD60tqz6cwAFxfG0CnI6wGkkQ1kBL2SQWRbaxphpIoLj",
+            .url = "git+https://github.com/c4milo/stdx#937b0c08aae906e23faf1b1b74473e686730ab12",
+            .hash = "stdx-0.14.0-BD60tkoIdAB6kNR6_pV4Gs5Ayq_Vyhj6sjDgEIryhWYr",
         },
         // The event loop of `trompa_rotor`. A program finds it as the module `rotor`, or gives trompa its own
         // with `use_rotor` (docs/design.md §4). Its version has Unix sockets, which no release has yet.
