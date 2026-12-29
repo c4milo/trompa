@@ -8,6 +8,8 @@ consumer alone.
 
 ## Read before you change behaviour
 
+- `REVIEW.md`, before you review a pull request or ask for a review: who reviews what, and what stops
+  a merge.
 - `docs/design.md`: the module graph, the public API, the state machine, what each outcome claims, the
   limits and the build plan. Commits and comments cite its sections by number, as "§6". §15 records each
   decision with the alternatives that it beat. If you are about to do something that §15 rejected, say
