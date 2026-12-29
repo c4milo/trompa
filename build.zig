@@ -46,6 +46,7 @@ const lint_rule_directories = source_directories ++ [_][]const u8{"docs"};
 const lint_rule_files = [_][]const u8{
     "README.md",
     "CLAUDE.md",
+    "REVIEW.md",
     "CONTRIBUTING.md",
     "SECURITY.md",
     "CODE_OF_CONDUCT.md",
